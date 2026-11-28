@@ -218,7 +218,8 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
                crown_base: float | None = None, max_order: int = 3, lean: float | None = None,
                sweep: float | None = None, butt_swell: float | None = None, buttresses: int = 0,
                buttress_height: float = 1.0, buttress_extent: float = 0.5, ellipticity: float = 0.0,
-               bark_depth: float = 0.0, leaf_area: float | None = None, leaf_size=None, lad=None,
+               bark_depth: float = 0.0, flutes: int = 0, flute_depth: float = 0.25,
+               flute_height: float = 5.0, leaf_area: float | None = None, leaf_size=None, lad=None,
                epicormic: float = 0.0, point_density: float = 2000.0, pipe_exponent: float = 2.0,
                min_radius: float = 0.0015, breast_height: float = 1.3,
                seed: int = 0) -> SyntheticTree:
@@ -293,6 +294,16 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
         round section.
     bark_depth
         Depth of bark fissures (m); the area stays that of the round section.
+    flutes
+        Number of flutes (lobes) round the stem (0 for none); three give
+        the triangular trunk of many tropical species.
+    flute_depth
+        Relative depth of the flutes at the ground: the section's radius
+        runs from ``1 - flute_depth`` to ``1 + flute_depth`` times its mean.
+        The area stays that of the round section.
+    flute_height
+        Height the flutes reach (m); they fade out towards it, slowly at
+        first.
     leaf_area
         One-sided leaf area of the crown (m²); by default
         ``min(lai π R², leaf_k dbh²)`` from :func:`archetype`.
@@ -343,7 +354,7 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
         str(archetype), float(x), float(y), float(z0), float(dbh), float(height), opt(crown_radius),
         opt(crown_base), int(max_order), opt(lean), opt(sweep), opt(butt_swell), int(buttresses),
         float(buttress_height), float(buttress_extent), float(ellipticity), float(bark_depth),
-        opt(leaf_area), leaf_size, name, params, float(epicormic), float(point_density),
+        int(flutes), float(flute_depth), float(flute_height), opt(leaf_area), leaf_size, name, params, float(epicormic), float(point_density),
         float(pipe_exponent), float(min_radius), float(breast_height), int(seed))
     return SyntheticTree(
         points=PointCloud(d["xyz"], d["attrs"]), qsm=QSM(d["cylinders"]), leaves=_leaves(d),

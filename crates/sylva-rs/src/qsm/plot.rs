@@ -6,7 +6,8 @@
 //!
 //! [`build_plot`] is the loop around [`crate::qsm::build_qsm`]: each tree's
 //! points are taken from the labels, thinned, put through the wood filter
-//! and fitted, and a buttress is looked for and meshed. A tree that cannot
+//! and fitted, and a buttress is looked for and meshed; the cylinders of a
+//! tree with one start at its top. A tree that cannot
 //! be fitted is recorded rather than failing the plot. The trees are done
 //! one after another, as before; each fit is parallel inside.
 //!
@@ -243,6 +244,16 @@ pub fn build_plot_with(points: &[Point], labels: &[i64], heights: Option<&[f64]>
                 let bp = bm::ButtressParams { top: Some(found.top), ..Default::default() };
                 let b = buttress_mesh(&tree, h, found.centre[0], found.centre[1], None, &bp)?;
                 if !b.faces.is_empty() {
+                    // The cylinders start where the mesh ends. Below the top
+                    // the base is the mesh's, and a stem fitted there follows
+                    // a flange up to the trunk: it begins a stem radius or
+                    // more off the trunk on a third of buttressed trees.
+                    if let Some((_, rows)) = out.models.last_mut() {
+                        let cut = ops::above(rows, b.top_z);
+                        if !cut.is_empty() {
+                            *rows = cut;
+                        }
+                    }
                     out.buttresses.push((tid, b));
                 }
             }

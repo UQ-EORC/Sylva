@@ -53,9 +53,11 @@ lowest branch the radius follows `r(s) = R g(s) / g(1.3)` along the stem,
 with `g(s) = (1 + b exp(-s / 0.6)) ((S - s) / (S - 1.3))^p`: a taper of
 exponent `p` over the stem length `S` with butt swell `b`, so the diameter
 at 1.3 m is `dbh` exactly. Options give an elliptical section
-(`ellipticity`), bark fissures (`bark_depth`, m), both rescaled to keep the
-area of the round section, and buttress flanges (`buttresses`,
-`buttress_height`, `buttress_extent`), which add area.
+(`ellipticity`), bark fissures (`bark_depth`, m) and a fluted trunk
+(`flutes` lobes of relative depth `flute_depth`, fading out towards
+`flute_height`), all rescaled to keep the area of the round section, and
+buttress flanges (`buttresses`, `buttress_height`, `buttress_extent`), which
+add area.
 
 **Branches.** First-order branches leave the stem from the crown base up, in
 whorls for the conifer and spirally at 137.5 degrees otherwise, with a

@@ -56,7 +56,7 @@ fn leaves_to_py<'py>(py: Python<'py>, leaves: &[Leaf], d: &Bound<'py, PyDict>) -
 }
 
 #[pyfunction]
-fn synthetic_tree_model<'py>(py: Python<'py>, archetype: &str, x: f64, y: f64, z0: f64, dbh: f64, height: f64, crown_radius: Option<f64>, crown_base: Option<f64>, max_order: u32, lean_deg: Option<f64>, sweep: Option<f64>, butt_swell: Option<f64>, buttresses: usize, buttress_height: f64, buttress_extent: f64, ellipticity: f64, bark_depth: f64, leaf_area: Option<f64>, leaf_size: Option<(f64, f64)>, lad: Option<String>, lad_params: Vec<f64>, epicormic: f64, point_density: f64, pipe_exponent: f64, min_radius: f64, breast_height: f64, seed: u64) -> PyResult<Bound<'py, PyDict>> {
+fn synthetic_tree_model<'py>(py: Python<'py>, archetype: &str, x: f64, y: f64, z0: f64, dbh: f64, height: f64, crown_radius: Option<f64>, crown_base: Option<f64>, max_order: u32, lean_deg: Option<f64>, sweep: Option<f64>, butt_swell: Option<f64>, buttresses: usize, buttress_height: f64, buttress_extent: f64, ellipticity: f64, bark_depth: f64, flutes: usize, flute_depth: f64, flute_height: f64, leaf_area: Option<f64>, leaf_size: Option<(f64, f64)>, lad: Option<String>, lad_params: Vec<f64>, epicormic: f64, point_density: f64, pipe_exponent: f64, min_radius: f64, breast_height: f64, seed: u64) -> PyResult<Bound<'py, PyDict>> {
     let mut s = TreeSpec::new(Archetype::parse(archetype).map_err(err)?, [x, y, z0], dbh, height, seed);
     s.crown_radius = crown_radius;
     s.crown_base = crown_base;
@@ -69,6 +69,9 @@ fn synthetic_tree_model<'py>(py: Python<'py>, archetype: &str, x: f64, y: f64, z
     s.buttress_extent = buttress_extent;
     s.ellipticity = ellipticity;
     s.bark_depth = bark_depth;
+    s.flutes = flutes;
+    s.flute_depth = flute_depth;
+    s.flute_height = flute_height;
     s.leaf_area = leaf_area;
     s.leaf_size = leaf_size;
     s.lad = lad_from(lad, lad_params)?;

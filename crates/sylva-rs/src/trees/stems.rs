@@ -296,7 +296,7 @@ pub(crate) fn fit_circle_refined(xy: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
 /// for a sector of the circle, half of it on either side.
 const SECTOR: f64 = 10.0;
 /// Widest gap between neighbouring points that an arc runs across (degrees).
-const ARC_GAP: f64 = 15.0;
+pub(crate) const ARC_GAP: f64 = 15.0;
 /// Widest gap [`sampled_arc`] lets a sparse arc run across (degrees).
 const ARC_GAP_SPARSE: f64 = 35.0;
 

@@ -16,6 +16,10 @@ use crate::util::numeric::{arange, median, nanmedian, quantile};
 use crate::trees::{fit_circle_ransac, RansacCircleParams};
 use crate::Point;
 
+/// Largest share of a slice's points that may stand out beyond its circle
+/// at and above the top of a buttress.
+const TOP_BEYOND: f64 = 0.02;
+
 /// Settings of [`detect_buttress`]; the defaults are the Python package's.
 #[derive(Debug, Clone)]
 pub struct ButtressParams {
@@ -132,7 +136,10 @@ fn median_nan(v: &[f64]) -> f64 {
 /// least 60 % of the slices below `low` are ridges. The stem is buttressed
 /// when the median circle fit below `low` is under `max_circle_fit` and
 /// there are at least `min_ridges` ridges; its top is then the lowest slice
-/// from `low` up that starts three slices a circle explains again.
+/// from `low` up that starts three slices a circle explains again and that
+/// hold next to no bark beyond it (`1.4 r + 0.1` m from its centre). Where no
+/// slice above 2 m is round (a trunk fluted or flanged all the way up), the
+/// top is the lowest height from which the base has stopped narrowing.
 pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 2]>, p: &ButtressParams) -> Result<Buttress> {
     if heights.len() != points.len() {
         return Err(Error::invalid("heights must have one value per point"));
@@ -184,15 +191,19 @@ pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 
     let z0s = arange(0.2, p.max_height, p.slice_height);
     let mut radius = vec![f64::NAN; z0s.len()];
     let mut fit = vec![f64::NAN; z0s.len()];
+    // Share of a slice's points that stand out beyond its own circle, by the
+    // margin that marks a ridge (`1.4 r + 0.1` m from the circle's centre).
+    let mut beyond = vec![f64::NAN; z0s.len()];
     let mut slices: Vec<Vec<[f64; 2]>> = Vec::with_capacity(z0s.len());
     for (k, &z0) in z0s.iter().enumerate() {
         let s: Vec<[f64; 2]> = pts.iter().zip(&h).filter(|(_, &hh)| hh >= z0 && hh < z0 + p.slice_height).map(|(q, _)| [q[0], q[1]]).collect();
         if s.len() >= 30 {
             let rp = RansacCircleParams { threshold: 0.02, iterations: 200, max_radius: p.max_radius, seed: k as u64, ..Default::default() };
             match fit_circle_ransac(&s, &rp) {
-                Ok((_, _, r, inl)) => {
+                Ok((cx, cy, r, inl)) => {
                     radius[k] = r;
                     fit[k] = inl.iter().filter(|&&b| b).count() as f64 / inl.len() as f64;
+                    beyond[k] = s.iter().filter(|q| (q[0] - cx).hypot(q[1] - cy) > 1.4 * r + 0.1).count() as f64 / s.len() as f64;
                 }
                 Err(_) => fit[k] = 0.0,
             }
@@ -241,14 +252,43 @@ pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 
     let buttressed = base_fit.is_finite() && base_fit < p.max_circle_fit && ridges >= p.min_ridges;
     let mut top = f64::NAN;
     if buttressed && stem_fit.is_finite() {
-        // The lowest height from which a circle explains the stem again, for three slices running.
-        let need = (0.8 * stem_fit).min(stem_fit - 0.1);
-        let good: Vec<bool> = fit.iter().map(|&f| f.is_finite() && f >= need).collect();
         top = p.max_height;
-        for k in 0..z0s.len().saturating_sub(2) {
-            if z0s[k] >= p.low && good[k..k + 3].iter().all(|&g| g) {
-                top = z0s[k];
-                break;
+        if round_up.iter().filter(|&&b| b).count() >= 3 {
+            // The lowest height from which a circle explains the stem again
+            // and nothing stands out beyond it, for three slices running. A
+            // circle explains most of a slice as soon as the flanges are
+            // thin, while they still reach out from it: the bark beyond the
+            // circle has to be gone too (`TOP_BEYOND` of the points at most).
+            let need = (0.8 * stem_fit).min(stem_fit - 0.1);
+            let good: Vec<bool> = fit.iter().zip(&beyond).map(|(&f, &b)| f.is_finite() && f >= need && b <= TOP_BEYOND).collect();
+            for k in 0..z0s.len().saturating_sub(2) {
+                if z0s[k] >= p.low && good[k..k + 3].iter().all(|&g| g) {
+                    top = z0s[k];
+                    break;
+                }
+            }
+        } else {
+            // A trunk that is fluted or flanged as far up as is looked at has
+            // no round stem to be measured against: a circle explains its
+            // slices as poorly as it does the base, and the test above would
+            // pass at the first of them. The flanges still end where the
+            // base stops narrowing: the lowest height from which the reach
+            // of the bark from the centre stays within an eighth of what it
+            // is over the highest metre, for half a metre running.
+            let reach: Vec<f64> = slices
+                .iter()
+                .map(|s| if s.len() >= 30 { quantile(&s.iter().map(|q| (q[0] - centre[0]).hypot(q[1] - centre[1])).collect::<Vec<_>>(), 0.95) } else { f64::NAN })
+                .collect();
+            let high: Vec<f64> = (0..z0s.len()).filter(|&k| z0s[k] >= p.max_height - 1.0 && reach[k].is_finite()).map(|k| reach[k]).collect();
+            if !high.is_empty() {
+                let level = 1.125 * median(&high);
+                let run = (0.5 / p.slice_height).ceil().max(1.0) as usize;
+                for k in 0..z0s.len().saturating_sub(run - 1) {
+                    if z0s[k] >= p.low && reach[k..k + run].iter().all(|&r| r <= level) {
+                        top = z0s[k];
+                        break;
+                    }
+                }
             }
         }
     }
@@ -299,5 +339,29 @@ mod tests {
         let b = detect_buttress(&pts, &h, None, &p).unwrap();
         assert!(!b.buttressed && (b.stem_radius - 0.25).abs() < 0.03, "{b:?}");
         assert!(b.top.is_nan());
+    }
+
+    #[test]
+    fn the_top_of_a_buttress_under_a_fluted_trunk_is_where_the_base_stops_narrowing() {
+        // Five flanges that fade out by 3.5 m, on a trunk fluted all the way
+        // up: no slice is round, so there is no round stem for a circle to
+        // explain "again".
+        let mut rng = Rng::new(5);
+        let mut uniform = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        let pts: Vec<Point> = (0..120_000)
+            .map(|_| {
+                let t = uniform() * std::f64::consts::TAU;
+                let h = uniform() * 6.0;
+                let flange = 3.0 * (1.0 - h / 3.5).max(0.0) * (2.5 * t).cos().powi(8);
+                let flute = 0.35 * (6.0 * t).cos();
+                let r = 0.3 * (1.0 + flange + flute);
+                [r * t.cos(), r * t.sin(), h]
+            })
+            .collect();
+        let h: Vec<f64> = pts.iter().map(|q| q[2]).collect();
+        let b = detect_buttress(&pts, &h, Some([0.0, 0.0]), &ButtressParams { bark_only: false, ..Default::default() }).unwrap();
+        assert!(b.buttressed, "{b:?}");
+        assert!(b.stem_circle_fit < 0.5, "the trunk should not read as round: {b:?}");
+        assert!((2.4..=3.6).contains(&b.top), "{b:?}");
     }
 }

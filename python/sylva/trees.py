@@ -809,6 +809,16 @@ def detect_buttress(cloud: PointCloud, base_xy=None, height_attr: str = "height"
     grass, shrubs and resprouts clumped around a stem in plot data are not,
     and without this filter they read as flanges.
 
+    The top is the lowest height, from ``low`` up, from which a circle
+    explains the stem again for three slices running, with next to no bark
+    left beyond it (under 2 % of a slice's points further than
+    ``1.4 r + 0.1 m`` from the circle's centre): thin flanges leave most of
+    a slice on the circle while they still stand out from it. A trunk that is fluted
+    or flanged as far up as ``max_height`` has no round stem to compare with;
+    its top is then the lowest height from which the bark reaches no further
+    from the centre than it does over the highest metre (within an eighth),
+    for half a metre running: where the base stops narrowing.
+
     A tree is buttressed when the median circle fit below ``low`` is under
     ``max_circle_fit`` and there are at least ``min_ridges`` ridges. On 97
     visually labelled harvest trees (Cameroon, Peru, Guyana, Indonesia,

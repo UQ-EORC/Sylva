@@ -438,7 +438,7 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
               sensor_noise: float = 0.02, butt_swell: float = 1.1, min_weight: float = 0.0,
               min_mean_weight: float = 0.5, min_snr: float = 5.0, noise_ratio: float = 1.4,
               place_axes: bool = True, width_slack: float = 1.5, pipe_excess: float = 3.0,
-              weights=None) -> QSM:
+              ring_sections: bool = True, outline_sections: bool = True, weights=None) -> QSM:
     """Skeletonise then fit cylinders for a single segmented tree.
 
     The points are binned into shells of path length from the base over a
@@ -466,6 +466,18 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
     multiplied by that factor relative to the half circle (2.2 at 135
     degrees, 5.8 at 90, 14 at 60): a thick limb seen from below is measured
     from the part of its ring that the scanner saw, and a twig is not.
+
+    A fluted or lobed trunk has no circle (``outline_sections``): a robust
+    fit finds nothing in its section or takes the flank between two lobes
+    for an arc of a wider stem. Where a section of the stem axis is seen all
+    round (no gap over 15 degrees), its outline is read in sectors about the
+    centre, as the median distance of the points in each, and its radius is
+    that of the circle with the area inside. The outline counts where the
+    points lie on it as on a surface (a radius of ``min_snr`` scatters, and a
+    scatter within ``noise_ratio`` of the stem's circles) and no accepted
+    circle describes it; a round stem keeps its circles. The equal-area
+    radius of a polar outline follows the Fourier-series sections of Wang
+    et al. (2017) and of Arbor; here the outline is read as sector medians.
 
     Each axis then gets a taper of its own, ``r = k x^b``, fitted robustly
     (Theil-Sen) to its accepted sections, with ``x`` the longest way from
@@ -525,6 +537,17 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
     accepted section the stem is the straight line through the sections
     above it, each node at its own height: the shells there follow root
     flare and what is left of the ground, not the stem.
+
+    Sections that came apart are then looked for again (``ring_sections``).
+    A node holds one connected piece of a shell, and where a stem is thinly
+    or unevenly sampled its ring falls into several, none of them a section.
+    Each unmeasured node wide enough to be resolved has a place and a radius
+    by now; the points of the cloud within its slab and within a quarter of
+    a radius of that ring are fitted with a circle by the same tests, and
+    where the circle agrees with the ring (centre within half a radius,
+    radius within ``relative_tolerance`` or the scan's noise) the node counts
+    as measured and the radii and positions are worked out once more.
+
     Leafy tips shorter than ``crop_length`` are not reconstructed. Run
     :func:`wood_points` first on leafy trees.
 
@@ -655,6 +678,19 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
         its radius is more than this many times what the length of branch
         it carries gives it from the nearest section kept on the way to the
         root. 0 disables.
+    ring_sections
+        Measure the sections that came apart into pieces from the points on
+        the ring their axis gives them (see above). It measures more of a
+        thinly or unevenly sampled stem (61 % against 58 % of the wood over
+        10 cm in radius on the felled trees of *Benchmarks > QSMs*) and does
+        not change the agreement with their volumes.
+    outline_sections
+        Measure a section of the stem that is seen all round and is not a
+        circle by the area inside its outline (see above), for fluted and
+        lobed trunks. Needs 144 points in the section and four circles on
+        the stem. False leaves such sections to the circle fit; with
+        ``ring_sections`` False as well, the models are those of version
+        2.2.
     weights
         Wood weight per point in [0, 1], for example a wood confidence
         (:func:`sylva.leaves.classify_leaf_wood` with ``return_scores=True``). Every point with at least
@@ -683,10 +719,9 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
 
     Notes
     -----
-    On 72 destructively harvested tropical trees volume has +0.5 % bias and
-    16.8 % rRMSE, and on 91 more from Belgium and Guyana that played no
-    part in any choice, -5 % and 11 %, and +10 % and 32 % (*Benchmarks >
-    QSMs*). About a third of the twig length of a simulated tree is
+    On 72 destructively harvested tropical trees volume has -0.2 % bias and
+    14.4 % rRMSE, and on 91 more from Belgium and Guyana on which no setting
+    was chosen, -5 % and 11 %, and +10 % and 31 % (*Benchmarks > QSMs*). About a third of the twig length of a simulated tree is
     recovered, so ``measured_length_fraction`` is low even when volume is
     good.
     """
@@ -699,5 +734,5 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
                         outlier_sigma, stem_radius_cap, pipe_slack, spacing_scale, radius_power,
                         power_above_spacing, sensor_noise, butt_swell, min_weight, min_mean_weight,
                         min_snr, noise_ratio, place_axes, width_slack, pipe_excess,
-                        weights=weights)
+                        ring_sections, outline_sections, weights=weights)
     return QSM(d["cylinders"])

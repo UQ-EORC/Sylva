@@ -45,7 +45,14 @@ original.
   of branch it carries: that length is the growth length of SimpleForest
   ([Hackenberg and Bontemps 2023](references.md)), which fits a power of
   it to a tree's radii, and the proportion is the pipe model's
-  ([Shinozaki et al. 1964](references.md)).
+  ([Shinozaki et al. 1964](references.md)). A section of the stem that
+  is seen all round and is not a circle takes the radius of the circle
+  with the area inside its polar outline, about the outline's centroid:
+  the quantity that [Arbor](https://github.com/r-lidar/arbor)'s Fourier
+  section fit returns for thick stems, after the Fourier-series sections
+  of [Wang et al. (2017)](references.md). Sylva reads the outline as the
+  median of each sector's points and accepts it by the noise of the
+  stem's circles; the code is its own.
   **`qsm.wood_points`** starts from the path-frequency cue of
   [Vicari et al. (2019)](references.md).
 

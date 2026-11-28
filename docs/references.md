@@ -447,6 +447,14 @@ In Sylva: the Gaussian decomposition of [`sylva.waveform`](api/waveform.md), its
 backscatter cross-section, and the pulse-target convolution of
 `synthetic.waveforms`.
 
+Wang, D., Kankare, V., Puttonen, E., Hollaus, M., & Pfeifer, N. (2017).
+Reconstructing stem cross section shapes from terrestrial laser scanning.
+*IEEE Geoscience and Remote Sensing Letters*, *14*(2), 272–276.
+<https://doi.org/10.1109/LGRS.2016.2638738>
+In Sylva: the radius of equal area of a stem section that is not a circle
+(`outline_sections` of [`sylva.qsm.build_qsm`](api/qsm.md)), from an outline
+read in sectors where the paper fits a Fourier series.
+
 Wang, X., Yang, Z., Cheng, X., Stoter, J., Xu, W., Wu, Z., & Nan, L. (2023).
 GlobalMatch: Registration of forest terrestrial point clouds by global
 matching of relative stem positions. *ISPRS Journal of Photogrammetry and

@@ -209,6 +209,13 @@ pub struct TreeSpec {
     pub ellipticity: f64,
     /// Depth of bark fissures (m).
     pub bark_depth: f64,
+    /// Number of flutes (lobes) round the stem (0 for none).
+    pub flutes: usize,
+    /// Relative depth of the flutes at the ground: the section's radius
+    /// runs from `1 - flute_depth` to `1 + flute_depth` times its mean.
+    pub flute_depth: f64,
+    /// Height the flutes reach (m).
+    pub flute_height: f64,
     /// Total one-sided leaf area of the crown (m²).
     pub leaf_area: Option<f64>,
     /// Leaf blade length and width (m).
@@ -234,7 +241,7 @@ impl TreeSpec {
     /// round section without bark fissures, no epicormic shoots, 2000 points per m²,
     /// pipe exponent 2, twigs down to 1.5 mm radius and breast height 1.3 m.
     pub fn new(archetype: Archetype, base: Point, dbh: f64, height: f64, seed: u64) -> Self {
-        TreeSpec { archetype, base, dbh, height, crown_radius: None, crown_base: None, max_order: 3, lean_deg: None, sweep: None, butt_swell: None, buttresses: 0, buttress_height: 1.0, buttress_extent: 0.5, ellipticity: 0.0, bark_depth: 0.0, leaf_area: None, leaf_size: None, lad: None, epicormic: 0.0, point_density: 2000.0, pipe_exponent: 2.0, min_radius: 0.0015, breast_height: 1.3, seed }
+        TreeSpec { archetype, base, dbh, height, crown_radius: None, crown_base: None, max_order: 3, lean_deg: None, sweep: None, butt_swell: None, buttresses: 0, buttress_height: 1.0, buttress_extent: 0.5, ellipticity: 0.0, bark_depth: 0.0, flutes: 0, flute_depth: 0.25, flute_height: 5.0, leaf_area: None, leaf_size: None, lad: None, epicormic: 0.0, point_density: 2000.0, pipe_exponent: 2.0, min_radius: 0.0015, breast_height: 1.3, seed }
     }
 
     fn check(&self) -> Result<()> {
@@ -244,11 +251,14 @@ impl TreeSpec {
                 return Err(Error::invalid(format!("{name} must be a positive number, got {v}")));
             }
         }
-        let non_negative = [("buttress_height", self.buttress_height), ("buttress_extent", self.buttress_extent), ("ellipticity", self.ellipticity), ("bark_depth", self.bark_depth), ("epicormic", self.epicormic)];
+        let non_negative = [("buttress_height", self.buttress_height), ("buttress_extent", self.buttress_extent), ("ellipticity", self.ellipticity), ("bark_depth", self.bark_depth), ("flute_depth", self.flute_depth), ("flute_height", self.flute_height), ("epicormic", self.epicormic)];
         for (name, v) in non_negative {
             if !(v.is_finite() && v >= 0.0) {
                 return Err(Error::invalid(format!("{name} must be zero or more, got {v}")));
             }
+        }
+        if self.flute_depth >= 1.0 {
+            return Err(Error::invalid(format!("flute_depth must be under 1, got {}", self.flute_depth)));
         }
         for (name, v) in [("crown_radius", self.crown_radius), ("leaf_area", self.leaf_area), ("lean_deg", self.lean_deg), ("sweep", self.sweep), ("butt_swell", self.butt_swell), ("crown_base", self.crown_base)] {
             if let Some(v) = v {
@@ -788,6 +798,14 @@ pub fn tree_model(spec: &TreeSpec) -> Result<SynthTree> {
         let (r_nom, sm) = (g.segs[j].radius, g.segs[j].s_mid);
         let twist = 0.1 * sm;
         let mut raw: Vec<f64> = (0..SECTION).map(|i| r_nom * (1.0 + spec.ellipticity * (2.0 * (theta(i) - ell_az - twist)).cos())).collect();
+        // Flutes: lobes of full depth near the ground that fade out towards
+        // the height they reach, slowly at first.
+        let flute = spec.flute_depth * (1.0 - (sm / spec.flute_height.max(1e-9)).powi(2)).max(0.0);
+        if spec.flutes > 0 && flute > 0.0 {
+            for (i, v) in raw.iter_mut().enumerate() {
+                *v *= 1.0 + flute * (spec.flutes as f64 * (theta(i) - ell_az - twist)).cos();
+            }
+        }
         if spec.bark_depth > 0.0 {
             let ridge: Vec<f64> = (0..SECTION).map(|i| (n_ridges / 2.0 * theta(i) + 1.2 * (2.0 * PI * sm / 1.7 + bark_phase).sin()).sin().abs().powf(0.3)).collect();
             let mean = ridge.iter().sum::<f64>() / SECTION as f64;

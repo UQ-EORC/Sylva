@@ -86,7 +86,9 @@ class PlotQSMs:
             ``n_cylinders``, ``measured_volume`` and ``measured_length`` (the
             share of the model that was fitted to points rather than taken
             from the taper and pipe-model priors), and ``buttress_m3`` /
-            ``buttress_top_m`` (blank without a buttress).
+            ``buttress_top_m`` (blank without a buttress). Over a buttress
+            the cylinders start at its top, so ``dbh_m`` is the diameter
+            1.3 m above the top, on the round stem.
         """
         keys = ("tree_id", "points", "volume_m3", "dbh_m", "height_m", "n_cylinders", "measured_volume",
                 "measured_length", "buttress_m3", "buttress_top_m")
@@ -204,8 +206,11 @@ def build_plot(cloud: PointCloud, labels, stems=None, voxel_size: float = 0.01,
         kept by the thinning keeps its own weight.
     buttress
         Look for a buttress on each tree (:func:`sylva.trees.detect_buttress`)
-        and mesh it, so the volume of a flanged base is not left to the
-        cylinders. Needs ``height_attr`` on the cloud.
+        and mesh it, so that a flanged base is not left to the cylinders.
+        The cylinders of such a tree start at the top of the buttress
+        (:meth:`QSM.above`): fitted from the ground they follow a flange up
+        to the trunk, and begin a stem radius or more off it on a third of
+        buttressed trees. Needs ``height_attr`` on the cloud.
     min_points
         Trees with fewer points than this are skipped.
     height_attr
@@ -228,8 +233,9 @@ def build_plot(cloud: PointCloud, labels, stems=None, voxel_size: float = 0.01,
     Notes
     -----
     Volumes are the cylinders' own unless a buttress was meshed, in which
-    case :meth:`PlotQSMs.volume` is the mesh below its top plus the cylinders
-    above it.
+    case :meth:`PlotQSMs.volume` is the mesh below its top plus the cylinders,
+    which start there. The DBH of such a tree's model is then the diameter
+    1.3 m above the buttress top.
 
     A QSM needs points on the stem surface: with roughly 1 cm spacing the
     default 0.125 m shells hold plenty, but on a cloud thinned to 3-5 cm

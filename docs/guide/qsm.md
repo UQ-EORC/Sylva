@@ -72,6 +72,57 @@ Without these tests a few wide circles around foliage set the radius of
 every unmeasured node beyond them, and a leafy branch comes out several
 times too thick.
 
+A fluted or lobed trunk has no circle (`outline_sections`). A robust fit
+finds nothing in its section, or takes the flank between two lobes for an
+arc of a wider stem, and since radii may not increase up an axis one such
+circle widens all the trunk below it. What a cylinder model needs from the
+section is its area, and where the section is seen all round the points
+give it without a model of the shape. The plane is cut into sectors about
+the centre, 2° wide, or wider where points are few (six to a sector, 15° at
+most, so 144 points at the least). The outline's distance in a sector is the
+median distance of its points, an empty sector takes it from its
+neighbours, and no run of empty sectors may span more than 15°. The area
+inside is `½ Σ r² Δθ`; the centre moves to its centroid and the sectors are
+read again until it rests. The section's radius is that of the circle of
+equal area.
+
+The outline is used on the stem axis only, and only where three things
+hold:
+
+- the points lie on it as wood lies on a surface: the radius is `min_snr`
+  times their scatter about the outline, and that scatter is within
+  `noise_ratio` of the scatter about the stem's circles. The points of a
+  fork, of a clump of foliage or of two stems fill what they surround;
+- the stem has the four circles that give that noise. A stem with no
+  circle at all gets no outlines;
+- no accepted circle describes it: fewer than half of the outline's sectors
+  lie within the band the circle was fitted in. Where a circle does, the
+  circle stands, so a round stem is fitted as before.
+
+Taking the radius of the circle with the area inside a polar outline of
+the section is not new. [Wang et al. (2017)](../references.md) fit a Fourier
+series to the radius about the centre of a stem section,
+[Arbor](https://github.com/r-lidar/arbor) fits one to sections of thick
+stems and takes the equal-area radius about the outline's centroid, as
+here, and TreeQSM can model the lower stem from boundary curves of its
+sections ([Raumonen et al. 2013](../references.md)). What differs here is
+how the outline is read and when it counts: sector medians with no series
+or curve, held to the noise the stem's circles show, and only where no
+circle describes it.
+
+On simulated trees with three to six lobes of 12 to 35 % depth, scanned
+from two to four positions at 1 cm, the fluted part of the stem reads 0.57
+to 1.01 of its true volume from circles, and 1.01 to 1.02 from outlines on
+five trees of six. The sixth, with bark fissured 1.5 cm deep and seen from
+two positions, stays at 0.82: its points scatter about the outline by more
+than the noise allows, and the circles stand. Seen from one position there
+is no outline at all (1.35 of the true volume, from circles)
+([QSM benchmark](../benchmarks/qsm.md)). The outline is single-valued in
+direction, so it holds for sections that are star-shaped about their
+centroid, as flutes and lobes are, and a notch too narrow for the scanner
+to see into reads as filled. Thin flanges at the ground are better served
+by the [buttress mesh](#buttresses).
+
 Each axis then gets a taper of its own, `r = k x^b`, fitted to its accepted
 sections by the median of pairwise slopes in log-log space (Theil–Sen), with
 `x` the longest way from the node to a tip, times the share of the
@@ -165,6 +216,29 @@ across its axis and the axes are only right once the nodes are placed.
 Nodes too thin to be resolved stay at the mean of their points, smoothed
 towards their neighbours with the ends pinned; that mean is within a radius
 of the centre, which for them is within the noise.
+
+Last, sections that came apart are looked for again (`ring_sections`). A
+node of the skeleton holds one connected piece of a shell of the graph, and
+where a stem is thinly or unevenly sampled its ring falls into several
+pieces: each is a strip of bark, none is a section, and a stem that was seen
+all round goes unmeasured in stripes. By now every such node has a place and
+a radius from its axis, and so the ring it should lie on. The points of the
+cloud within the node's slab and within a quarter of a radius of that ring
+are taken as its section, whichever piece of the shell they fell in, and a
+circle is fitted to them by the tests above. It counts as a measurement when
+its centre is within half a radius of the node and its radius within
+`relative_tolerance` (8 %) of the expected one, or within the scan's noise;
+the radii and positions are then worked out again with those sections in.
+Only nodes wide enough to be resolved are looked at, and not the foot of the
+stem below its lowest measured section, where the rings to be found are
+those of root spurs and flanges. On the 72 felled trees of the benchmark
+this measures 61 % of the length of wood over 10 cm in radius instead of
+58 %, and on a tree scanned at 3 cm spacing 78 % of the stem instead of
+68 %. It does not change the agreement with the felled volumes on any of
+the reference sets (within 0.5 % of rRMSE either way), so what it adds is
+radii that were measured where they were inferred before, not accuracy.
+A fifth of that length has fewer than 30 points on its ring and stays
+unmeasured whatever is done with them.
 
 Accuracy against felled trees and against raycloudtools is on the
 [QSM benchmark](../benchmarks/qsm.md) page.
@@ -400,26 +474,33 @@ with each cloud thinned before the wood filter:
 
 | thinned to | volume bias | rRMSE | CCC | DBH rRMSE |
 |---|---|---|---|---|
-| 2 cm (the benchmark) | +0.5 % | 16.8 % | 0.992 | 13.3 % |
-| 3 cm | +0.4 % | 15.0 % | 0.994 | 18.6 % |
-| 5 cm | +0.6 % | 19.4 % | 0.989 | 11.7 % |
+| 2 cm (the benchmark) | −0.2 % | 14.4 % | 0.994 | 11.4 % |
+| 3 cm | −0.3 % | 15.2 % | 0.994 | 17.6 % |
+| 5 cm | +0.6 % | 18.0 % | 0.991 | 12.8 % |
 
-The DBH figure at 3 cm is one buttressed tree read 80 cm too wide (241 cm
+The DBH figure at 3 cm is one buttressed tree read 79 cm too wide (238 cm
 against 160): below its lowest section a stem takes that section's radius,
 and on a buttressed base the lowest section is a circle around the flanges.
-The other 71 trees give 13 %.
+The other 71 trees give 11 %. The volume figure at 3 cm holds one tree read
+24 % low, whose trunk is fluted below and thinly sampled above
+([benchmark](../benchmarks/qsm.md#sections-that-are-not-circles-and-sections-in-pieces)).
 
 Those are large trees, whose volume is mostly trunk and limbs. On eight
 simulated leafy trees of 9 to 30 m (`synthetic.tree_model`, scanned from
 three positions with 5 mm of range noise), the total volume is within 6 %
-(rRMSE) of the exact one at 1 cm and within 7 % at 3 cm. At 5 cm the median
-tree is right (1.02 of the truth) and the spread is wide (42 %): one small
-tree, with six of its stem's 126 sections measured, reads twice its volume,
-because an unmeasured stem thins as slowly as a branch does. On eight more
-with elliptical, fissured and buttressed stems, scanned from one to three
-positions and with ground left around the base, it is within 5 % at 1 cm,
-11 % at 3 cm and 17 % at 5 cm, with the axes of the wood over 5 cm in
-radius a median 1 cm from the true ones.
+(rRMSE) of the exact one at 1 cm and within 7 % at 3 cm. With the wood
+points of the 1 cm cloud thinned to 5 cm the median tree is right (1.01 of
+the truth) and the spread is wide (41 %): one small tree, with six of its
+stem's 126 sections measured, reads twice its volume, because an unmeasured
+stem thins as slowly as a branch does. With the cloud thinned to 5 cm before
+the wood filter, which then keeps half as many points, three of the eight
+(8 to 18 m tall, 25 to 30 cm DBH) have no measured section at all and so no
+radius to start from: two come out with stems as thin as twigs and one at
+`max_radius`. `measured_length` is zero for such a model; do not use it. On
+eight more with elliptical, fissured and buttressed stems, scanned from one
+to three positions and with ground left around the base, it is within 5 % at
+1 cm and 13 % at 3 cm, with the axes of the wood over 5 cm in radius a
+median 1 cm from the true ones.
 
 It is still better to fit on the full-resolution points. `build_plot` warns
 when the median model was hardly fitted at all, and `measured_length` (with
@@ -442,9 +523,20 @@ from sylva import qsm, trees
 b = trees.detect_buttress(tree)                 # tree: one tree's points with "height"
 if b["buttressed"]:
     base = qsm.buttress_mesh(tree, b["centre"], top=b["top"])
-    volume = base.total_volume(model)           # mesh below the top + QSM above it
+    model = model.above(base.top_z)             # the cylinders start at the buttress top
+    volume = base.total_volume(model)           # mesh below the top + cylinders above it
     base.fuse(model).to_ply("tree.ply")         # both as one mesh of the whole tree
 ```
+
+Below the top the base is the mesh's, and the cylinders start where it ends.
+Fitted from the ground, a stem's cylinders begin on a flange and follow it up
+to the trunk: on 12 of 33 buttressed harvest trees they start more than a
+stem radius from the trunk, by up to 1.7 m. Cut at the top (`QSM.above`),
+they start within a tenth of a metre of the trunk's centre in the median, and
+the model's DBH becomes the diameter 1.3 m above the buttress, which agrees
+better with the field DBH of those trees (12 % rRMSE against 14 %).
+`qsm.build_plot(..., buttress=True)` does all of this for every tree it
+flags.
 
 **Detection** (`trees.detect_buttress`) uses only bark-like points: locally
 planar, with a near-horizontal normal. Flanges and round bark are both
@@ -457,7 +549,15 @@ not. Two signals then decide:
   through the lowest metre. Neighbouring flanges are split where persistence
   dips between them.
 
-The top is the lowest height from which a circle explains the stem again.
+The top is the lowest height from which a circle explains the stem again
+and next to no bark stands out beyond it: thin flanges leave most of a slice
+on the circle while they still reach out from it.
+Some trunks are fluted or flanged as far up as is looked at (6 m), so that no
+slice is round and there is nothing for a circle to explain again; on four of
+the 33 buttressed harvest trees that put the top at 1.0 to 3.1 m while the
+base went on narrowing to about 4 m. For such a trunk the top is the lowest
+height from which the bark reaches no further from the centre than it does
+over the highest metre, which is where the base stops narrowing.
 
 On 97 harvest trees labelled by eye (Cameroon, Peru, Guyana, Indonesia and
 Wytham), it finds 28 of 29 buttressed trees with no false alarms, whether the
@@ -470,10 +570,19 @@ shape works:
 
 - Thin slices are rasterised, and a morphological closing plus a flood fill
   gives the solid cross-section.
-- Slices are built from the top down. Each section contains the one above,
-  and the part of a slice kept is the part connected to it. The core then
-  carries down where near the ground only the outsides of the flanges were
-  seen.
+- Slices are built from the top down. The part of a slice kept is the part
+  connected to the section above, and the section above stands in wherever
+  the slice shows no bark, so the core carries down where near the ground
+  only the outsides of the flanges were seen. Where the slice does show bark
+  nearer the centre, the section above is not carried past it: a leaning
+  stem moves on from slice to slice, and carried down whole its sections
+  would pile up (a stem drifting 21 cm over 6 m came out 11 to 15 % too
+  large).
+- The outline is moved in from the outer edge of the band of points to its
+  middle, where half the points lie on either side. Range noise, rough bark
+  and a misfit between scan positions make that band wider than a raster
+  cell, and its outer edge reads a round stem about 5 % large with 5 mm of
+  noise.
 - A section may widen by no more than `max_flare` metres per metre of drop
   (default 1.0, that is 45°). Flanges flare well within that. Without it, a
   single scan line lying on the ground and ringing the stem encloses
@@ -508,11 +617,24 @@ rather than being welded into a single shell: a boolean union of a flanged base
 and a few thousand tubes is not something a triangle mesh survives cleanly, and
 the seam at the top plane is where the two volumes already meet.
 
-On the 15 Cameroon harvest trees it detects as buttressed, the QSM of version
-1.1.0 alone has a
-−10.1 % volume bias against the felled volume. With the buttress mesh below
-the top, the bias is +2.3 % (RMSE 18.1 % and 17.7 %). Whether the published
-felled volumes include the stump below the cut is not recorded, so treat this
-as indicative. That run predates the flare limit, which on three of those
-trees moves the buttress volume by −1.1 to −5.5 % (so the combined figure by
-under a percent); it is worth re-running.
+**When to use it.** Only where `detect_buttress` says so, never on every
+tree: on a round stem the mesh seldom finds a top, runs to `max_height` and
+takes in the lowest branches (on 99 temperate and eucalypt trees without
+buttresses, volume bias went from −5 % and −8 % to +34 % and +43 %).
+
+On simulated trees whose base volume is exact, cylinders read a buttressed
+base at 0.40 to 0.84 of its volume and the mesh at 1.02 to 1.03 where the
+flanges are seen all round, so the whole tree goes from 0.73–0.96 of its
+volume to 0.99–1.01. Bases with six and eight long flanges scanned from two
+and four positions read 1.17 and 1.30: the notches between the flanges are
+not seen, and are closed over. A round stem reads 1.02, leaning or not.
+
+On the 33 of the 72 harvested tropical trees that the detector flags,
+cylinders alone have a −1.4 % volume bias and 13.2 % rRMSE, and with the
+mesh below the top +3.3 % and 13.2 %; on the 7 flagged of 26 in Guyana,
++9.4 % becomes +14.0 %, while the median absolute log ratio falls from 0.078
+to 0.034. Against felled trees the mesh therefore does not improve on the
+cylinders of version 2.2, whose lowest sections already ring the flanges.
+Whether the published felled volumes include the stump below the cut is not
+recorded, which bears on exactly this comparison. Use the mesh for the shape
+of the base and for a tree whose flanges the cylinders visibly miss.

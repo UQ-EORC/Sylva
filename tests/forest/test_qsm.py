@@ -471,6 +471,83 @@ def test_fuse_joins_a_buttress_to_the_model():
     assert b.fuse(off).offset > 0.3 and b.fuse(off).overhang > 0.3
 
 
+def test_a_section_in_patches_is_measured_from_the_points_on_its_ring():
+    """Where the scan left a stem in patches, most pieces of a shell are not a
+    section; the ring the neighbours give still holds the points, and they
+    measure it."""
+    rng = np.random.default_rng(11)
+    n = 60000
+    t, z = rng.uniform(0, 2 * np.pi, n), rng.uniform(0, 8, n)
+    # Over two stretches of half a metre the stem is seen in strips of 30
+    # degrees, 14 degrees (5 cm) apart: too far for the graph to hold them
+    # together, near enough to be one ring.
+    strips = (np.degrees(t) % 44) < 30
+    patchy = ((z > 3.0) & (z < 3.5)) | ((z > 5.0) & (z < 5.5))
+    r = 0.2 + rng.normal(0, 0.003, n)
+    xyz = np.c_[r * np.cos(t), r * np.sin(t), z]
+    cloud = PointCloud(xyz[~patchy | strips])
+
+    def measured(model):
+        z0 = model.start[:, 2]
+        mid = (((z0 > 3.0) & (z0 < 3.5)) | ((z0 > 5.0) & (z0 < 5.5))) & (model.column("branch_order") == 0)
+        return (model.column("n_points")[mid] > 0).mean(), model.column("radius")[mid]
+
+    plain = qsm.build_qsm(cloud, base_xy=(0.0, 0.0), spacing_scale=0.0, ring_sections=False)
+    model = qsm.build_qsm(cloud, base_xy=(0.0, 0.0), spacing_scale=0.0)
+    share_plain, _ = measured(plain)
+    share, radii = measured(model)
+    assert share_plain < 0.6
+    assert share == 1.0
+    assert np.abs(radii - 0.2).max() < 0.005
+    # A stem that is whole has nothing to find: the fit is the same.
+    whole = PointCloud(xyz)
+    a = qsm.build_qsm(whole, base_xy=(0.0, 0.0), spacing_scale=0.0, ring_sections=False)
+    b = qsm.build_qsm(whole, base_xy=(0.0, 0.0), spacing_scale=0.0)
+    assert np.array_equal(np.asarray(a.cylinders), np.asarray(b.cylinders))
+
+
+def test_a_fluted_trunk_is_measured_by_the_area_inside_its_outline():
+    """A three-lobed trunk has no circle; where it is seen all round, its
+    sections take the radius of the circle with the area inside their outline."""
+    truth = synthetic.tree_model("broadleaf", dbh=0.8, height=30.0, seed=7, flutes=3, flute_depth=0.3,
+                                 flute_height=12.0, leaf_area=0.0, point_density=4000)
+    wood = PointCloud(truth.points.xyz)
+    z0 = truth.base[2]
+
+    def stem_below(model, top=9.0):
+        z = model.start[:, 2] - z0
+        k = (model.column("branch_order") == 0) & (z > 1.0) & (z < top)
+        return float((np.pi * model.column("radius")[k] ** 2 * model.column("length")[k]).sum()), float((model.column("n_points")[k] > 0).mean())
+
+    true_volume, _ = stem_below(truth.qsm)
+    volume, measured = stem_below(qsm.build_qsm(wood, base_xy=tuple(truth.base[:2])))
+    plain, measured_plain = stem_below(qsm.build_qsm(wood, base_xy=tuple(truth.base[:2]), outline_sections=False))
+    assert measured > 0.9 and measured_plain < 0.5
+    assert abs(volume / true_volume - 1) < 0.04
+    assert abs(plain / true_volume - 1) > 2 * abs(volume / true_volume - 1)
+
+
+def test_build_plot_starts_the_cylinders_at_the_buttress_top():
+    """Under a buttress the base is the mesh's: the cylinders of a flagged
+    tree begin at the top of the buttress, and its volume is the two together."""
+    truth = synthetic.tree_model("broadleaf", dbh=0.8, height=30.0, seed=41, buttresses=4,
+                                 buttress_height=2.0, buttress_extent=1.0)
+    tree = truth.points.with_attrs(height=truth.points.z - truth.base[2])
+    labels = np.zeros(len(tree), int)
+    with pytest.warns(UserWarning, match="fitted to points"):
+        plain = qsm.build_plot(tree, labels)
+        plot = qsm.build_plot(tree, labels, buttress=True)
+    base, model = plot.buttresses[0], plot.models[0]
+    assert plain.models[0].start[:, 2].min() < truth.base[2] + 0.2      # cylinders from the ground
+    assert model.start[:, 2].min() == pytest.approx(base.top_z)         # cylinders from the top
+    assert plot.volume(0) == pytest.approx(base.volume + model.total_volume)
+    # The cut model is the whole one above the plane.
+    np.testing.assert_allclose(model.cylinders, plain.models[0].above(base.top_z).cylinders)
+    # The flanges hold what the cylinders miss: the tree is nearer its true volume.
+    assert abs(plot.volume(0) / truth.wood_volume - 1) < abs(plain.volume(0) / truth.wood_volume - 1)
+    assert plot.table()[0]["buttress_top_m"] == pytest.approx(base.top)
+
+
 def test_fused_mesh_writes_both_parts(tmp_path):
     b = qsm.Buttress(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1.0]]),
                      np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]], np.uint32),

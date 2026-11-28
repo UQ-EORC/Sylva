@@ -94,6 +94,13 @@ def test_stem_shape_options_keep_or_add_area():
     # Ellipse and fissures are rescaled to the round section's area.
     assert shaped.dbh == pytest.approx(0.6, rel=1e-9)
     assert shaped.qsm.column("radius")[0] == pytest.approx(round_.qsm.column("radius")[0], rel=1e-9)
+    # So are flutes, which leave the trunk three-lobed up to their height.
+    fluted = synthetic.tree_model("broadleaf", flutes=3, flute_depth=0.3, flute_height=10.0, **kw)
+    assert fluted.dbh == pytest.approx(0.6, rel=1e-9)
+    np.testing.assert_allclose(fluted.qsm.column("radius"), round_.qsm.column("radius"), rtol=1e-9)
+    stem = fluted.points.xyz[(fluted.points.xyz[:, 2] > 1.0) & (fluted.points.xyz[:, 2] < 1.5)]
+    reach = np.hypot(*(stem[:, :2] - stem[:, :2].mean(0)).T)
+    assert reach.max() / reach.min() > 1.6
     butt = synthetic.tree_model("broadleaf", buttresses=4, buttress_height=1.0, buttress_extent=0.8, **kw)
     assert butt.dbh == pytest.approx(0.6, rel=1e-9)  # flanges end below breast height
     assert butt.qsm.column("radius")[0] > 1.1 * round_.qsm.column("radius")[0]

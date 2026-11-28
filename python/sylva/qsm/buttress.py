@@ -240,15 +240,20 @@ def buttress_mesh(cloud: PointCloud, base_xy, ground_z: float | None = None,
        seen from outside becomes a flange of that thickness), plus a circle
        where the points form a good arc of a round stem.
     3. Slices are built from the top down. A buttress only widens towards
-       the ground, so each section contains the one above, and the part of a
-       slice kept is the part connected to the section above, and no wider
-       than ``max_flare`` allows: neighbouring stems, shrubs and logs stay
-       out, litter and ground around the base are not closed into the solid,
-       and the core carries down where near the ground only the outsides of
-       the flanges were seen.
+       the ground, so the part of a slice kept is the part connected to the
+       section above, and no wider than ``max_flare`` allows: neighbouring
+       stems, shrubs and logs stay out, and litter and ground around the base
+       are not closed into the solid. The section above stands in wherever
+       the slice shows no bark, which carries the core down where near the
+       ground only the outsides of the flanges were seen; where the slice
+       shows bark nearer the centre it is not carried past it, so a leaning
+       stem does not grow by its own drift.
     4. The buttress ends where the section turns convex (solidity at or above
        ``solidity`` for four slices), unless ``top`` is given.
-    5. The stacked sections become a watertight surface (surface nets,
+    5. The outline is moved in from the outer edge of the band of points to
+       its middle (the median depth of the points below it): noise and rough
+       bark make the band wider than a raster cell.
+    6. The stacked sections become a watertight surface (surface nets,
        Gibson 1998, smoothed as in Taubin 1995); the volume is the sum of slice areas, with the
        boundary cells counted as half.
 

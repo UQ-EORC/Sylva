@@ -458,11 +458,24 @@ pub struct QsmParams {
     /// carries gives it from the nearest section kept on the way to the
     /// root. 0 disables.
     pub pipe_excess: f64,
+    /// After a first fit, measure each unmeasured section that is wide
+    /// enough to be resolved from the points of the cloud that lie on the
+    /// ring it should be on, and fit again (`ring_sections`). A node of the
+    /// skeleton holds one connected piece of a shell, and on a thin or patchy
+    /// cloud the ring of a stem comes apart into several.
+    pub ring_sections: bool,
+    /// Measure a section that is seen all round and is not a circle by the
+    /// area inside its outline (`section_outline`): a fluted or lobed trunk
+    /// has no circle, and one fitted to a flank of it is wider than the
+    /// trunk. The equal-area radius of a polar outline follows Arbor's
+    /// Fourier section fit and Wang et al. (2017); the outline here is read
+    /// as sector medians.
+    pub outline_sections: bool,
 }
 
 impl Default for QsmParams {
     fn default() -> Self {
-        QsmParams { k: 15, max_edge: 1.0, bin_length: 0.125, min_points: 1, ransac_threshold: 0.02, max_radius: 1.0, taper_limit: 1.1, max_rmse: 0.03, centre_passes: 4, twig_radius: 0.002, min_arc_deg: 0.0, min_inlier_fraction: 0.05, prune_points: 5, fit_min_points: 30, crop_length: 0.0, relative_tolerance: 0.08, base_radius: 0.0, outlier_sigma: 3.0, stem_radius_cap: 0.0, pipe_slack: 1.2, spacing_scale: 1.5, radius_power: 0.0, power_above_spacing: 0.025, sensor_noise: 0.02, butt_swell: 1.1, min_weight: 0.0, min_mean_weight: 0.5, min_snr: 5.0, noise_ratio: 1.4, place_axes: true, width_slack: 1.5, pipe_excess: 3.0 }
+        QsmParams { k: 15, max_edge: 1.0, bin_length: 0.125, min_points: 1, ransac_threshold: 0.02, max_radius: 1.0, taper_limit: 1.1, max_rmse: 0.03, centre_passes: 4, twig_radius: 0.002, min_arc_deg: 0.0, min_inlier_fraction: 0.05, prune_points: 5, fit_min_points: 30, crop_length: 0.0, relative_tolerance: 0.08, base_radius: 0.0, outlier_sigma: 3.0, stem_radius_cap: 0.0, pipe_slack: 1.2, spacing_scale: 1.5, radius_power: 0.0, power_above_spacing: 0.025, sensor_noise: 0.02, butt_swell: 1.1, min_weight: 0.0, min_mean_weight: 0.5, min_snr: 5.0, noise_ratio: 1.4, place_axes: true, width_slack: 1.5, pipe_excess: 3.0, ring_sections: true, outline_sections: true }
     }
 }
 
@@ -768,6 +781,14 @@ impl Taper {
 ///    lowest accepted section.
 /// 5. Cylinders join consecutive nodes; unsupported leaf segments (no
 ///    accepted radius, few points) are pruned as foliage.
+/// 6. Sections in pieces (`ring_sections`): a node holds one connected piece
+///    of a shell, and where the cloud is thin or patchy the ring of a stem
+///    falls into several, none of them a section. Each node that is wide
+///    enough to be resolved and was not measured now has a place and a
+///    radius; the points of the cloud on that ring are fitted with a circle
+///    by the tests of step 2, and where one is found and agrees with the
+///    ring, steps 2 to 5 are run again with it as the node's section
+///    (`ring_sections`).
 pub fn fit_cylinders(xyz: &[Point], skel: &Skeleton, p: &QsmParams) -> Result<Qsm> {
     fit_cylinders_with(xyz, skel, p, None)
 }
@@ -781,9 +802,42 @@ pub fn fit_cylinders(xyz: &[Point], skel: &Skeleton, p: &QsmParams) -> Result<Qs
 /// area by length, follows raycloudtools (Lowe and Stepanas 2021; Devereux
 /// et al. 2026; `raytrees.cpp`), marked where it occurs below.
 pub(crate) fn fit_cylinders_with(xyz: &[Point], skel: &Skeleton, p: &QsmParams, weights: Option<&[f64]>) -> Result<Qsm> {
+    let (model, state) = fit_pass(xyz, skel, p, weights, &HashMap::new())?;
+    if !p.ring_sections {
+        return Ok(model);
+    }
+    let found = ring_sections(xyz, &state, p, weights);
+    if found.is_empty() {
+        return Ok(model);
+    }
+    Ok(fit_pass(xyz, skel, p, weights, &found)?.0)
+}
+
+/// What a fit leaves at each node of the skeleton, for [`ring_sections`].
+struct NodeState {
+    centre: Point,
+    axis: Point,
+    radius: f64,
+    measured: bool,
+    branch: bool,
+    alive: bool,
+    /// On the stem below its lowest measured section.
+    foot: bool,
+}
+
+/// The nodes after a fit and the scan's noise as the stem showed it.
+struct PassState {
+    nodes: Vec<NodeState>,
+    noise: Option<f64>,
+}
+
+/// One fit of the cylinders to a skeleton ([`fit_cylinders`]); `extra` holds
+/// sections found by [`ring_sections`] after an earlier fit, which count as
+/// measured.
+fn fit_pass(xyz: &[Point], skel: &Skeleton, p: &QsmParams, weights: Option<&[f64]>, extra: &HashMap<usize, (Section, Point)>) -> Result<(Qsm, PassState)> {
     let n_seg = skel.centres.len();
     if n_seg == 0 {
-        return Ok(Qsm::default());
+        return Ok((Qsm::default(), PassState { nodes: Vec::new(), noise: None }));
     }
     let parent_of: HashMap<usize, usize> = skel.edges.iter().cloned().collect();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n_seg];
@@ -852,57 +906,6 @@ pub(crate) fn fit_cylinders_with(xyz: &[Point], skel: &Skeleton, p: &QsmParams, 
     };
     let axis = axes(&centre);
 
-    // 2. Radius per node from a perpendicular circle fit.
-    let circle_params = crate::trees::stems::StemParams {
-        min_radius: p.twig_radius,
-        max_radius: p.max_radius,
-        ransac_iterations: 120,
-        ransac_tolerance: p.ransac_threshold,
-        ..Default::default()
-    };
-    type Fit = Option<Section>;
-    let fitted: Vec<(Fit, Option<[f64; 2]>)> = (0..n_seg)
-        .into_par_iter()
-        .map(|s| -> (Fit, Option<[f64; 2]>) {
-            if members[s].len() < p.fit_min_points {
-                return (None, None);
-            }
-            let (u, v) = perp_basis(&axis[s]);
-            let xy: Vec<[f64; 2]> = members[s]
-                .iter()
-                .map(|&i| {
-                    let d = sub(&xyz[i], &centre[s]);
-                    [dot(&d, &u), dot(&d, &v)]
-                })
-                .collect();
-            if let Some(w) = weights {
-                let ws: Vec<f64> = members[s].iter().map(|&i| w[i]).collect();
-                return super::weighted::section_fit(&xy, &ws, s as u64 + 1, p, &circle_params);
-            }
-            if p.radius_power > 0.0 {
-                return power_mean_radius(&xy, p);
-            }
-            let mut rng = crate::filters::Rng::new(s as u64 + 1);
-            let Some((cx0, cy0, r0, _)) = crate::trees::stems::ransac_circle(&xy, &circle_params, &mut rng) else { return (None, None) };
-            // Rough bark on thick stems spans more than the RANSAC band, and a
-            // tight band then favours a sub-arc and a small radius. Refit on
-            // every point within a radius-relative band (>= 8 % of r).
-            let band = p.ransac_threshold.max(p.relative_tolerance * r0);
-            let inl: Vec<[f64; 2]> = xy.iter().filter(|q| ((q[0] - cx0).hypot(q[1] - cy0) - r0).abs() <= band).cloned().collect();
-            let (cx, cy, r) = crate::trees::stems::fit_circle_refined(&inl).unwrap_or((cx0, cy0, r0));
-            let inl: Vec<[f64; 2]> = xy.iter().filter(|q| ((q[0] - cx).hypot(q[1] - cy) - r).abs() <= band).cloned().collect();
-            if inl.len() < p.min_points {
-                return (None, None);
-            }
-            let rmse = (inl.iter().map(|q| ((q[0] - cx).hypot(q[1] - cy) - r).powi(2)).sum::<f64>() / inl.len() as f64).sqrt();
-            let arc = crate::trees::stems::angular_extent(&inl, cx, cy);
-            let frac = inl.len() as f64 / xy.len() as f64;
-            let spread = spread_about(&xy, cx, cy, r);
-            let ok = arc >= p.min_arc_deg && rmse <= p.max_rmse.max(band) && frac >= p.min_inlier_fraction && r >= p.min_snr * rmse.max(spread) * arc_factor(arc);
-            if ok { (Some(Section { radius: r, points: inl.len(), arc, scatter: rmse, spread }), Some([cx, cy])) } else { (None, None) }
-        })
-        .collect();
-    let mut fits: Vec<Fit> = fitted.iter().map(|f| f.0).collect();
     // The longest way from each node to a tip.
     let longest = |centre: &[Point]| -> Vec<f64> {
         let mut sub_len = vec![0.0f64; n_seg];
@@ -930,6 +933,44 @@ pub(crate) fn fit_cylinders_with(xyz: &[Point], skel: &Skeleton, p: &QsmParams, 
     }
     let key_pts: Vec<(f64, f64)> = (0..n_seg).map(|s| (sub_pts[s], to_tip[s])).collect();
     let (order, branch, chains, chain_of) = assign_axes(n_seg, &topo, &roots, &children, &key_pts);
+
+    // 2. Radius per node from a perpendicular circle fit.
+    let circle_params = crate::trees::stems::StemParams {
+        min_radius: p.twig_radius,
+        max_radius: p.max_radius,
+        ransac_iterations: 120,
+        ransac_tolerance: p.ransac_threshold,
+        ..Default::default()
+    };
+    type Fit = Option<Section>;
+    let mut fitted: Vec<(Fit, Option<[f64; 2]>)> = (0..n_seg)
+        .into_par_iter()
+        .map(|s| -> (Fit, Option<[f64; 2]>) {
+            if members[s].len() < p.fit_min_points {
+                return (None, None);
+            }
+            let (u, v) = perp_basis(&axis[s]);
+            let xy: Vec<[f64; 2]> = members[s]
+                .iter()
+                .map(|&i| {
+                    let d = sub(&xyz[i], &centre[s]);
+                    [dot(&d, &u), dot(&d, &v)]
+                })
+                .collect();
+            if let Some(w) = weights {
+                let ws: Vec<f64> = members[s].iter().map(|&i| w[i]).collect();
+                return super::weighted::section_fit(&xy, &ws, s as u64 + 1, p, &circle_params);
+            }
+            if p.radius_power > 0.0 {
+                return power_mean_radius(&xy, p);
+            }
+            match ring_section(&xy, s as u64 + 1, p, &circle_params) {
+                Some((f, c)) => (Some(f), Some(c)),
+                None => (None, None),
+            }
+        })
+        .collect();
+    let mut fits: Vec<Fit> = fitted.iter().map(|f| f.0).collect();
     // The scan's noise, as this tree shows it: the scatter of the points
     // about the circles of its stem. Wood is a surface, so the points of a
     // branch lie on its circle as tightly as the stem's lie on theirs; a
@@ -947,6 +988,43 @@ pub(crate) fn fit_cylinders_with(xyz: &[Point], skel: &Skeleton, p: &QsmParams, 
             }
         }
     }
+    // Sections of the stem that are seen all round and are not circles are
+    // measured by the area inside their outline (`section_outline`): a
+    // fluted or lobed trunk has no circle, and a circle fitted to a flank
+    // between two lobes is wider than the trunk. The outline is a
+    // measurement where the points lie on it as tightly as wood's do: a
+    // radius of `min_snr` scatters, and a scatter within `noise_ratio` of
+    // the stem's, as a branch's circle must have. The circle stands where it
+    // describes the outline. Flutes are a trunk's: on a branch a section
+    // that is seen all round and is no circle is a fork or a cluster of
+    // twigs. And a stem with too few circles to give the scan's noise has
+    // no outlines either: one clump of foliage taken for a section would
+    // widen all the stem below it.
+    if let (true, Some(noise)) = (p.outline_sections, stem_noise) {
+        let noise_cap = if p.noise_ratio > 0.0 { p.noise_ratio * noise } else { f64::INFINITY };
+        let outlines: Vec<(usize, Section, [f64; 2])> = (0..n_seg)
+            .into_par_iter()
+            .filter(|&s| order[s] == 0 && members[s].len() >= p.fit_min_points)
+            .filter_map(|s| {
+                let (u, v) = perp_basis(&axis[s]);
+                let seen: Vec<[f64; 2]> = members[s]
+                    .iter()
+                    .filter(|&&i| weights.is_none_or(|w| w[i] >= super::weighted::CONFIDENT))
+                    .map(|&i| {
+                        let d = sub(&xyz[i], &centre[s]);
+                        [dot(&d, &u), dot(&d, &v)]
+                    })
+                    .collect();
+                let o = section_outline(&seen)?;
+                let stands = matches!(fitted[s], (Some(f), Some(c)) if fits[s].is_some() && o.is_circle(c, f.radius, p));
+                (o.is_surface(p) && o.scatter <= noise_cap && !stands).then(|| (s, o.section(seen.len()), o.centre))
+            })
+            .collect();
+        for (s, f, c) in outlines {
+            fits[s] = Some(f);
+            fitted[s] = (Some(f), Some(c));
+        }
+    }
     // Move each fitted node onto the centre of its circle (the mean of a
     // stem seen from one side lies off its axis), and smooth again.
     let mut ring: Vec<Option<Point>> = vec![None; n_seg];
@@ -958,6 +1036,13 @@ pub(crate) fn fit_cylinders_with(xyz: &[Point], skel: &Skeleton, p: &QsmParams, 
                 ring[s] = Some(centre[s]);
             }
         }
+    }
+    // Sections measured from the points on their ring after a first fit
+    // (`ring_sections`) count as measured.
+    for (&q, &(f, c)) in extra {
+        fits[q] = Some(f);
+        centre[q] = c;
+        ring[q] = Some(c);
     }
     smooth(&mut centre);
 
@@ -1496,7 +1581,297 @@ pub(crate) fn fit_cylinders_with(xyz: &[Point], skel: &Skeleton, p: &QsmParams, 
             c
         })
         .collect();
-    Ok(Qsm { cylinders })
+    // The foot of the stem: its nodes below the lowest measured section,
+    // where it flares and the circles are those of root spurs and flanges.
+    let mut foot = vec![false; n_seg];
+    for chain in &chains {
+        if order[chain[0]] == 0 {
+            let first = chain.iter().position(|&q| fits[q].is_some() && !set_aside[q]).unwrap_or(chain.len());
+            for &q in &chain[..first] {
+                foot[q] = true;
+            }
+        }
+    }
+    let nodes = (0..n_seg)
+        .map(|s| NodeState { centre: centre[s], axis: axis[s], radius: radius[s], measured: fits[s].is_some() && !set_aside[s], branch: order[s] > 0, alive: cyls[s].is_some(), foot: foot[s] })
+        .collect();
+    Ok((Qsm { cylinders }, PassState { nodes, noise: stem_noise }))
+}
+
+/// The outline of a section seen all round ([`section_outline`]).
+struct Outline {
+    /// Centroid of the area inside the outline, in the section's frame.
+    centre: [f64; 2],
+    /// Distance of the outline from the centre in each sector.
+    radii: Vec<f64>,
+    /// Radius of the circle whose area is that inside the outline.
+    radius: f64,
+    /// Scatter of the points about the outline (robust standard deviation).
+    scatter: f64,
+}
+
+impl Outline {
+    /// Wood is a surface: its points lie on the outline, each ray from the
+    /// centre crossing it once. The points of foliage, of a fork or of two
+    /// stems fill what they surround, and their scatter about any outline
+    /// is a good part of its radius (`min_snr`, as for a circle).
+    fn is_surface(&self, p: &QsmParams) -> bool {
+        self.radius >= p.min_snr * self.scatter
+    }
+
+    /// Whether the circle of radius `r` about `c` describes the outline: at
+    /// least half of it lies within the band the circle was fitted in.
+    fn is_circle(&self, c: [f64; 2], r: f64, p: &QsmParams) -> bool {
+        let band = p.ransac_threshold.max(p.relative_tolerance * r);
+        let k = self.radii.len();
+        let within = (0..k)
+            .filter(|&i| {
+                let a = std::f64::consts::TAU * (i as f64 + 0.5) / k as f64;
+                let (x, y) = (self.centre[0] + self.radii[i] * a.cos() - c[0], self.centre[1] + self.radii[i] * a.sin() - c[1]);
+                (x.hypot(y) - r).abs() <= band
+            })
+            .count();
+        2 * within >= k
+    }
+
+    /// The outline as a measured section of `points` points.
+    fn section(&self, points: usize) -> Section {
+        Section { radius: self.radius, points, arc: 360.0, scatter: self.scatter, spread: self.scatter }
+    }
+}
+
+/// Points per sector that an outline is read from, on average.
+const OUTLINE_POINTS: usize = 6;
+
+/// The fewest and the most sectors of an outline: 15 degrees, the widest gap
+/// an arc is carried across, and 2 degrees.
+const OUTLINE_SECTORS: (usize, usize) = (24, 180);
+
+/// The outline of a section that is seen all round, from its points `xy` in
+/// the section's plane.
+///
+/// A fluted or lobed trunk has no circle: a least-squares circle through all
+/// of its section is close to its mean radius, but a robust fit takes a
+/// flank between two lobes for an arc of a wider stem, or finds nothing.
+/// Its area is what a cylinder model needs, and the points give it without
+/// a model of the shape. About the centre the plane is cut into sectors
+/// (2 degrees, wider where the points are few: six points to a sector, 15
+/// degrees at most, so a section of fewer than 144 points has no outline);
+/// the outline's distance in a sector is the median
+/// distance of its points, and where a sector is empty, that of its
+/// neighbours, interpolated. The area inside is `1/2 sum r^2 dtheta`, the
+/// centre moves to its centroid, and the sectors are read again until it
+/// rests. The section is seen all round when no run of empty sectors spans
+/// more than the 15 degrees an arc is carried across; otherwise there is no
+/// outline. The scatter is that of the points about the outline between
+/// sector centres.
+///
+/// The outline is single-valued in direction, so it holds for sections
+/// that are star-shaped about their centroid, as flutes and lobes are; a
+/// notch too narrow to be seen into reads as filled.
+///
+/// The radius of the circle with the area inside a polar outline of the
+/// section, about the outline's centroid, is what Arbor's Fourier section
+/// fit returns for buttressed stems (J.-R. Roussel, r-lidar;
+/// `src/fitting/fitting_fourier.cpp`), after the Fourier-series sections of
+/// Wang et al. (2017); TreeQSM models the lower stem from boundary curves
+/// of its sections (Raumonen et al. 2013). Those fit a series or a curve.
+/// Here the outline is the median of each sector's points, with no model
+/// of the shape, and it counts by the noise tests of the circles
+/// (`Outline::is_surface`, `Outline::is_circle`).
+fn section_outline(xy: &[[f64; 2]]) -> Option<Outline> {
+    let n = xy.len();
+    if n < OUTLINE_POINTS * OUTLINE_SECTORS.0 {
+        return None;
+    }
+    let k = (n / OUTLINE_POINTS).min(OUTLINE_SECTORS.1);
+    let width = std::f64::consts::TAU / k as f64;
+    let mut centre = [xy.iter().map(|q| q[0]).sum::<f64>() / n as f64, xy.iter().map(|q| q[1]).sum::<f64>() / n as f64];
+    let polar = |c: &[f64; 2]| -> Vec<(usize, f64, f64)> {
+        xy.iter()
+            .map(|q| {
+                let (x, y) = (q[0] - c[0], q[1] - c[1]);
+                let a = y.atan2(x).rem_euclid(std::f64::consts::TAU);
+                (((a / width) as usize).min(k - 1), a, x.hypot(y))
+            })
+            .collect()
+    };
+    for pass in 0..8 {
+        let pts = polar(&centre);
+        let mut bins: Vec<Vec<f64>> = vec![Vec::new(); k];
+        for &(b, _, rho) in &pts {
+            bins[b].push(rho);
+        }
+        let mut radii: Vec<Option<f64>> = bins
+            .iter_mut()
+            .map(|b| {
+                if b.is_empty() {
+                    return None;
+                }
+                b.sort_by(|x, y| x.partial_cmp(y).unwrap());
+                Some(b[b.len() / 2])
+            })
+            .collect();
+        // Seen all round: no gap wider than an arc is carried across.
+        let first = radii.iter().position(|r| r.is_some())?;
+        let (mut run, mut longest) = (0usize, 0usize);
+        for j in 1..=k {
+            if radii[(first + j) % k].is_none() {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        if longest as f64 * width.to_degrees() > crate::trees::stems::ARC_GAP {
+            return None;
+        }
+        // Empty sectors take the outline between their neighbours.
+        for j in 0..k {
+            if radii[j].is_none() {
+                let (mut lo, mut hi) = (1, 1);
+                while radii[(j + k - lo) % k].is_none() {
+                    lo += 1;
+                }
+                while radii[(j + hi) % k].is_none() {
+                    hi += 1;
+                }
+                let (a, b) = (radii[(j + k - lo) % k].unwrap(), radii[(j + hi) % k].unwrap());
+                radii[j] = Some(a + (b - a) * lo as f64 / (lo + hi) as f64);
+            }
+        }
+        let radii: Vec<f64> = radii.into_iter().map(|r| r.unwrap()).collect();
+        let area = 0.5 * radii.iter().map(|r| r * r).sum::<f64>() * width;
+        if !(area > 0.0) {
+            return None;
+        }
+        let radius = (area / std::f64::consts::PI).sqrt();
+        let mut shift = [0.0, 0.0];
+        for (j, r) in radii.iter().enumerate() {
+            let a = width * (j as f64 + 0.5);
+            shift[0] += r.powi(3) * a.cos();
+            shift[1] += r.powi(3) * a.sin();
+        }
+        let shift = [shift[0] * width / (3.0 * area), shift[1] * width / (3.0 * area)];
+        if shift[0].hypot(shift[1]) > 1e-3 * radius && pass < 7 {
+            centre = [centre[0] + shift[0], centre[1] + shift[1]];
+            continue;
+        }
+        // Scatter of the points about the outline, read between the
+        // centres of the sectors.
+        let mut res: Vec<f64> = pts
+            .iter()
+            .map(|&(_, a, rho)| {
+                let t = a / width - 0.5;
+                let j = t.floor();
+                let (j0, f) = ((j as isize).rem_euclid(k as isize) as usize, t - j);
+                (rho - (radii[j0] + (radii[(j0 + 1) % k] - radii[j0]) * f)).abs()
+            })
+            .collect();
+        res.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        return Some(Outline { centre, radii, radius, scatter: 1.4826 * res[res.len() / 2] });
+    }
+    None
+}
+
+/// How far from its expected ring, in radii, a point may lie and still be
+/// looked at for a section measured from the points on that ring.
+const RING_WINDOW: f64 = 0.25;
+
+/// Sections measured from the points on their ring.
+///
+/// A node of the skeleton holds one connected piece of a shell, and on a
+/// thin or patchy cloud the ring of a stem comes apart into several: none of
+/// the pieces is a section, and a stem that is seen all round goes
+/// unmeasured in stripes. After a first fit every such node has a place and
+/// a radius, from its neighbours, and with them the ring it should lie on.
+/// The points of the cloud within the node's slab and within a quarter of
+/// that radius of the ring are its section, whichever piece they fell in.
+/// The circle through them is a measurement by the same tests as any other,
+/// if it also agrees with the ring it was looked for on: its centre within
+/// half a radius of the node, and its radius within the band a circle is
+/// fitted in (`relative_tolerance`) or within the noise, since a section
+/// that is made wider widens all the axis below it. With weights the circle
+/// is the weighted one ([`super::weighted::section_fit`]). The foot of the
+/// stem, below its lowest measured section, is left as it is: it flares, and
+/// the rings to be found there are those of root spurs and flanges.
+fn ring_sections(xyz: &[Point], state: &PassState, p: &QsmParams, weights: Option<&[f64]>) -> HashMap<usize, (Section, Point)> {
+    let circle_params = crate::trees::stems::StemParams { min_radius: p.twig_radius, max_radius: p.max_radius, ransac_iterations: 120, ransac_tolerance: p.ransac_threshold, ..Default::default() };
+    let noise = state.noise.unwrap_or(p.ransac_threshold);
+    let noise_cap = match (p.noise_ratio > 0.0, state.noise) {
+        (true, Some(n)) => p.noise_ratio * n,
+        _ => f64::INFINITY,
+    };
+    let tree = crate::util::spatial::KdTree::new(xyz);
+    let half = 0.5 * p.bin_length;
+    // The circle through the points of a ring, also where the first fit took
+    // the power mean of a section's points.
+    let circles = QsmParams { radius_power: 0.0, ..p.clone() };
+    state
+        .nodes
+        .par_iter()
+        .enumerate()
+        .filter_map(|(q, n)| {
+            // Only what is wide enough to be resolved, and was not.
+            if n.measured || n.foot || !n.alive || !(n.radius >= p.min_snr * noise) {
+                return None;
+            }
+            let (c, r) = (n.centre, n.radius);
+            let keep = (RING_WINDOW * r).max(p.ransac_threshold);
+            let (u, v) = perp_basis(&n.axis);
+            let (ids, xy): (Vec<usize>, Vec<[f64; 2]>) = tree
+                .within(&c, (r + keep).hypot(half))
+                .into_iter()
+                .filter_map(|(i, _)| {
+                    let d = sub(&xyz[i], &c);
+                    if dot(&d, &n.axis).abs() > half {
+                        return None;
+                    }
+                    let (x, y) = (dot(&d, &u), dot(&d, &v));
+                    ((x.hypot(y) - r).abs() <= keep).then_some((i, [x, y]))
+                })
+                .unzip();
+            if xy.len() < p.fit_min_points {
+                return None;
+            }
+            let (f, off) = match weights {
+                Some(w) => {
+                    let ws: Vec<f64> = ids.iter().map(|&i| w[i]).collect();
+                    match super::weighted::section_fit(&xy, &ws, q as u64 + 1, &circles, &circle_params) {
+                        (Some(f), Some(off)) => (f, off),
+                        _ => return None,
+                    }
+                }
+                None => ring_section(&xy, q as u64 + 1, p, &circle_params)?,
+            };
+            // The ring is known to within the fitting band; the circle, to
+            // within the noise.
+            let agrees = off[0].hypot(off[1]) <= 0.5 * r && (f.radius - r).abs() <= (p.relative_tolerance * r).max(noise);
+            (agrees && (!n.branch || f.scatter <= noise_cap)).then(|| (q, (f, add(&c, &add(&scale(&u, off[0]), &scale(&v, off[1]))))))
+        })
+        .collect()
+}
+
+/// The circle of a section and its centre in the section's frame, when it is
+/// a measurement: a RANSAC circle refitted on the points within its band,
+/// with enough of them, a small residual, and a radius clear of the noise
+/// for the arc it covers (as in step 2 of [`fit_cylinders`]).
+fn ring_section(xy: &[[f64; 2]], seed: u64, p: &QsmParams, circle_params: &crate::trees::stems::StemParams) -> Option<(Section, [f64; 2])> {
+    let mut rng = crate::filters::Rng::new(seed);
+    let (cx0, cy0, r0, _) = crate::trees::stems::ransac_circle(xy, circle_params, &mut rng)?;
+    let band = p.ransac_threshold.max(p.relative_tolerance * r0);
+    let inl: Vec<[f64; 2]> = xy.iter().filter(|q| ((q[0] - cx0).hypot(q[1] - cy0) - r0).abs() <= band).cloned().collect();
+    let (cx, cy, r) = crate::trees::stems::fit_circle_refined(&inl).unwrap_or((cx0, cy0, r0));
+    let inl: Vec<[f64; 2]> = xy.iter().filter(|q| ((q[0] - cx).hypot(q[1] - cy) - r).abs() <= band).cloned().collect();
+    if inl.len() < p.min_points {
+        return None;
+    }
+    let rmse = (inl.iter().map(|q| ((q[0] - cx).hypot(q[1] - cy) - r).powi(2)).sum::<f64>() / inl.len() as f64).sqrt();
+    let arc = crate::trees::stems::angular_extent(&inl, cx, cy);
+    let frac = inl.len() as f64 / xy.len() as f64;
+    let spread = spread_about(xy, cx, cy, r);
+    let ok = arc >= p.min_arc_deg && rmse <= p.max_rmse.max(band) && frac >= p.min_inlier_fraction && r >= p.min_snr * rmse.max(spread) * arc_factor(arc);
+    ok.then_some((Section { radius: r, points: inl.len(), arc, scatter: rmse, spread }, [cx, cy]))
 }
 
 /// Half-length, in radii, of the stretch of an axis that a local line is
@@ -2049,6 +2424,89 @@ mod tests {
         let loose = build_qsm(&pts, Some([0.0, 0.0]), &QsmParams { min_snr: 0.0, noise_ratio: 0.0, pipe_excess: 0.0, ..p.clone() }).unwrap();
         assert!(on_branch(&loose) > 0);
         assert!(loose.branch_volume() > 2.0 * model.branch_volume(), "{} {}", loose.branch_volume(), model.branch_volume());
+    }
+
+    /// Points on the outline `r0 (1 + depth cos(lobes theta))` between heights `z0` and `z1`, with 3 mm of noise.
+    fn lobed(rng: &mut Generator, n: usize, r0: f64, lobes: f64, depth: f64, z0: f64, z1: f64) -> Vec<Point> {
+        (0..n)
+            .map(|_| {
+                let t = rng.random() * std::f64::consts::TAU;
+                let r = r0 * (1.0 + depth * (lobes * t).cos()) + 0.006 * (rng.random() - 0.5);
+                [r * t.cos(), r * t.sin(), z0 + rng.random() * (z1 - z0)]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_outline_of_a_lobed_section_holds_its_area() {
+        let mut rng = Generator::new(5);
+        let p = QsmParams::default();
+        let flat = |pts: Vec<Point>| -> Vec<[f64; 2]> { pts.iter().map(|q| [q[0], q[1]]).collect() };
+        // Three lobes of 30 %: the area is that of a circle of r0 sqrt(1 + depth^2 / 2).
+        let xy = flat(lobed(&mut rng, 3000, 0.4, 3.0, 0.3, 0.0, 0.1));
+        let o = section_outline(&xy).unwrap();
+        assert!((o.radius / (0.4 * (1.0f64 + 0.045).sqrt()) - 1.0).abs() < 0.01, "{}", o.radius);
+        assert!(o.centre[0].hypot(o.centre[1]) < 0.01);
+        assert!(o.scatter < 0.006 && o.is_surface(&p));
+        // No circle describes it, not the one of its mean radius nor one through a flank.
+        assert!(!o.is_circle([0.0, 0.0], 0.4, &p));
+        assert!(!o.is_circle([0.15, 0.0], 0.6, &p));
+        // A round section is described by its circle, and has the same area.
+        let round = flat(lobed(&mut rng, 3000, 0.4, 3.0, 0.0, 0.0, 0.1));
+        let o = section_outline(&round).unwrap();
+        assert!((o.radius / 0.4 - 1.0).abs() < 0.005 && o.is_circle([0.0, 0.0], 0.4, &p));
+        // Seen from one side there is no outline, nor from too few points.
+        let half: Vec<[f64; 2]> = xy.iter().filter(|q| q[0] > 0.0).cloned().collect();
+        assert!(section_outline(&half).is_none());
+        assert!(section_outline(&xy[..100]).is_none());
+        // Points that fill what they surround are not a surface.
+        let filled: Vec<[f64; 2]> = (0..3000)
+            .map(|_| {
+                let (t, r) = (rng.random() * std::f64::consts::TAU, 0.4 * rng.random().sqrt());
+                [r * t.cos(), r * t.sin()]
+            })
+            .collect();
+        assert!(!section_outline(&filled).unwrap().is_surface(&p));
+    }
+
+    #[test]
+    fn a_fluted_stem_is_measured_by_its_outline() {
+        // A stem of 8 m, three-lobed (25 %) to 5 m and round above, 30 cm in mean radius.
+        let mut rng = Generator::new(9);
+        let mut pts = lobed(&mut rng, 60000, 0.3, 3.0, 0.25, 0.0, 5.0);
+        pts.extend(lobed(&mut rng, 36000, 0.3, 3.0, 0.0, 5.0, 8.0));
+        let p = QsmParams { spacing_scale: 0.0, ..Default::default() };
+        let truth = 0.3 * (1.0f64 + 0.25 * 0.25 / 2.0).sqrt();
+        let fluted = |q: &Qsm| -> Vec<Cylinder> { q.cylinders.iter().filter(|c| c.branch_order == 0 && c.start[2] > 0.5 && c.start[2] < 4.5).cloned().collect() };
+        let model = fluted(&build_qsm(&pts, Some([0.0, 0.0]), &p).unwrap());
+        assert!(model.iter().all(|c| c.n_points > 0 && (c.radius / truth - 1.0).abs() < 0.02), "{:?}", model.iter().map(|c| c.radius).collect::<Vec<_>>());
+        // Without the outline few of those sections pass as circles.
+        let plain = fluted(&build_qsm(&pts, Some([0.0, 0.0]), &QsmParams { outline_sections: false, ..p.clone() }).unwrap());
+        let measured = plain.iter().filter(|c| c.n_points > 0).count();
+        assert!(2 * measured < plain.len(), "{measured} of {}", plain.len());
+        // A round stem is fitted the same either way.
+        let round = lobed(&mut rng, 80000, 0.3, 3.0, 0.0, 0.0, 8.0);
+        assert_eq!(build_qsm(&round, Some([0.0, 0.0]), &p).unwrap(), build_qsm(&round, Some([0.0, 0.0]), &QsmParams { outline_sections: false, ..p.clone() }).unwrap());
+    }
+
+    #[test]
+    fn a_section_in_pieces_is_measured_from_the_points_on_its_ring() {
+        // Between 2.5 and 3.5 m the stem is seen in strips of 30 degrees with
+        // 14 degrees (2.4 cm) between them: further than the graph reaches,
+        // so each shell there is in pieces and no piece is a section.
+        let mut rng = Generator::new(23);
+        let pts: Vec<Point> = stem(&mut rng, 80000).into_iter().filter(|q| !(q[2] > 2.5 && q[2] < 3.5) || q[1].atan2(q[0]).to_degrees().rem_euclid(44.0) < 30.0).collect();
+        let p = QsmParams { spacing_scale: 0.0, ..Default::default() };
+        let there = |q: &Qsm| -> Vec<Cylinder> { q.cylinders.iter().filter(|c| c.branch_order == 0 && c.start[2] > 2.5 && c.start[2] < 3.4).cloned().collect() };
+        let plain = there(&build_qsm(&pts, Some([0.0, 0.0]), &QsmParams { ring_sections: false, ..p.clone() }).unwrap());
+        let model = there(&build_qsm(&pts, Some([0.0, 0.0]), &p).unwrap());
+        let measured = |c: &[Cylinder]| c.iter().filter(|c| c.n_points > 0).count();
+        assert!(2 * measured(&plain) < plain.len(), "{} of {}", measured(&plain), plain.len());
+        assert_eq!(measured(&model), model.len());
+        assert!(model.iter().all(|c| (c.radius - 0.1).abs() < 0.004));
+        // Where every section was measured there is nothing to look for.
+        let whole = stem(&mut rng, 80000);
+        assert_eq!(build_qsm(&whole, Some([0.0, 0.0]), &p).unwrap(), build_qsm(&whole, Some([0.0, 0.0]), &QsmParams { ring_sections: false, ..p.clone() }).unwrap());
     }
 
     #[test]

@@ -723,7 +723,7 @@ m = real.metrics()
 print(f"fitted to points: {m['measured_volume_fraction']:.0%} of the volume, "
       f"{m['measured_length_fraction']:.0%} of the length")""",
     md("""Two lessons. The DBHs agree (0.316 m against 0.310 m), because breast
-height is where the stem is best sampled. Little else is measured: 18 % of
+height is where the stem is best sampled. Little else is measured: 27 % of
 the volume lies in sections of the trunk that were fitted to points, and
 1 % of the length, so the rest of the stem is interpolated between those
 sections and the branches come from the pipe-model prior. On a tile this
@@ -2742,19 +2742,19 @@ trees."""),
     """\
 wood = qsm.wood_points(tree)                                                         # leaves and the litter around the base left out
 plain = qsm.build_qsm(wood, base_xy=b["centre"])                                    # cylinders from the ground up
-stem = qsm.build_qsm(wood[wood.attrs["height"] > base.top], base_xy=b["centre"])   # the stem and crown above the flanges
+stem = plain.above(base.top_z)                                                       # the same model from the buttress top up
 cyl_below = plain.total_volume - plain.volume_above(base.top_z)
-print(f"DBH at 1.3 m: {plain.dbh:.2f} m from cylinders fitted from the ground, {stem.dbh:.2f} m on the round stem")
+print(f"DBH: {plain.dbh:.2f} m at 1.3 m from the cylinders fitted from the ground, {stem.dbh:.2f} m at 1.3 m above the buttress")
 print(f"wood below {base.top:.1f} m: {cyl_below:.2f} m3 from the cylinders, {base.volume:.2f} m3 from the mesh "
       f"({base.volume / cyl_below - 1:+.0%})")
 s = stem.summary()
 print(f"the model above: {s['n_cylinders']:,} cylinders, {s['stem_volume_m3']:.1f} m3 of stem and "
       f"{s['branch_volume_m3']:.1f} m3 of branches, up to order {s['max_branch_order']}")""",
     md("""The circles cannot follow the flanges, so the base is mis-sized and the DBH
-taken at 1.3 m is inflated, whichever way the volume goes. On the 15 buttressed
-trees of the harvest benchmark the cylinder model alone is 10 % low in volume
-against the felled trees, and 2 % high with the mesh below the top (see the
-guide)."""),
+taken at 1.3 m is inflated, whichever way the volume goes. On simulated trees
+whose base volume is exact, cylinders read a buttressed base at 0.40 to 0.84
+of its volume and the mesh at 1.02 to 1.03 where the flanges are seen all
+round; against felled trees the two come out alike (see the guide)."""),
     md("""## One mesh of the whole tree
 
 `Buttress.fuse` cuts the cylinder model at the top of the buttress and puts both

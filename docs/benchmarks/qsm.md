@@ -11,16 +11,20 @@ reconstruction ([Devereux et al. 2026](../references.md)):
 | method | volume bias | rRMSE | CCC | DBH bias / rRMSE |
 |---|---|---|---|---|
 | rayextract | −11.8 % | 48.6 % | 0.920 | −23 % / 29 % |
-| sylva | +0.5 % | 16.8 % | 0.992 | −1 % / 13 % |
+| sylva | −0.2 % | 14.4 % | 0.994 | −1 % / 11 % |
 
-The sylva row is the present code: by study, −1.9 % / 16.2 % on the 40
-Cameroon trees (Momo Takoudjou), +4.6 % / 18.7 % on the 28 of Peru, Guyana
-and Indonesia (Gonzalez de Tanago) and −3.9 % / 6.6 % on the 4 of Burt et
-al. The median absolute log ratio of modelled to harvested volume is 0.104.
-With the clouds thinned to 3 and 5 cm the volume rRMSE is 15.0 % and 19.4 %
-([QSM guide](../guide/qsm.md#how-fine-does-the-cloud-have-to-be)).
+The sylva row is the present code (version 2.3.0): by study, −1.4 % / 15.8 %
+on the 40 Cameroon trees (Momo Takoudjou), +1.9 % / 13.6 % on the 28 of
+Peru, Guyana and Indonesia (Gonzalez de Tanago) and −3.4 % / 6.3 % on the 4
+of Burt et al. The median absolute log ratio of modelled to harvested volume
+is 0.103. With the clouds thinned to 3 and 5 cm the volume rRMSE is 15.2 %
+and 18.0 %
+([QSM guide](../guide/qsm.md#how-fine-does-the-cloud-have-to-be)). Version
+2.2.0 scored +0.5 % / 16.8 % / 0.992 on these trees; what moved it is one
+fault found on a tree of this very set, so the difference is not a test of
+the fix ([below](#sections-that-are-not-circles-and-sections-in-pieces)).
 
-### Trees that played no part in any choice
+### Trees that played no part in the rule for unmeasured radii
 
 The rule for unmeasured radii (a cross-section area in proportion to the
 length of branch carried, the width of a section's points as a ceiling, and
@@ -34,21 +38,29 @@ afterwards. Two further sets were scored once, after every choice was made:
 ([Lau et al. 2019](../references.md)). The middle rows are the code as it
 stood before that rule, with a radius in proportion to length; the rayextract
 volumes are from the authors' own runs of raycloudtools on the same clouds.
+The sylva rows are the present code. Version 2.2.0, for which the Belgian
+and Guyanese trees were scored that one time, gave −5.1 % / 11.2 % / 0.981 /
+0.076 and +9.5 % / 31.5 % / 0.962 / 0.080 on them, and −7.6 % / 18.4 % /
+0.970 / 0.111 on the eucalypts. During the work on the two steps added in
+2.3.0 all three sets were scored again, to see that neither step moved them,
+and one variant was dropped because it inflated the volumes of every set,
+these included. They are therefore no longer unseen, though no setting was
+chosen on them.
 
 | trees | method | volume bias | rRMSE | CCC | median abs. log ratio |
 |---|---|---|---|---|---|
 | Belgium, 65 | rayextract | −9.2 % | 15.8 % | 0.959 | 0.097 |
 | | radius by length | −6.7 % | 22.4 % | 0.923 | 0.135 |
-| | sylva | −5.1 % | 11.2 % | 0.981 | 0.076 |
+| | sylva | −4.6 % | 10.8 % | 0.983 | 0.073 |
 | Guyana, 26 | rayextract | +6.3 % | 38.1 % | 0.944 | 0.104 |
 | | radius by length | +6.7 % | 53.0 % | 0.903 | 0.130 |
-| | sylva | +9.5 % | 31.5 % | 0.962 | 0.080 |
+| | sylva | +9.7 % | 31.4 % | 0.963 | 0.077 |
 | Eucalypts, 34 (used in development) | rayextract | −29.4 % | 41.8 % | 0.825 | 0.296 |
 | | radius by length | −17.5 % | 27.2 % | 0.933 | 0.184 |
-| | sylva | −7.6 % | 18.4 % | 0.970 | 0.111 |
+| | sylva | −7.6 % | 17.9 % | 0.972 | 0.111 |
 
 On the 72 large tropical trees the radius-by-length code scored −1.9 % /
-16.9 %, as well as the present one. It did so by two errors that cancel in
+16.9 %, as well as version 2.2.0 did. It did so by two errors that cancel in
 trees whose volume is mostly trunk and limbs: side branches filled in at a
 fifth to a half of their radius, and limbs near large forks and in foliage
 filled in too thick. The smaller and finer trees of the table show the
@@ -56,10 +68,10 @@ difference.
 
 Against the 20 simulated trees with exact wood meshes (99 leaf-off scans),
 which share nothing with Sylva's own tree generator, the median volume
-error is −3.2 % (radius by length: −10.1 %; rayextract on the same scans
+error is −2.8 % (radius by length: −10.1 %; rayextract on the same scans
 −10.4 %). The 69 scans of trees
-over 1 m³ give −3.0 % and 8.0 % rRMSE (−9.5 % and 11.0 %). Trees under 1 m³
-read a median 13 % low (34 %) with a wide spread (50 %): one tree of
+over 1 m³ give −2.7 % and 7.7 % rRMSE (−9.5 % and 11.0 %). Trees under 1 m³
+read a median 12 % low (34 %) with a wide spread (50 %): one tree of
 0.14 m³ reads twice its volume.
 
 How the exponent was settled: on the simulated trees and on those meshes the
@@ -73,9 +85,10 @@ section at least a metre nearer the root: the square root gives a median
 0.92 to 1.00 of the measured radius on the eucalypts, the 72 tropical trees
 and the simulated scans, the proportional rule 0.59 to 0.85.
 
-Earlier versions in the same run: 2.1.0 scores −2.7 % / 18.4 % / 0.991 and
+Earlier versions in the same run: 2.2.0 scores +0.5 % / 16.8 % / 0.992,
+2.1.0 −2.7 % / 18.4 % / 0.991 and
 2.0.0 +0.1 % / 25.6 % / 0.982, and 1.1.0, before the cylinder stage and the
-wood filter were rewritten, −2.0 % / 24.1 % / 0.984. **Those three figures
+wood filter were rewritten, −2.0 % / 24.1 % / 0.984. **The last three figures
 flatter the models.** Up to 2.1.0 a node without an accepted circle sat at
 the mean of its points, and the skeleton began at the lowest patch of
 points near the base, so the stems of large trees stepped sideways and back
@@ -90,27 +103,76 @@ to the row above.
 Against the points themselves, on 71 of the trees (the cylinders of 5 cm
 radius and more, each against the points within its length): the surface
 lies a median 1.2 to 1.6 cm from the points (2.1.0: 2.4 to 4.4 cm), the
-axis 1.9 cm from the centre of the ring of points (2.6 to 5.2 cm),
-and consecutive cylinders of 20 cm radius and more turn a median 0.6°
+axis 1.8 cm from the centre of the ring of points (2.6 to 5.2 cm),
+and consecutive cylinders of 20 cm radius and more turn a median 0.7°
 (6.5°). Of the turns between cylinders of 5 cm and more, 11 % exceed 20°
-(17.5 %).
+(17.5 %). Of the length of cylinders over 20 cm in radius 74 % is measured,
+of those from 10 to 20 cm 55 %, and of those from 5 to 10 cm 30 % (2.2.0:
+69, 50 and 25 %).
 
 The settings were chosen on simulated trees and the eucalypts before these
-trees were scored. On the 72 trees `noise_ratio` from 1.2 to 2 gives 16.5 to
-17.8 % rRMSE and `min_snr` of 4 and 6 give 17.0 and 18.3 %, with the bias
-moving from +3 % to −3 %; `width_slack` of 1 and 2 give 17.4 and 16.8 %
-(18.5 % without the ceiling) and `pipe_excess` of 2 and 4 give 17.1 and
-17.2 % (18.8 % without the test). The remaining scatter
+trees were scored. On the 72 trees `noise_ratio` of 1.2 and 2 gives 14.4 and
+15.7 % rRMSE and `min_snr` of 4 and 6 give 15.7 and 16.8 %, with the bias
+moving from +2 % to −3 %; `width_slack` of 1 and 2 give 15.4 and 14.5 %
+(16.6 % without the ceiling) and `pipe_excess` of 2 and 4 give 14.8 and
+14.9 % (16.5 % without the test). The remaining scatter
 is mostly in co-dominant Peruvian trees whose second limb is barely
 sampled, where the radius of an unmeasured limb has to be inferred from
-the length it carries. DBH is less well read than in 2.1.0 (13 % rRMSE
-against 12 %): on a buttressed base the lowest sections are circles around
+the length it carries. DBH reads with 11.4 % rRMSE (2.2.0: 13.3 %; 2.1.0:
+11.8 %): on a buttressed base the lowest sections are circles around
 the flanges, and the stem below them takes their radius. For single trees,
 never cap or anchor stem radii on
 a breast-height slice: at 1.3 m the big tropical trees are 3 m-wide
 buttress stars where a circle explains 15 % of the points. (On plots the
 cap and the stem table are what keep unanchored leafy stems to size; see
 the [QSM guide](../guide/qsm.md).)
+
+### Sections that are not circles, and sections in pieces
+
+Version 2.3.0 adds two steps to the cylinder stage, both on by default
+([QSM guide](../guide/qsm.md#what-is-not-measured)); with both switched off
+the models are those of 2.2.0 to the last digit.
+
+*Outlines* (`outline_sections`). One tree of the 72, MDD07_010, read 28 %
+high in 2.2.0. Its trunk is three-lobed for 14 m, the few circles accepted
+there run through the flat flank between two lobes, and they set the radius
+of all the trunk below them. A stem section that is seen all round and is
+not a circle now takes the radius of the circle with the area inside its
+outline. **The fault was found on this benchmark, so the benchmark cannot
+test the fix.** The rule and its constants were settled on eight simulated
+trees with fluted trunks (three to six lobes, 12 to 35 % deep, one to four
+scan positions), whose whole volume is read with 11 % rRMSE at 1 cm and
+12 % at 3 cm where circles give 18 and 19 %; that set is a development
+set too. Of the eight, one seen from a single position gets no outline and
+reads 19 % high, and one with bark fissured 1.5 cm deep, seen from two,
+keeps its circles and reads 24 % low.
+
+On the 72 trees the step moves ten by more than 1 %: −0.2 % bias and 14.4 %
+rRMSE against +0.7 % and 17.0 % without it, DBH 11.4 % against 13.8 %. Most
+of that is two Peruvian trees: MDD07_010 goes from +28 % to −8 %, and
+MDD06_007 from −23 % to −14 %. Without MDD07_010 the other 71 give 14.6 %
+with the step and 16.0 % without. With the clouds thinned to 3 cm the set
+reads 15.2 % (14.5 % without the step) and at 5 cm 18.0 % (19.2 %): at 3 cm
+MDD07_010 goes from +15 % to −24 %, because the round trunk above its
+flutes is thinly sampled and read too thin, which the wide base had hidden.
+The sets without fluted trunks hardly move: the Belgian trees −4.6 % and
+10.8 % (−4.7 % and 10.8 % without the step), the Guyanese +9.7 % and 31.4 %
+(+9.4 % and 31.7 %), the eucalypts −7.6 % and 17.9 % (−8.1 % and 18.2 %),
+and the simulated trees with round stems 5.3 % at 1 cm and 6.5 % at 3 cm
+either way. On eight more with elliptical, fissured and buttressed stems
+the figure at 1 cm is 5.4 % either way and at 3 cm 12.6 % with the step
+against 10.9 %: one small savanna tree reads 0.81 of its volume instead of
+0.94, its stem read better and the excess that had stood in for branches
+read too thin gone.
+
+*Sections in pieces* (`ring_sections`). Looking again for the sections that
+came apart into pieces measures 61 % of the length of wood over 10 cm in
+radius on the 72 trees instead of 58 % (62 % with the outlines as well),
+and leaves the agreement where it was: with the step and without outlines +0.7 % and 17.0 % rRMSE (2.2.0:
++0.5 % and 16.8 %), 14.5 and 19.2 % at 3 and 5 cm (15.0 and 19.4 %), −4.7 %
+and 10.8 % on the Belgian trees, +9.4 % and 31.7 % on the Guyanese, −8.1 %
+and 18.2 % on the eucalypts. What it adds is radii that are measured where
+they were inferred before, not accuracy.
 
 Fitting on other wood inputs (graph-based labels, and all points weighted by
 a wood confidence) was scored the same way with version 1.1.0 on the 73 trees with a cloud at

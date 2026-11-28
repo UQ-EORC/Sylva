@@ -15,13 +15,18 @@
 //!    seen bark is kept, thickened to the closing radius, plus a circle where
 //!    the points are a good arc of a round stem.
 //! 3. Slices are built from the top down. A buttress only widens towards the
-//!    ground, so each section contains the one above, and the part of a slice
-//!    kept is the part that connects to the section above: neighbouring stems,
-//!    shrubs and logs stay out, and the core carries down where near the
-//!    ground only the outsides of the flanges were seen.
+//!    ground, so the part of a slice kept is the part that connects to the
+//!    section above (neighbouring stems, shrubs and logs stay out), and the
+//!    section above stands in wherever the slice shows no bark: the core
+//!    carries down where near the ground only the outsides of the flanges
+//!    were seen. Where the slice does show bark nearer the centre, the
+//!    section above is not carried past it, so a leaning stem does not grow
+//!    by its own drift.
 //! 4. The buttress ends where the cross-section becomes convex again
 //!    (solidity, area over convex-hull area).
-//! 5. The stacked cross-sections are turned into a watertight surface by
+//! 5. The outline is moved in from the outer edge of the band of points to
+//!    its middle, where the bark is.
+//! 6. The stacked cross-sections are turned into a watertight surface by
 //!    surface nets (Gibson 1998); the volume is the sum of slice areas.
 
 use std::collections::VecDeque;
@@ -371,6 +376,171 @@ fn taubin(verts: &mut [Point], faces: &[[u32; 3]], passes: usize) {
     }
 }
 
+/// Angular bins about a section's centre in which a slice's bark is looked for.
+const SECTORS: usize = 72;
+
+/// Add to `mask` the cells of the section `above` that this slice does not
+/// speak against.
+///
+/// A base only widens towards the ground, so where a slice shows nothing
+/// (bark unseen, or too few points) the section above stands in for it. But
+/// a stem that leans has moved on by the next slice, and the section above
+/// then overhangs it on one side: carried down whole, every section would
+/// hold all those above it and a leaning stem would grow by its own drift.
+/// Seen from the centre of the section above, the outermost point of this
+/// slice in each direction is where the bark is now; a cell of the section
+/// above that lies beyond it is air, and is left out. Directions with no
+/// point keep the section above.
+fn carry_down(g: &Grid, above: &[bool], pts: &[[f64; 2]], min_points: usize, mask: &mut [bool]) {
+    if pts.len() < min_points {
+        for (m, &v) in mask.iter_mut().zip(above) {
+            *m |= v;
+        }
+        return;
+    }
+    let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+    for j in 0..g.ny {
+        for i in 0..g.nx {
+            if above[g.idx(i, j)] {
+                sx += g.x0 + (i as f64 + 0.5) * g.res;
+                sy += g.y0 + (j as f64 + 0.5) * g.res;
+                n += 1.0;
+            }
+        }
+    }
+    if n == 0.0 {
+        return;
+    }
+    let (cx, cy) = (sx / n, sy / n);
+    let sector = |dx: f64, dy: f64| (((dy.atan2(dx) + std::f64::consts::PI) / std::f64::consts::TAU * SECTORS as f64) as usize).min(SECTORS - 1);
+    let mut far = [f64::NAN; SECTORS];
+    for q in pts {
+        let (dx, dy) = (q[0] - cx, q[1] - cy);
+        let b = sector(dx, dy);
+        far[b] = far[b].max(dx.hypot(dy));
+    }
+    for j in 0..g.ny {
+        for i in 0..g.nx {
+            let c = g.idx(i, j);
+            if above[c] && !mask[c] {
+                let (dx, dy) = (g.x0 + (i as f64 + 0.5) * g.res - cx, g.y0 + (j as f64 + 0.5) * g.res - cy);
+                let reach = far[sector(dx, dy)];
+                if reach.is_nan() || dx.hypot(dy) <= reach + g.res {
+                    mask[c] = true;
+                }
+            }
+        }
+    }
+}
+
+/// How far inside the raster's outline the bark lies (m): the median, over
+/// the points near the outline, of their depth below it.
+///
+/// A section is the filled outline of the cells that hold points, so its
+/// edge is the outer edge of the band of points: with noise in the range,
+/// roughness in the bark and a misfit between scan positions, the band is
+/// wider than a cell and the section too large by half its width all the
+/// way round. The surface is the middle of the band, where half the points
+/// lie on either side. The outline counted in the areas runs through the
+/// centres of the edge cells, one cell in from the centres of the nearest
+/// empty ones, so a point's depth is its distance to the nearest empty
+/// cell's centre less one cell: zero on average for points on a line, more
+/// for a band. Slices whose outline stayed open have walls of an assumed
+/// thickness and are left out.
+fn outline_inset(g: &Grid, filled: &[Vec<bool>], slices: &[Vec<[f64; 2]>], open: &[bool], min_points: usize) -> f64 {
+    const REACH: isize = 4;
+    let mut depth: Vec<f64> = Vec::new();
+    for (k, m) in filled.iter().enumerate() {
+        if open[k] || slices[k].len() < min_points {
+            continue;
+        }
+        for q in &slices[k] {
+            let (i, j) = ((((q[0] - g.x0) / g.res) as usize).min(g.nx - 1), (((q[1] - g.y0) / g.res) as usize).min(g.ny - 1));
+            if !m[g.idx(i, j)] {
+                continue;
+            }
+            let mut best = f64::INFINITY;
+            for dj in -REACH..=REACH {
+                for di in -REACH..=REACH {
+                    let (x, y) = (i as isize + di, j as isize + dj);
+                    let empty = x < 0 || y < 0 || x as usize >= g.nx || y as usize >= g.ny || !m[g.idx(x as usize, y as usize)];
+                    if empty {
+                        let d = (g.x0 + (x as f64 + 0.5) * g.res - q[0]).hypot(g.y0 + (y as f64 + 0.5) * g.res - q[1]);
+                        best = best.min(d);
+                    }
+                }
+            }
+            // Points deep inside (a hollow closed over, a neighbour's bark
+            // taken in) are not on this outline.
+            if best <= REACH as f64 * g.res {
+                depth.push(best - g.res);
+            }
+        }
+    }
+    if depth.len() < 100 {
+        return 0.0;
+    }
+    let mid = depth.len() / 2;
+    depth.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());
+    depth[mid]
+}
+
+/// Length of a section's outline (m): the cell edges between filled and
+/// empty cells, times pi / 4, which is what a staircase overstates a curve
+/// of no preferred direction by.
+fn outline_length(g: &Grid, a: &[bool]) -> f64 {
+    let mut edges = 0usize;
+    for j in 0..g.ny {
+        for i in 0..g.nx {
+            if a[g.idx(i, j)] {
+                edges += (i == 0 || !a[g.idx(i - 1, j)]) as usize
+                    + (i + 1 == g.nx || !a[g.idx(i + 1, j)]) as usize
+                    + (j == 0 || !a[g.idx(i, j - 1)]) as usize
+                    + (j + 1 == g.ny || !a[g.idx(i, j + 1)]) as usize;
+            }
+        }
+    }
+    edges as f64 * g.res * std::f64::consts::FRAC_PI_4
+}
+
+/// Move the mesh's vertices `inset` metres inwards, horizontally, along
+/// their normals. The flat ends keep their height.
+fn inset_mesh(verts: &mut [Point], faces: &[[u32; 3]], inset: f64) {
+    if inset == 0.0 {
+        return;
+    }
+    let mut normal = vec![[0.0f64; 3]; verts.len()];
+    for f in faces {
+        let (a, b, c) = (verts[f[0] as usize], verts[f[1] as usize], verts[f[2] as usize]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        for &i in f {
+            for c in 0..3 {
+                normal[i as usize][c] += n[c];
+            }
+        }
+    }
+    // Which way is out: the mesh encloses a positive volume when its normals
+    // point outwards.
+    let signed: f64 = faces
+        .iter()
+        .map(|f| {
+            let (a, b, c) = (verts[f[0] as usize], verts[f[1] as usize], verts[f[2] as usize]);
+            a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+        })
+        .sum();
+    let out = if signed >= 0.0 { 1.0 } else { -1.0 };
+    for (v, n) in verts.iter_mut().zip(&normal) {
+        let h = n[0].hypot(n[1]);
+        let len = (h * h + n[2] * n[2]).sqrt();
+        // On the flat ends the normal is vertical and there is nothing to move.
+        if len > 0.0 && h > 0.3 * len {
+            v[0] -= out * inset * n[0] / h;
+            v[1] -= out * inset * n[1] / h;
+        }
+    }
+}
+
 /// Rebuild the base of one tree from its points.
 ///
 /// `heights` are heights above ground; `(cx, cy)` is the stem centre; `ground_z`
@@ -418,11 +588,12 @@ pub fn buttress_mesh(points: &[Point], heights: &[f64], cx: f64, cy: f64, ground
     let seed = (((cx - g.x0) / g.res) as usize, ((cy - g.y0) / g.res) as usize);
     let mut open = vec![false; nz];
     let mut filled: Vec<Vec<bool>> = vec![Vec::new(); nz];
-    // Top down: a buttress only widens towards the ground, so each section
-    // contains the one above, and the part of a slice that belongs to the stem
-    // is the part that connects to the section above. That carries the core
-    // down where near the ground only the outsides of the flanges were seen.
-    // A section may only widen so fast on the way down.
+    // Top down: a buttress only widens towards the ground, so the part of a
+    // slice that belongs to the stem is the part that connects to the section
+    // above, and the section above stands in where the slice shows no bark
+    // (`carry_down`). That carries the core down where near the ground only
+    // the outsides of the flanges were seen. A section may only widen so
+    // fast on the way down.
     let flare_cells = (p.max_flare * p.slice / p.resolution).round();
     let flare = (p.max_flare > 0.0 && flare_cells.is_finite() && flare_cells < g.nx.max(g.ny) as f64)
         .then(|| disk((flare_cells as isize).max(1)));
@@ -495,9 +666,7 @@ pub fn buttress_mesh(points: &[Point], heights: &[f64], cx: f64, cy: f64, ground
             }
         }
         if let Some(a) = &above {
-            for (m, &v) in mask.iter_mut().zip(a) {
-                *m |= v;
-            }
+            carry_down(&g, a, &slices[k], p.min_points, &mut mask);
         }
         filled[k] = mask.clone();
         above = Some(mask);
@@ -519,12 +688,18 @@ pub fn buttress_mesh(points: &[Point], heights: &[f64], cx: f64, cy: f64, ground
     out.top = top_k as f64 * p.slice;
     out.top_z = ground_z + out.top;
     out.heights = (0..top_k).map(|k| k as f64 * p.slice).collect();
-    out.areas = stats[..top_k].iter().map(|s| s.0).collect();
+    // The outline of the raster is the outer edge of the band of points; the
+    // bark is the middle of it.
+    let inset = outline_inset(&g, &filled[..top_k], &slices[..top_k], &open[..top_k], p.min_points).clamp(-g.res, p.close_radius);
+    out.areas = (0..top_k).map(|k| (stats[k].0 - inset * outline_length(&g, &filled[k])).max(0.0)).collect();
     out.solidities = stats[..top_k].iter().map(|s| s.1).collect();
     out.open = open[..top_k].to_vec();
     out.volume = out.areas.iter().sum::<f64>() * p.slice;
     let (mut verts, faces) = surface_nets(&g, &filled[..top_k], p.slice, ground_z - 0.5 * p.slice);
     taubin(&mut verts, &faces, p.smooth);
+    // Surface nets put the surface on the outer corners of the edge cells,
+    // half a cell outside the outline the areas count.
+    inset_mesh(&mut verts, &faces, inset + 0.5 * g.res);
     out.vertices = verts;
     out.faces = faces;
     out
@@ -577,5 +752,59 @@ mod tests {
         let (pts, hs, _) = star_tree(false);
         let b = buttress_mesh(&pts, &hs, 0.0, 0.0, 0.0, &ButtressParams::default());
         assert!((b.top - 2.0).abs() < 0.4, "top {}", b.top);
+    }
+
+    /// A round stem of radius 0.3 m, 3 m of it, whose axis moves `drift`
+    /// metres sideways per metre of height and whose points lie within
+    /// `noise` of its surface.
+    fn round_stem(drift: f64, noise: f64) -> (Vec<Point>, Vec<f64>, f64) {
+        let r0 = 0.3;
+        let (mut pts, mut hs) = (Vec::new(), Vec::new());
+        let mut state = 12345u64;
+        let mut uniform = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for k in 0..300 {
+            let h = (k as f64 + 0.5) * 0.01;
+            for a in 0..360 {
+                let t = (a as f64 + uniform()) / 360.0 * std::f64::consts::TAU;
+                let r = r0 + noise * (2.0 * uniform() - 1.0);
+                pts.push([drift * h + r * t.cos(), r * t.sin(), h]);
+                hs.push(h);
+            }
+        }
+        (pts, hs, std::f64::consts::PI * r0 * r0 * 3.0)
+    }
+
+    #[test]
+    fn a_leaning_stem_does_not_grow_by_its_drift() {
+        // 10 cm of drift per metre: carried down whole, the sections above
+        // would add a third to the lowest ones.
+        for drift in [0.0, 0.1] {
+            let (pts, hs, truth) = round_stem(drift, 0.0);
+            let b = buttress_mesh(&pts, &hs, 0.0, 0.0, 0.0, &ButtressParams { top: Some(3.0), ..Default::default() });
+            assert!((b.volume / truth - 1.0).abs() < 0.03, "drift {drift}: {:.4} vs {truth:.4}", b.volume);
+        }
+    }
+
+    #[test]
+    fn the_outline_is_the_middle_of_the_band_of_points() {
+        // Points within 3 cm of the surface: the outer edge of the band is a
+        // tenth wider than the stem, and a fifth more in area.
+        let (pts, hs, truth) = round_stem(0.0, 0.03);
+        let b = buttress_mesh(&pts, &hs, 0.0, 0.0, 0.0, &ButtressParams { top: Some(3.0), ..Default::default() });
+        assert!((b.volume / truth - 1.0).abs() < 0.03, "{:.4} vs {truth:.4}", b.volume);
+        // The mesh encloses the volume it reports.
+        let enclosed: f64 = b
+            .faces
+            .iter()
+            .map(|f| {
+                let (a, c, d) = (b.vertices[f[0] as usize], b.vertices[f[1] as usize], b.vertices[f[2] as usize]);
+                (a[0] * (c[1] * d[2] - c[2] * d[1]) - a[1] * (c[0] * d[2] - c[2] * d[0]) + a[2] * (c[0] * d[1] - c[1] * d[0])) / 6.0
+            })
+            .sum::<f64>()
+            .abs();
+        assert!((enclosed / b.volume - 1.0).abs() < 0.05, "mesh {enclosed:.4} vs reported {:.4}", b.volume);
     }
 }

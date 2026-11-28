@@ -10,7 +10,11 @@ Sylva follows without copying code are credited in `docs/references.md`.
 
 Sylva's terrestrial tree segmentation seeds each tree from the surface of
 its trunk rather than from its axis, an idea taken from Arbor
-(`src/seed/SeedDetector_cage.cpp`); the code is Sylva's. The tree
+(`src/seed/SeedDetector_cage.cpp`); the code is Sylva's. A stem section
+that is not a circle takes the radius of the circle with the area inside
+its polar outline, the quantity Arbor's Fourier section fit returns
+(`src/fitting/fitting_fourier.cpp`); Sylva reads the outline as sector
+medians, and that code is Sylva's too. The tree
 segmentation and the quantitative structure models were written with
 Arbor's source at hand, and its notice is reproduced here.
 
