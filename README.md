@@ -10,8 +10,7 @@ remote sensing. A Rust core (the `sylva-rs` crate) holds every computation and f
 format; Python gets a numpy-friendly API (`import sylva`) and a `sylva`
 command over it.
 
-Parts of Sylva are ports of existing open-source software into Rust, not new
-methods: see
+Some parts of Sylva are ports of existing open-source software into Rust, see
 [THIRD_PARTY_NOTICES.md](https://github.com/UQ-EORC/Sylva/blob/main/THIRD_PARTY_NOTICES.md)
 for what was ported and from where.
 
