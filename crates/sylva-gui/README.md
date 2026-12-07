@@ -32,10 +32,12 @@ sylva-gui --demo                                   # a small synthetic plot
   and cylinders and meshes exported.
 - **Leaves, wood and canopy**: leaf and wood separation; the leaf
   inclination angle distribution; the plant area density profile.
-- **Editing the segmentation**: tree labels corrected by hand, with a lasso
-  in the view: points given to another tree, to a new tree or to none,
-  whole trees merged, every change undone or redone. The tree table follows
-  and the results computed from the old labels are cleared.
+- **Editing the segmentation**: the trees reviewed one at a time, each with
+  its neighbours; points chosen with a lasso or by a click on a connected
+  patch are added to the tree, moved into a neighbour, split off as a new
+  tree, unassigned or dismissed as noise, with one key each, and every
+  change undone or redone. The tree table follows and the results computed
+  from the old labels are cleared.
 - **Leaves on the models**: leaves placed on the structure models from the
   leaf points and their angles, drawn and exported.
 - **Pulse data**: RIEGL `.rxp` scans read as pulses with those that

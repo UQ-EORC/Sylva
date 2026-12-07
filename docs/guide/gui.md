@@ -92,37 +92,78 @@ processing always uses every point.
 
 ## Editing the segmentation
 
-Everything after the segmentation (heights, crowns, structure models,
-leaves, change) rests on the tree labels, so they can be corrected by hand.
-*Edit segmentation* in the menu bar opens the editor on the selected layer,
-which is then coloured by `tree_id`. A layer with no labels can be
-segmented this way from nothing.
+Every result after the segmentation rests on it, so its mistakes are worth
+putting right by hand. *Edit segmentation* in the menu bar opens the editor
+on the selected layer, and its panel takes the place of the tools. The trees
+are reviewed one at a time: the tree under review is shown in a box with the
+trees whose points come near it and the unassigned points around it, and
+nothing else, so a crowded plot stays readable. The workflow and the keys
+follow [Segfix](https://github.com/UQ-EORC/Segfix).
 
-| Action | Control |
-|---|---|
-| Select points | draw round them with the left button; Shift adds to the selection |
-| Turn, slide and zoom the view | right-drag, middle-drag (or Shift and right-drag), scroll |
-| Take a tree as the target | Ctrl-click one of its points, or type its number; *New tree* takes the first free number |
-| Restrict the lasso to one tree | click one of its points, and choose *tree* under *A lasso takes* |
-| Give the selection to the target | Enter, or *Assign* |
-| Give the selection to no tree | Delete, or *Unassign* |
-| Merge one tree into the target | *Merge* |
-| Undo, redo | Ctrl+Z, Ctrl+Y |
-| Clear the selection | Esc |
+1. Look at the tree. If it is right, press **Space**: it is marked done and
+   the nearest tree not yet done becomes the one under review.
+2. If it needs fixing, select points and say where they belong. The tree
+   under review is always the implicit target.
+3. *Finish editing* when the plot is done, or at any time.
 
-A lasso takes every point under it whatever its depth, shown or not, so
-the restriction to unassigned points or to one tree, and *Show only the
-target and unassigned points*, are what keep an edit to the points meant.
-The processing tools are off while editing.
+| Key | What it does |
+|-----|--------------|
+| `Space` | Mark the tree done and move to the next one not done |
+| `Z` / `V` | Previous / next tree, without marking anything |
+| `Q` | Lasso: drag a loop round points to select them; Shift adds |
+| `W` | Lasso that takes only points of the tree under review |
+| `E` | Cluster: click a point to take the connected patch of its tree; click the same spot again to grow it |
+| `R` / `T` | Tighten / loosen the cluster gap one step |
+| `Esc` | Back to turning the view; pressed again, clears the selection |
+| `A` | Add the selection to the tree under review |
+| `1` to `5` | Move the selection into the first to fifth neighbouring tree, nearest first |
+| `S` | Split the selection off as a new tree, which joins the queue not done |
+| `D` | Unassign the selection, or the whole tree if nothing is selected |
+| `X`, `Delete` | Mark the selection as noise, or the whole tree if nothing is selected |
+| `B` | Invert the selection within what is on display |
+| `F` | Show or hide the unassigned and noise points |
+| `G` / `Shift+G` | Hide / fade every other loaded tree |
+| `C` | Cross section on or off |
+| `Shift+Q` / `Shift+C` | Draw a section outline / turn it on or off |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 
-*Finish editing* brings the tree table up to date: a tree left without
-points is dropped, a new tree gets a stem position and, where the points
-near breast height allow a circle, a diameter, and heights and point counts
-are taken afresh. Structure models, leaves, crown metrics and tree change
-computed from the old labels are cleared, to be computed again. The `wood`
-attribute is kept but was separated tree by tree, so it should be computed
-again as well. The labels are saved with the layer (*File > Save layer
-as*).
+With no tool in hand the mouse turns the view as usual, and a double click
+on a point turns the view about it. With a tool in hand the left button
+belongs to the tool and the right one turns the view.
+
+The lasso takes every point under it whatever its depth, but only points on
+display: a hidden tree, or whatever a section leaves out, is out of its
+reach. A faded tree is drawn faintly and can still be selected. The cluster
+tool takes the patch of one tree that is physically joined to the point
+clicked. How wide a hole still counts as joined is the gap, in multiples of
+the cloud's typical point spacing; it starts at one spacing, so a first
+click is a small seed, and each further click on the same spot loosens it a
+step (1, 1.5, 2, 3, 4, 6, 8, 12, 16).
+
+The commonest fix, a patch of crown given to the wrong neighbour, is a lasso
+and one key: the neighbours are listed as coloured buttons nearest first,
+the first five on `1` to `5`. *Listed above: trees within* sets how near a
+tree must come to count as a neighbour (1 m unless changed). A fragment
+split from a tree is merged back by selecting it and pressing `A`. Leftover
+unassigned points may hide a missed tree: select them and press `S`. Noise
+is kept apart from the unassigned points (`tree_id` -1 rather than 0), so
+that a bush or a wall dismissed once is not mistaken for a missed tree
+later.
+
+Two sections cut a crowded canopy down: a slab along X, Y or Z between two
+values, and an outline drawn in the view, which is fixed to the points when
+drawn so that the view can turn afterwards. Both go when another tree comes
+under review.
+
+On finishing, the tree table follows the labels: a tree with no points left
+goes, a new tree gets a stem position and, where its points near breast
+height allow a circle, a diameter, and heights and point counts are taken
+afresh. Structure models, leaves, crown metrics and tree change computed
+from the old labels are cleared, to be computed again. The `wood` attribute
+is kept but was separated tree by tree, so it should be computed again as
+well. The labels are saved with the layer (*File > Save layer as*). The
+trees marked done are remembered while the layer stays open, but are not
+written to the file.
 
 ## Pulse data
 

@@ -27,6 +27,9 @@ use crate::ViewOptions;
 #[path = "panels.rs"]
 mod panels;
 
+#[path = "editor.rs"]
+mod editor;
+
 /// Points drawn while the camera moves; the full cloud follows when it rests.
 const MOVING_POINTS: usize = 4_000_000;
 
@@ -202,12 +205,12 @@ pub struct App {
     editing: Option<u64>,
     /// The lasso being drawn, in pixels of the view.
     lasso: Vec<[f32; 2]>,
-    /// The tree edits assign points to.
-    edit_target: i32,
-    /// The tree a lasso is restricted to, or merged from.
-    edit_from: i32,
-    edit_restrict: u8,
-    edit_isolate: bool,
+    /// What the left button does in the view while editing.
+    edit_tool: editor::Tool,
+    /// When and where the cluster tool was last clicked: a click on the same spot soon after grows the patch.
+    cluster_chain: Option<(std::time::Instant, [f32; 2])>,
+    /// What the last edit did, shown in the editor's panel.
+    edit_status: String,
     /// The scans chosen for coregistration.
     survey_source: Option<Arc<crate::survey::Source>>,
     /// Scene options from the command line, applied once the first clouds are in.
@@ -268,10 +271,9 @@ impl App {
             epoch_models: false,
             editing: None,
             lasso: Vec::new(),
-            edit_target: 1,
-            edit_from: 0,
-            edit_restrict: 0,
-            edit_isolate: false,
+            edit_tool: Default::default(),
+            cluster_chain: None,
+            edit_status: String::new(),
             survey_source: None,
             start_view: Some(view),
             tree_sort: (TreeColumn::Id, true),
@@ -1063,8 +1065,8 @@ impl App {
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
         let editing = self.editing.is_some();
-        if editing {
-            // The left button draws the lasso, so the camera turns on the right one.
+        if editing && self.edit_tool != editor::Tool::Navigate {
+            // The left button belongs to the tool in hand, so the camera turns on the right one.
             if response.dragged_by(egui::PointerButton::Secondary) && !shift {
                 cam.orbit(d.x, d.y);
             } else if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
@@ -1080,7 +1082,8 @@ impl App {
             if scroll != 0.0 || pinch != 1.0 {
                 cam.zoom((-scroll * 0.0025).exp() / pinch);
             }
-            if !ui.ctx().text_edit_focused() {
+            // While editing the keys belong to the editor.
+            if !editing && !ui.ctx().text_edit_focused() {
                 let (fit, top, escape) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::T), i.key_pressed(egui::Key::Escape)));
                 if top {
                     self.viewer.camera.top();
@@ -1165,6 +1168,7 @@ impl App {
             }
         }
         self.overlays(&painter, rect);
+        self.edit_overlays(&painter, rect);
         if self.lasso.len() > 1 {
             let points: Vec<Pos2> = self.lasso.iter().map(|p| Pos2::new(rect.left() + p[0], rect.top() + p[1])).collect();
             painter.add(egui::Shape::closed_line(points.clone(), Stroke::new(3.0, Color32::from_black_alpha(160))));
@@ -1207,7 +1211,7 @@ impl App {
 
         // Tree numbers, while there are few enough to read.
         if self.viewer.settings.show_stems {
-            for layer in self.viewer.layers.iter().filter(|l| l.visible && !l.trees.is_empty() && l.trees.len() <= 400) {
+            for layer in self.viewer.layers.iter().filter(|l| l.visible && l.review.is_none() && !l.trees.is_empty() && l.trees.len() <= 400) {
                 for t in &layer.trees {
                     if let Some(pos) = screen(Viewer::tree_position(layer, t)).filter(|p| rect.contains(*p)) {
                         let chosen = layer.selected_tree == Some(t.tree_id);
@@ -1288,11 +1292,11 @@ impl App {
         egui::Panel::right("tools").resizable(true).default_size(310.0).min_size(260.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 // No step runs while the labels are being edited by hand.
-                let editing = self.editing.is_some();
-                if editing {
-                    ui.colored_label(Color32::from_rgb(240, 170, 80), "The tools are off while the segmentation is edited. Finish editing to use them.");
+                if self.editing.is_some() {
+                    self.edit_panel(ui);
+                } else {
+                    self.tools_panel(ui);
                 }
-                ui.add_enabled_ui(!editing, |ui| self.tools_panel(ui));
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view(ui));
@@ -1315,7 +1319,6 @@ impl App {
         self.show_log = show_log;
         self.coreg_window(&ctx);
         self.rxp_window(&ctx);
-        self.edit_window(&ctx);
         let mut show_about = self.show_about;
         egui::Window::new("About Sylva").open(&mut show_about).collapsible(false).resizable(false).show(&ctx, |ui| {
             ui.label(format!("Sylva {}", env!("CARGO_PKG_VERSION")));
@@ -1421,30 +1424,68 @@ mod tests {
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         assert!(app.picture_texture.is_some());
 
-        // Editing the segmentation by hand: a lasso over the whole view takes
-        // every point of tree 1, which goes to a new tree; the results that
-        // rested on the old labels are cleared and the tree table follows.
+        // Editing the segmentation by hand. The review opens on a tree with
+        // its neighbours; a lasso over the whole view restricted to that tree
+        // takes every point of it, and split off they make a new tree. The
+        // results that rested on the old labels are cleared at the end.
         app.start_editing(id);
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
-        let before = app.viewer.layer(id).unwrap().labels().unwrap().iter().filter(|l| **l == 1).count();
+        let whole = [[-10.0, -10.0], [5000.0, -10.0], [5000.0, 5000.0], [-10.0, 5000.0]];
+        let first = app.viewer.layer(id).unwrap().review.as_ref().unwrap().current;
+        assert!(first > 0);
+        let count = |app: &App, tree: i32| app.viewer.layer(id).unwrap().labels().unwrap().iter().filter(|l| **l == tree).count();
+        let before = count(&app, first);
         assert!(before > 1000);
-        app.edit_restrict = 2;
-        app.edit_from = 1;
-        app.select_lasso(&[[-10.0, -10.0], [5000.0, -10.0], [5000.0, 5000.0], [-10.0, 5000.0]], [800.0, 600.0], false);
+        app.select_lasso(&whole, [800.0, 600.0], false, true);
         assert_eq!(app.viewer.layer(id).unwrap().selection.len(), before);
         let new_tree = 1 + app.viewer.layer(id).unwrap().trees.iter().map(|t| t.tree_id as i32).max().unwrap();
-        app.edit_target = new_tree;
-        app.assign_selection(new_tree);
+        app.split_selection();
         let l = app.viewer.layer(id).unwrap();
-        assert!(l.selection.is_empty() && l.labels().unwrap().iter().all(|v| *v != 1));
+        assert!(l.selection.is_empty() && count(&app, first) == 0 && count(&app, new_tree) == before);
+        let review = l.review.as_ref().unwrap();
+        assert!(review.current > 0 && review.current != first, "the review moved on from the tree that lost its points");
         app.undo_edit();
-        assert_eq!(app.viewer.layer(id).unwrap().labels().unwrap().iter().filter(|l| **l == 1).count(), before);
+        assert_eq!(count(&app, first), before);
         app.redo_edit();
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+
+        // The new tree is reviewed: a lasso takes only what is on display,
+        // a neighbour gets the selection with its number key, and whole
+        // trees are dismissed as noise or marked done.
+        app.go_to_tree(new_tree);
+        let review = app.viewer.layer(id).unwrap().review.as_ref().unwrap();
+        let shown = review.shown.iter().filter(|s| **s).count();
+        assert!(shown >= before && shown < app.viewer.layer(id).unwrap().cloud.len(), "a tree is shown with its neighbours, not the whole plot");
+        if let Some(&(neighbour, _)) = review.neighbours.first() {
+            let had = count(&app, neighbour);
+            app.select_lasso(&whole, [800.0, 600.0], false, true);
+            app.move_selection(0);
+            assert_eq!(count(&app, neighbour), had + before);
+            app.undo_edit();
+            app.go_to_tree(new_tree);
+        }
+        app.invert_selection();
+        assert_eq!(app.viewer.layer(id).unwrap().selection.len(), shown, "with nothing selected, everything shown");
+        app.clear_selection();
+        app.toggle_others(false);
+        app.select_lasso(&whole, [800.0, 600.0], false, false);
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.selection.iter().all(|&i| l.labels().unwrap()[i as usize] <= 0 || l.labels().unwrap()[i as usize] == new_tree), "hidden trees are out of reach");
+        app.clear_selection();
+        app.toggle_others(false);
+        app.mark_done();
+        let review = app.viewer.layer(id).unwrap().review.as_ref().unwrap();
+        assert!(review.done.contains(&new_tree) && review.current != new_tree);
+        let dismissed = review.current;
+        app.noise_selection();
+        assert_eq!(count(&app, dismissed), 0);
+        assert!(count(&app, crate::segedit::NOISE) > 0);
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         app.finish_editing();
         let l = app.viewer.layer(id).unwrap();
-        assert!(l.trees.iter().all(|t| t.tree_id != 1) && l.trees.iter().any(|t| t.tree_id == new_tree as i64 && t.n_points == before));
+        assert!(l.trees.iter().all(|t| t.tree_id != first as i64 && t.tree_id != dismissed as i64) && l.trees.iter().any(|t| t.tree_id == new_tree as i64 && t.n_points == before));
         assert!(l.qsm.is_none() && l.leaves.is_none() && l.crowns.is_empty() && l.epochs.is_none(), "results of the old labels are gone");
+        assert!(l.review.is_none() && l.reviewed.contains(&new_tree), "the trees done are remembered");
         assert!(app.editing.is_none());
         assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
     }

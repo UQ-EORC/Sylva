@@ -95,8 +95,11 @@ pub struct Layer {
     pub epochs: Option<Box<crate::epochs::EpochChange>>,
     /// Points chosen for a segmentation edit, as indices into the cloud.
     pub selection: Vec<u32>,
-    /// Trees on display while editing; empty shows everything. 0 stands for the points of no tree.
-    pub isolate: Vec<i32>,
+    /// The review of the segmentation while it is edited by hand: the tree
+    /// looked at, what is on display with it, and the trees done.
+    pub review: Option<Box<crate::segedit::Review>>,
+    /// The trees marked done in earlier rounds of editing.
+    pub reviewed: std::collections::BTreeSet<i32>,
     /// The segmentation edits made, for undoing them.
     pub history: crate::segedit::History,
     /// The labels were edited since the tree records were last brought up to date.
@@ -158,7 +161,8 @@ impl Layer {
             leaves_stale: false,
             epochs: None,
             selection: Vec::new(),
-            isolate: Vec::new(),
+            review: None,
+            reviewed: Default::default(),
             history: Default::default(),
             labels_edited: false,
         };
@@ -216,29 +220,23 @@ impl Layer {
             .collect()
     }
 
-    /// Colours of the shown points, in display order: those of the style,
-    /// with the selected points marked and, while trees are isolated, the
-    /// points of the others made transparent (which hides them). With
-    /// `auto_range` the range of the style is updated to the one used.
+    /// The colour of every displayed point, in display order: the style's,
+    /// or while the segmentation is edited the editor's (see
+    /// [`review_colours`](Self::review_colours)), with the selected points
+    /// marked. With `auto_range` the range of the style is updated to the
+    /// one used.
     pub fn colours(&mut self) -> Vec<[u8; 4]> {
-        let mut out = self.style_colours();
-        if !self.isolate.is_empty() {
-            if let Some(labels) = self.cloud.attr("tree_id") {
-                let shown = &self.isolate;
-                out.par_iter_mut().zip(self.order.par_iter()).for_each(|(c, &i)| {
-                    if !shown.contains(&(labels.get_f64(i as usize).max(0.0) as i32)) {
-                        c[3] = 0;
-                    }
-                });
-            }
-        }
+        let mut out = match self.review_colours() {
+            Some(colours) => colours,
+            None => self.style_colours(),
+        };
         if !self.selection.is_empty() {
             let mut chosen = vec![false; self.cloud.len()];
             for &i in &self.selection {
                 chosen[i as usize] = true;
             }
             out.par_iter_mut().zip(self.order.par_iter()).for_each(|(c, &i)| {
-                if chosen[i as usize] {
+                if chosen[i as usize] && c[3] != 0 {
                     *c = [255, 255, 255, 255];
                 }
             });
@@ -246,13 +244,52 @@ impl Layer {
         out
     }
 
+    /// Colours while the segmentation is edited: each tree its own colour,
+    /// unassigned points grey and noise darker, faded trees dimmed, and the
+    /// points not on display transparent, which hides them.
+    fn review_colours(&self) -> Option<Vec<[u8; 4]>> {
+        use crate::segedit::NOISE;
+        const UNASSIGNED_COLOUR: [u8; 3] = [112, 115, 120];
+        const NOISE_COLOUR: [u8; 3] = [66, 66, 72];
+        const DIM: [f32; 3] = [38.0, 38.0, 42.0];
+        let review = self.review.as_deref()?;
+        let labels = self.labels()?;
+        if review.shown.len() != labels.len() {
+            return None;
+        }
+        Some(
+            self.order
+                .par_iter()
+                .map(|&i| {
+                    let l = labels[i as usize];
+                    if !review.shown[i as usize] {
+                        return [0, 0, 0, 0];
+                    }
+                    let c = if l > 0 {
+                        crate::colour::label(l as i64)
+                    } else if l == NOISE {
+                        NOISE_COLOUR
+                    } else {
+                        UNASSIGNED_COLOUR
+                    };
+                    if l > 0 && review.faded.contains(&l) {
+                        let mix = |k: usize| (0.3 * c[k] as f32 + 0.7 * DIM[k]) as u8;
+                        return [mix(0), mix(1), mix(2), 255];
+                    }
+                    [c[0], c[1], c[2], 255]
+                })
+                .collect(),
+        )
+    }
+
     /// The tree label of every point as the editor holds it: the `tree_id`
-    /// attribute as 32-bit integers, made so (or made, all zero) if it is not.
+    /// attribute as 32-bit integers, made so (or made, all zero) if it is
+    /// not. 0 is no tree and -1 noise; other negative values count as no tree.
     pub fn labels_mut(&mut self) -> &mut Vec<i32> {
         let cloud = Arc::make_mut(&mut self.cloud);
         if !matches!(cloud.attrs.get("tree_id"), Some(Attr::I32(_))) {
             let labels: Vec<i32> = match cloud.attrs.get("tree_id") {
-                Some(a) => (0..a.len()).map(|i| a.get_f64(i).max(0.0) as i32).collect(),
+                Some(a) => (0..a.len()).map(|i| a.get_f64(i)).map(|v| if v == crate::segedit::NOISE as f64 { crate::segedit::NOISE } else { v.max(0.0) as i32 }).collect(),
                 None => vec![0; cloud.xyz.len()],
             };
             cloud.attrs.insert("tree_id".into(), Attr::I32(labels));

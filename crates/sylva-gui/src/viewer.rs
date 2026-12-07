@@ -355,7 +355,9 @@ impl Viewer {
     fn stem_lines(&self, layer: &Layer) -> Vec<LineVertex> {
         let mut out = Vec::new();
         const SEGMENTS: usize = 40;
-        for t in &layer.trees {
+        // While the segmentation is edited the stem records are out of date, and most trees are not on display.
+        let trees: &[sylva_rs::trees::Tree] = if layer.review.is_some() { &[] } else { &layer.trees };
+        for t in trees {
             let color = if layer.selected_tree == Some(t.tree_id) { SELECTED_COLOUR } else { STEM_COLOUR };
             let c = Self::tree_position(layer, t);
             let r = 0.5 * t.dbh;
@@ -495,13 +497,13 @@ impl Viewer {
         let mut best: Option<(f32, Pick)> = None;
         for layer in self.layers.iter().filter(|l| l.visible && l.show_points) {
             let xyz = &layer.cloud.xyz;
-            // Points hidden while trees are isolated cannot be picked.
-            let hidden = (!layer.isolate.is_empty()).then(|| layer.cloud.attr("tree_id")).flatten();
+            // Points left out of the view while the segmentation is edited cannot be picked.
+            let shown = layer.review.as_deref().map(|r| r.shown.as_slice()).filter(|s| s.len() == xyz.len());
             let found = layer
                 .order
                 .par_iter()
                 .filter_map(|&i| {
-                    if hidden.is_some_and(|a| !layer.isolate.contains(&(a.get_f64(i as usize).max(0.0) as i32))) {
+                    if shown.is_some_and(|s| !s[i as usize]) {
                         return None;
                     }
                     let p = xyz[i as usize];
