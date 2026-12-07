@@ -55,6 +55,16 @@ struct Params {
     distance_limit: f64,
     m3c2: crate::analysis::M3c2Settings,
     survey: crate::survey::Settings,
+    /// Where a scan is taken from, for pulses made from a layer.
+    scan_origin: [f64; 3],
+    scan_step: f64,
+    gap_min_height: f64,
+    gap_height_bin: f64,
+    hemi_size: usize,
+    hemi_lens: sylva_rs::canopy::hemi::Lens,
+    ray_voxel: f64,
+    leaves: crate::analysis::LeafSettings,
+    epochs: crate::epochs::Settings,
 }
 
 impl Default for Params {
@@ -83,6 +93,15 @@ impl Default for Params {
             distance_limit: 1.0,
             m3c2: Default::default(),
             survey: Default::default(),
+            scan_origin: [0.0; 3],
+            scan_step: 0.25,
+            gap_min_height: 1.0,
+            gap_height_bin: 0.5,
+            hemi_size: 800,
+            hemi_lens: sylva_rs::canopy::hemi::Lens::Equidistant,
+            ray_voxel: 0.5,
+            leaves: Default::default(),
+            epochs: Default::default(),
         }
     }
 }
@@ -99,6 +118,10 @@ enum Next {
     LeafAngles,
     Pad,
     Quality,
+    Leaves,
+    Gap,
+    Hemi,
+    Voxels,
 }
 
 /// What the lower panel shows.
@@ -108,6 +131,8 @@ enum Tab {
     Models,
     Charts,
     Survey,
+    Pictures,
+    Epochs,
 }
 
 /// Columns of the tree table that can order it.
@@ -157,6 +182,13 @@ pub struct App {
     /// The other layer of a two-layer tool (the target of a registration, the second epoch).
     other: Option<u64>,
     show_coreg: bool,
+    /// Simulate a scan of the first cloud read and run the pulse tools on it.
+    demo_pulses: bool,
+    picture: usize,
+    /// The picture on screen as a texture, with the layer and title it was made from.
+    picture_texture: Option<((u64, String, usize), egui::TextureHandle)>,
+    /// Show the model change rather than the tree change in the epochs tab.
+    epoch_models: bool,
     /// The scans chosen for coregistration.
     survey_source: Option<Arc<crate::survey::Source>>,
     /// Scene options from the command line, applied once the first clouds are in.
@@ -176,7 +208,7 @@ fn count(n: usize) -> String {
     }
 }
 
-const CLOUD_EXTENSIONS: [&str; 10] = ["las", "laz", "ply", "xyz", "txt", "csv", "asc", "pts", "rxp", "rdbx"];
+const CLOUD_EXTENSIONS: [&str; 11] = ["las", "laz", "ply", "xyz", "txt", "csv", "asc", "pts", "rxp", "rdbx", "parquet"];
 
 impl App {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, egui_renderer: Arc<RwLock<egui_wgpu::Renderer>>, files: Vec<PathBuf>, start: crate::Start, view: ViewOptions) -> App {
@@ -197,7 +229,7 @@ impl App {
             show_about: false,
             workflow: Vec::new(),
             process_new: match (start.process, start.analyse) {
-                (_, true) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Crowns, Next::LeafWood, Next::LeafAngles, Next::Pad, Next::Quality, Next::Qsm],
+                (_, true) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Crowns, Next::LeafWood, Next::LeafAngles, Next::Pad, Next::Quality, Next::Qsm, Next::Leaves],
                 (true, false) => vec![Next::Ground, Next::Stems, Next::Segment],
                 (false, false) => Vec::new(),
             },
@@ -207,6 +239,10 @@ impl App {
             chart: 0,
             other: None,
             show_coreg: false,
+            demo_pulses: start.pulses,
+            picture: 0,
+            picture_texture: None,
+            epoch_models: false,
             survey_source: None,
             start_view: Some(view),
             tree_sort: (TreeColumn::Id, true),
@@ -242,6 +278,8 @@ impl App {
             "models" => Some(Tab::Models),
             "charts" => Some(Tab::Charts),
             "survey" => Some(Tab::Survey),
+            "images" => Some(Tab::Pictures),
+            "epochs" => Some(Tab::Epochs),
             _ => None,
         };
     }
@@ -302,6 +340,27 @@ impl App {
                 let trees = layer.trees.clone();
                 self.jobs.push("Scan quality", move || crate::analysis::stem_quality(id, &cloud, &trees));
             }
+            Next::Leaves => {
+                let (Some(set), p) = (layer.qsm.clone(), self.params.leaves.clone()) else {
+                    self.note(true, "Placing leaves needs structure models: build them first".into());
+                    return;
+                };
+                self.jobs.push("Placing leaves", move || crate::analysis::add_leaves(id, &cloud, &set, &p));
+            }
+            Next::Gap | Next::Hemi | Next::Voxels => {
+                let Some(shots) = layer.shots.clone() else {
+                    self.note(true, "This layer holds no pulse data".into());
+                    return;
+                };
+                let (name, dtm) = (layer.name.clone(), layer.dtm.clone());
+                let p = &self.params;
+                let (min_height, bin, size, lens, voxel) = (p.gap_min_height, p.gap_height_bin, p.hemi_size, p.hemi_lens, p.ray_voxel);
+                match next {
+                    Next::Gap => self.jobs.push("Gap profile", move || crate::pulses::gap_profile(id, &cloud, &shots, min_height, bin)),
+                    Next::Hemi => self.jobs.push("Hemispherical image", move || crate::pulses::hemispherical(id, &cloud, &shots, size, lens, min_height)),
+                    _ => self.jobs.push("Ray-traced voxels", move || crate::pulses::voxels(id, &name, &shots, dtm.as_ref(), voxel)),
+                }
+            }
         }
     }
 
@@ -319,8 +378,13 @@ impl App {
             let secs = done.took.as_secs_f64();
             match done.result {
                 Ok(outcome) => {
-                    let new_layer = matches!(outcome, Outcome::Layer { .. });
+                    let new_layer = matches!(outcome, Outcome::Layer { .. } | Outcome::Pulses { .. });
+                    let from_file = matches!(outcome, Outcome::Layer { .. });
+                    let pulses = matches!(outcome, Outcome::Pulses { .. });
                     let tab = match &outcome {
+                        Outcome::Picture { .. } => Some(Tab::Pictures),
+                        Outcome::Epochs { .. } => Some(Tab::Epochs),
+                        Outcome::Many(_) | Outcome::Voxels { .. } => Some(Tab::Charts),
                         Outcome::Qsm { .. } => Some(Tab::Models),
                         Outcome::Chart { .. } | Outcome::Quality { .. } => Some(Tab::Charts),
                         Outcome::Survey { .. } => Some(Tab::Survey),
@@ -338,9 +402,22 @@ impl App {
                         if new_layer {
                             if let Some((lo, hi)) = self.viewer.layer(id).and_then(|l| l.bounds) {
                                 self.params.crop_centre = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+                                if !pulses {
+                                    self.params.scan_origin = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), lo[2] + 1.6];
+                                }
                             }
-                            if !self.process_new.is_empty() {
+                            if from_file && !self.process_new.is_empty() {
                                 self.workflow.push((id, self.process_new.iter().copied().collect()));
+                            }
+                            if self.demo_pulses && from_file {
+                                if let Some(l) = self.viewer.layer(id) {
+                                    let (cloud, name, origin, step) = (l.cloud.clone(), l.name.clone(), self.params.scan_origin, self.params.scan_step);
+                                    self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, step));
+                                }
+                            }
+                            if self.demo_pulses && pulses {
+                                self.demo_pulses = false;
+                                self.workflow.push((id, [Next::Ground, Next::Gap, Next::Hemi, Next::Voxels].into()));
                             }
                         }
                         if let Some(k) = self.workflow.iter().position(|(l, _)| *l == id) {
@@ -363,6 +440,7 @@ impl App {
         if !self.jobs.busy() {
             self.process_new.clear();
             self.workflow.clear();
+            self.demo_pulses = false;
             if let Some(view) = self.start_view.take() {
                 if let Err(e) = crate::apply_view(&mut self.viewer, &view) {
                     self.note(true, e);
@@ -381,6 +459,14 @@ impl App {
                     if let Some(paths) = rfd::FileDialog::new().add_filter("Point clouds", &CLOUD_EXTENSIONS).add_filter("All files", &["*"]).pick_files() {
                         for p in paths {
                             self.open(p);
+                        }
+                    }
+                }
+                if ui.button("Open ray cloud as pulses…").on_hover_text("A point file that carries the start of every ray; shots files (.parquet) open as pulses anyway").clicked() {
+                    ui.close();
+                    if let Some(paths) = rfd::FileDialog::new().add_filter("Ray clouds", &CLOUD_EXTENSIONS).pick_files() {
+                        for path in paths {
+                            self.jobs.push(format!("Reading {}", ops::file_name(&path)), move || crate::pulses::load(&path));
                         }
                     }
                 }
@@ -532,7 +618,7 @@ impl App {
             if let Some(source) = choice {
                 layer.set_source(source);
             }
-            if layer.qsm.is_some() {
+            if layer.qsm.is_some() || layer.leaves.is_some() {
                 ui.checkbox(&mut layer.show_points, "Show the points").on_hover_text("Off to see the structure models alone");
             }
             let mut stale = false;
@@ -603,9 +689,14 @@ impl App {
                         }
                     }
                 });
-                if ui.button("Use as crop centre").clicked() {
-                    self.params.crop_centre = [pick.point[0], pick.point[1]];
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Use as crop centre").clicked() {
+                        self.params.crop_centre = [pick.point[0], pick.point[1]];
+                    }
+                    if ui.button("Use as scan origin").on_hover_text("For the pulse tools: 1.6 m above this point").clicked() {
+                        self.params.scan_origin = [pick.point[0], pick.point[1], pick.point[2] + 1.6];
+                    }
+                });
             }
         }
     }
@@ -1118,7 +1209,7 @@ impl App {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.selected_layer().is_some_and(|l| !l.trees.is_empty() || l.qsm.is_some() || !l.charts.is_empty() || l.survey.is_some()) {
+        if self.selected_layer().is_some_and(|l| !l.trees.is_empty() || l.qsm.is_some() || !l.charts.is_empty() || l.survey.is_some() || !l.pictures.is_empty() || l.epochs.is_some()) {
             egui::Panel::bottom("results").resizable(true).default_size(230.0).min_size(100.0).show(ui, |ui| self.results(ui));
         }
         egui::Panel::left("layers").resizable(true).default_size(270.0).min_size(220.0).show(ui, |ui| {
@@ -1199,7 +1290,7 @@ mod tests {
         let (device, queue) = (headless.device().clone(), headless.queue().clone());
         let painter = Arc::new(RwLock::new(egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, egui_wgpu::RendererOptions::default())));
         let view = crate::ViewOptions::default();
-        let mut app = App::new(device, queue, painter, Vec::new(), crate::Start { demo: true, process: true, analyse: true, demo_survey: false }, view);
+        let mut app = App::new(device, queue, painter, Vec::new(), crate::Start { demo: true, process: true, analyse: true, demo_survey: false, pulses: true }, view);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
         let mut frames = 0;
@@ -1225,5 +1316,31 @@ mod tests {
         assert!(layer.cloud.attr("wood").is_some() && layer.cloud.attr("stem_residual").is_some());
         assert!(layer.charts.len() >= 3, "{} charts", layer.charts.len());
         assert!(layer.crowns.len() >= 10);
+        assert!(layer.leaves.as_ref().is_some_and(|m| m.n_leaves() > 100) && !layer.leaves_gpu.is_empty());
+        let pulse_layer = app.viewer.layers.iter().find(|l| l.shots.is_some()).expect("a scan was simulated");
+        assert!(pulse_layer.charts.len() >= 3, "gap, density and voxel charts: {}", pulse_layer.charts.len());
+        assert_eq!(pulse_layer.pictures.len(), 1);
+        assert!(app.viewer.layers.iter().any(|l| l.voxels.is_some()), "the voxels became a layer");
+
+        // The plot against itself as a second epoch: every tab is laid out without a window.
+        let id = app.viewer.layers[0].id;
+        let l = &app.viewer.layers[0];
+        let epoch = crate::epochs::Epoch { name: &l.name, cloud: &l.cloud, trees: &l.trees, qsm: l.qsm.as_deref() };
+        let outcome = crate::epochs::compare(id, &epoch, &epoch, &Default::default()).unwrap();
+        app.viewer.apply(outcome);
+        app.selected = Some(id);
+        for tab in ["trees", "models", "charts", "epochs"] {
+            app.show_tab(tab);
+            app.tab = app.pinned_tab.unwrap();
+            let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        }
+        app.epoch_models = true;
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        app.selected = Some(app.viewer.layers.iter().find(|l| l.shots.is_some()).unwrap().id);
+        app.show_tab("images");
+        app.tab = Tab::Pictures;
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        assert!(app.picture_texture.is_some());
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
     }
 }

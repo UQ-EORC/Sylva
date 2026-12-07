@@ -49,6 +49,98 @@ impl App {
             if ui.add_enabled(idle, egui::Button::new("Build structure models")).clicked() {
                 step = Some(Next::Qsm);
             }
+            ui.separator();
+            let (has_models, has_wood, leaves) = self.viewer.layer(id).map_or((false, false, None), |l| (l.qsm.is_some(), l.cloud.attr("wood").is_some(), l.leaves.clone()));
+            let p = &mut self.params.leaves;
+            ui.horizontal(|ui| {
+                ui.label("Leaf");
+                ui.add(egui::DragValue::new(&mut p.length).range(0.005..=1.0).speed(0.001).suffix(" m long"));
+                ui.add(egui::DragValue::new(&mut p.width).range(0.002..=1.0).speed(0.001).suffix(" m wide"));
+            });
+            ui.checkbox(&mut p.measured_angles, "Leaf angles as measured").on_hover_text("Off: a spherical distribution");
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle && has_models && has_wood, egui::Button::new("Place leaves on the models")).on_disabled_hover_text("Needs structure models and the 'wood' attribute of Separate leaves and wood").clicked() {
+                    step = Some(Next::Leaves);
+                }
+                if ui.add_enabled(idle && leaves.is_some(), egui::Button::new("Export leaves…")).clicked() {
+                    if let (Some(mesh), Some(path)) = (leaves, rfd::FileDialog::new().set_file_name("leaves.obj").add_filter("OBJ", &["obj"]).save_file()) {
+                        self.jobs.push("Exporting leaves", move || analysis::export_leaves(&mesh, &path));
+                    }
+                }
+            });
+        });
+
+        egui::CollapsingHeader::new("Pulse data").show(ui, |ui| {
+            let (shots, grid) = self.viewer.layer(id).map_or((None, None), |l| (l.shots.clone(), l.voxels.clone()));
+            if let Some(grid) = grid {
+                ui.label("This layer holds the sampled voxels of a ray-traced grid.");
+                if ui.add_enabled(idle, egui::Button::new("Export voxel file…")).clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("plot.vox").add_filter("Voxel file", &["vox"]).save_file() {
+                        self.jobs.push("Exporting voxels", move || crate::pulses::export_vox(&grid, &path));
+                    }
+                }
+            }
+            match shots {
+                Some(shots) => {
+                    let misses = shots.echo_count.iter().filter(|c| **c == 0).count();
+                    ui.label(format!("{} pulses, {} with no return.", shots.n_shots(), misses));
+                    if misses == 0 {
+                        ui.colored_label(Color32::from_rgb(240, 170, 80), "Without the pulses that returned nothing, gap probabilities are biased low.");
+                    }
+                    let p = &mut self.params;
+                    egui::Grid::new("gap").num_columns(2).show(ui, |ui| {
+                        row(ui, "Canopy starts at (m)", egui::DragValue::new(&mut p.gap_min_height).range(0.0..=20.0).speed(0.05));
+                        row(ui, "Height bin (m)", egui::DragValue::new(&mut p.gap_height_bin).range(0.1..=5.0).speed(0.05));
+                    });
+                    if ui.add_enabled(idle && has_height, egui::Button::new("Gap probability and plant area")).on_disabled_hover_text("Needs heights: run Ground and heights first").on_hover_text("Gap probability by zenith and height, effective PAI three ways, clumping and cover").clicked() {
+                        step = Some(Next::Gap);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut p.hemi_size).range(100..=4000).speed(10.0).suffix(" px"));
+                        egui::ComboBox::from_id_salt("lens").selected_text(format!("{:?}", p.hemi_lens)).show_ui(ui, |ui| {
+                            use sylva_rs::canopy::hemi::Lens;
+                            for lens in [Lens::Equidistant, Lens::EquisolidAngle, Lens::Orthographic, Lens::Stereographic] {
+                                ui.selectable_value(&mut p.hemi_lens, lens, format!("{lens:?}"));
+                            }
+                        });
+                    });
+                    if ui.add_enabled(idle, egui::Button::new("Hemispherical image")).clicked() {
+                        step = Some(Next::Hemi);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut p.ray_voxel).range(0.05..=10.0).speed(0.01).suffix(" m"));
+                        if ui.add_enabled(idle, egui::Button::new("Ray-traced voxels")).on_hover_text("Path lengths and plant area density per voxel; the sampled voxels become a layer").clicked() {
+                            step = Some(Next::Voxels);
+                        }
+                    });
+                    if ui.add_enabled(idle, egui::Button::new("Save pulses…")).on_hover_text("A shots file (.parquet), which keeps the pulses that returned nothing").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().set_file_name("pulses.parquet").add_filter("Shots file", &["parquet"]).save_file() {
+                            self.jobs.push("Saving pulses", move || crate::pulses::save(&shots, &path));
+                        }
+                    }
+                }
+                None => {
+                    ui.label("This layer holds points only. Pulses can be read from a shots file or a ray cloud (File menu), or made from this layer:");
+                    let p = &mut self.params;
+                    ui.horizontal(|ui| {
+                        ui.label("Scanner at");
+                        for (k, axis) in ["x ", "y ", "z "].iter().enumerate() {
+                            ui.add(egui::DragValue::new(&mut p.scan_origin[k]).speed(0.05).prefix(*axis));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(idle, egui::Button::new("Treat as one scan")).on_hover_text("Every point an echo of a pulse from the scanner position; for a single scan in its scanner's frame. Pulses with no return stay unknown").clicked() {
+                            let (cloud, name, origin) = (cloud.clone(), name.clone(), p.scan_origin);
+                            self.jobs.push("Making pulses", move || crate::pulses::from_scan(&name, &cloud, origin));
+                        }
+                        ui.add(egui::DragValue::new(&mut p.scan_step).range(0.02..=5.0).speed(0.01).suffix("°"));
+                        if ui.add_enabled(idle, egui::Button::new("Simulate a scan")).on_hover_text("A scan of this cloud on an angular grid, with the pulses that meet nothing kept").clicked() {
+                            let (cloud, name, origin, step) = (cloud.clone(), name.clone(), p.scan_origin, p.scan_step);
+                            self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, step));
+                        }
+                    });
+                }
+            }
         });
 
         egui::CollapsingHeader::new("Leaves and wood").show(ui, |ui| {
@@ -135,6 +227,30 @@ impl App {
                 row(ui, "Search depth (m)", egui::DragValue::new(&mut p.max_depth).range(0.05..=50.0).speed(0.01));
                 row(ui, "Registration error (m)", egui::DragValue::new(&mut p.registration_sigma).range(0.0..=1.0).speed(0.001));
             });
+            ui.separator();
+            ui.label("Tree by tree, with this layer as the earlier epoch:");
+            egui::Grid::new("epochs").num_columns(2).show(ui, |ui| {
+                let p = &mut self.params.epochs;
+                row(ui, "Farthest match (m)", egui::DragValue::new(&mut p.max_distance).range(0.05..=10.0).speed(0.01));
+                row(ui, "Plot area (m²)", egui::DragValue::new(&mut p.area).range(1.0..=1e7).speed(10.0));
+                row(ui, "Years between", egui::DragValue::new(&mut p.years).range(0.01..=200.0).speed(0.05));
+                row(ui, "Registration error (m)", egui::DragValue::new(&mut p.registration_sigma).range(0.0..=1.0).speed(0.001));
+            });
+            if ui.add_enabled(idle && other.is_some() && has_trees && segmented, egui::Button::new("Tree change")).on_disabled_hover_text("Both layers need heights, stems and segmented trees").on_hover_text("Survivors, deaths and recruits, increments with their uncertainty, the plot summary and, where both layers have structure models, their change").clicked() {
+                if let (Some((other_id, _, _)), Some(a)) = (other.clone(), self.viewer.layer(id)) {
+                    if let Some(b) = self.viewer.layer(other_id) {
+                        let (ca, ta, qa, na) = (a.cloud.clone(), a.trees.clone(), a.qsm.clone(), a.name.clone());
+                        let (cb, tb, qb, nb) = (b.cloud.clone(), b.trees.clone(), b.qsm.clone(), b.name.clone());
+                        let p = self.params.epochs.clone();
+                        self.jobs.push("Tree change", move || {
+                            let a = crate::epochs::Epoch { name: &na, cloud: &ca, trees: &ta, qsm: qa.as_deref() };
+                            let b = crate::epochs::Epoch { name: &nb, cloud: &cb, trees: &tb, qsm: qb.as_deref() };
+                            crate::epochs::compare(id, &a, &b, &p)
+                        });
+                    }
+                }
+            }
+            ui.separator();
             if ui.add_enabled(idle && other.is_some(), egui::Button::new("M3C2")).on_hover_text("Signed change along the surface normal with its level of detection; writes 'm3c2_distance', 'm3c2_lod' and 'm3c2_significant'").clicked() {
                 if let Some((_, other_name, other)) = other {
                     let (cloud, p) = (cloud.clone(), self.params.m3c2.clone());
@@ -224,7 +340,14 @@ impl App {
     /// The lower panel: the tables and charts of the selected layer.
     pub(super) fn results(&mut self, ui: &mut egui::Ui) {
         let Some(layer) = self.selected_layer() else { return };
-        let have = [(Tab::Trees, "Trees", !layer.trees.is_empty()), (Tab::Models, "Structure models", layer.qsm.is_some()), (Tab::Charts, "Charts", !layer.charts.is_empty()), (Tab::Survey, "Coregistration", layer.survey.is_some())];
+        let have = [
+            (Tab::Trees, "Trees", !layer.trees.is_empty()),
+            (Tab::Models, "Structure models", layer.qsm.is_some()),
+            (Tab::Charts, "Charts", !layer.charts.is_empty()),
+            (Tab::Pictures, "Images", !layer.pictures.is_empty()),
+            (Tab::Epochs, "Tree change", layer.epochs.is_some()),
+            (Tab::Survey, "Coregistration", layer.survey.is_some()),
+        ];
         if !have.iter().any(|(t, _, on)| *t == self.tab && *on) {
             self.tab = have.iter().find(|(_, _, on)| *on).map_or(Tab::Trees, |(t, _, _)| *t);
         }
@@ -241,7 +364,135 @@ impl App {
             Tab::Models => self.models_table(ui),
             Tab::Charts => self.charts(ui),
             Tab::Survey => self.survey_table(ui),
+            Tab::Pictures => self.pictures(ui),
+            Tab::Epochs => self.epochs_table(ui),
         }
+    }
+
+    fn pictures(&mut self, ui: &mut egui::Ui) {
+        let Some((id, pictures)) = self.selected_layer().map(|l| (l.id, l.pictures.clone())) else { return };
+        self.picture = self.picture.min(pictures.len().saturating_sub(1));
+        let Some(picture) = pictures.get(self.picture) else { return };
+        let mut save = false;
+        ui.horizontal(|ui| {
+            for (k, p) in pictures.iter().enumerate() {
+                ui.selectable_value(&mut self.picture, k, &p.title);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                save = ui.button("Save PNG…").clicked();
+            });
+        });
+        // The texture is rebuilt only when another picture is shown.
+        let key = (id, picture.title.clone(), picture.rgba.len() ^ picture.rgba.iter().step_by(997).fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(*b as usize)));
+        if self.picture_texture.as_ref().is_none_or(|(k, _)| *k != key) {
+            let image = egui::ColorImage::from_rgba_unmultiplied(picture.size, &picture.rgba);
+            self.picture_texture = Some((key, ui.ctx().load_texture("picture", image, egui::TextureOptions::LINEAR)));
+        }
+        ui.horizontal_top(|ui| {
+            let side = ui.available_height().max(100.0).min(ui.available_width() * 0.5);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(side * picture.size[0] as f32 / picture.size[1] as f32, side), Sense::hover());
+            if let Some((_, texture)) = &self.picture_texture {
+                ui.painter().image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            ui.vertical(|ui| {
+                for line in &picture.summary {
+                    ui.label(line);
+                }
+            });
+        });
+        if save {
+            if let Some(path) = rfd::FileDialog::new().set_file_name("image.png").add_filter("PNG", &["png"]).save_file() {
+                let p = picture.clone();
+                self.jobs.push("Saving image", move || ops::write_png(&path, [p.size[0] as u32, p.size[1] as u32], &p.rgba).map(|()| Outcome::Note(format!("Wrote '{}' to {}", p.title, path.display()))));
+            }
+        }
+    }
+
+    fn epochs_table(&mut self, ui: &mut egui::Ui) {
+        let Some(change) = self.selected_layer().and_then(|l| l.epochs.clone()) else { return };
+        let count = |s: &str| change.rows.iter().filter(|r| r.status == s).count();
+        ui.horizontal(|ui| {
+            ui.strong(format!("To {}", change.other));
+            ui.label(format!("{} survivors, {} dead, {} recruits", count("survivor"), count("dead"), count("recruit")));
+            if !change.models.is_empty() {
+                ui.selectable_value(&mut self.epoch_models, false, "Trees");
+                ui.selectable_value(&mut self.epoch_models, true, "Structure models");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Export…").on_hover_text("The tree table, the plot summary and the model change, as CSV files into a folder").clicked() {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        let change = change.clone();
+                        self.jobs.push("Exporting change", move || crate::epochs::export(&change, &dir));
+                    }
+                }
+            });
+        });
+        let dash = |v: f64, d: usize| if v.is_finite() { format!("{v:.d$}") } else { "–".to_string() };
+        let ident = |v: Option<i64>| v.map_or("–".to_string(), |v| v.to_string());
+        ui.columns(2, |cols| {
+            egui::ScrollArea::vertical().id_salt("plot summary").show(&mut cols[0], |ui| {
+                if self.epoch_models {
+                    if let Some(t) = &change.model_totals {
+                        ui.label(format!("{} survivors, {} deaths, {} recruits modelled; {} without a model in one epoch", t.n_survivors, t.n_deaths, t.n_recruits, t.n_unmodelled));
+                        ui.label(format!("net trusted volume change {:+.3} m³", t.net_trusted));
+                        ui.weak("The trusted part of a change is the part both models measured rather than extrapolated.");
+                    }
+                } else {
+                    egui::Grid::new("quantities").striped(true).num_columns(3).show(ui, |ui| {
+                        for q in &change.summary {
+                            ui.label(q.name.replace('_', " "));
+                            ui.monospace(if q.low.is_finite() && q.high.is_finite() { format!("{:.4} [{:.4}, {:.4}]", q.estimate, q.low, q.high) } else { format!("{:.4}", q.estimate) });
+                            ui.weak(q.unit);
+                            ui.end_row();
+                        }
+                    });
+                }
+            });
+            let ui = &mut cols[1];
+            let builder = egui_extras::TableBuilder::new(ui).striped(true).cell_layout(egui::Layout::right_to_left(egui::Align::Center)).id_salt(self.epoch_models);
+            if self.epoch_models {
+                builder
+                    .columns(egui_extras::Column::auto().at_least(60.0), 7)
+                    .header(20.0, |mut h| {
+                        for name in ["Fate", "Tree (first)", "Tree (second)", "Volume first (m³)", "Volume second (m³)", "Change (m³)", "Trusted (m³)"] {
+                            h.col(|ui| {
+                                ui.strong(name);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(18.0, change.models.len(), |mut r| {
+                            let m = &change.models[r.index()];
+                            for text in [m.fate.as_str().to_string(), ident(m.id_a), ident(m.id_b), dash(m.volume_a, 3), dash(m.volume_b, 3), dash(m.change, 3), dash(m.trusted_change, 3)] {
+                                r.col(|ui| {
+                                    ui.monospace(text);
+                                });
+                            }
+                        });
+                    });
+            } else {
+                builder
+                    .columns(egui_extras::Column::auto().at_least(60.0), 9)
+                    .header(20.0, |mut h| {
+                        for name in ["Status", "Tree (first)", "Tree (second)", "DBH first (cm)", "DBH second (cm)", "DBH change (mm)", "s.e. (mm)", "Height change (m)", "DBH change"] {
+                            h.col(|ui| {
+                                ui.strong(name);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(18.0, change.rows.len(), |mut r| {
+                            let t = &change.rows[r.index()];
+                            let cells = [t.status.to_string(), ident(t.id_a), ident(t.id_b), dash(t.dbh_a * 100.0, 1), dash(t.dbh_b * 100.0, 1), dash(t.d_dbh * 1000.0, 1), dash(t.d_dbh_se * 1000.0, 1), dash(t.d_height, 2), t.dbh_change.replace('_', " ")];
+                            for text in cells {
+                                r.col(|ui| {
+                                    ui.monospace(text);
+                                });
+                            }
+                        });
+                    });
+            }
+        });
     }
 
     fn models_table(&mut self, ui: &mut egui::Ui) {
@@ -357,6 +608,12 @@ impl App {
             let accepted = survey.links.iter().filter(|l| l.accepted).count();
             ui.label(format!("{accepted} of {} pairs accepted, in {:.0} s; reference {}", survey.links.len(), survey.result.seconds, survey.scans.get(survey.result.reference).map_or("?", |s| s.name.as_str())));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Save HTML report…").on_hover_text("A single HTML file with the map of the survey, the scans and the pairs").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("coregistration.html").add_filter("HTML", &["html"]).save_file() {
+                        let survey = survey.clone();
+                        self.jobs.push("Saving the report", move || survey::save_html(&survey, &path).map(Outcome::Note));
+                    }
+                }
                 if ui.button("Save transforms…").on_hover_text("transforms.json, report.txt and one matrix per scan, into a folder").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         let survey = survey.clone();

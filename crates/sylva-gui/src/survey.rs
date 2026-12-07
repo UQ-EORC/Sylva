@@ -250,6 +250,113 @@ pub fn save(survey: &Survey, dir: &Path) -> Result<String, String> {
     Ok(format!("Wrote transforms.json, report.txt and {written} scan matrices to {}", dir.display()))
 }
 
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A self-contained HTML report of a coregistration: a map of the survey
+/// with its pairs, the scans, the pairs from worst to best, and the text
+/// report. It needs no other file and no network to read.
+pub fn html_report(survey: &Survey) -> String {
+    let placed: Vec<(usize, Point)> = survey.scanners.iter().enumerate().filter_map(|(k, p)| p.map(|p| (k, p))).collect();
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (_, p) in &placed {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
+    let (size, margin) = (640.0, 50.0);
+    let scale = (size - 2.0 * margin) / span;
+    // North up: y grows down the page.
+    let at = |p: &Point| (margin + (p[0] - lo[0] + 0.5 * (span - (hi[0] - lo[0]))) * scale, size - margin - (p[1] - lo[1] + 0.5 * (span - (hi[1] - lo[1]))) * scale);
+    let mut map = format!("<svg viewBox=\"0 0 {size} {size}\" role=\"img\" aria-label=\"Map of the scan positions and the pairs between them\">\n");
+    for l in &survey.links {
+        if let (Some(a), Some(b)) = (survey.scanners.get(l.i).copied().flatten(), survey.scanners.get(l.j).copied().flatten()) {
+            let ((x1, y1), (x2, y2)) = (at(&a), at(&b));
+            map.push_str(&format!("<line x1=\"{x1:.1}\" y1=\"{y1:.1}\" x2=\"{x2:.1}\" y2=\"{y2:.1}\" class=\"{}\"/>\n", if l.accepted { "ok" } else { "bad" }));
+        }
+    }
+    for (k, p) in &placed {
+        let (x, y) = at(p);
+        let reference = *k == survey.result.reference;
+        map.push_str(&format!("<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{}\" class=\"{}\"/><text x=\"{:.1}\" y=\"{:.1}\">{}</text>\n", if reference { 7 } else { 5 }, if reference { "ref" } else { "scan" }, x + 9.0, y - 7.0, escape(&survey.scans[*k].name)));
+    }
+    let bar = 10f64.powf((span / 4.0).log10().floor());
+    map.push_str(&format!("<line x1=\"{margin}\" y1=\"{0}\" x2=\"{1:.1}\" y2=\"{0}\" class=\"bar\"/><text x=\"{margin}\" y=\"{2}\">{bar} m</text>\n</svg>", size - 18.0, margin + bar * scale, size - 24.0));
+
+    let mut scans = String::new();
+    for (k, s) in survey.scans.iter().enumerate() {
+        let (class, status) = if !s.error.is_empty() { ("bad", format!("set aside: {}", escape(&s.error))) } else if survey.result.registered[k] { ("ok", "registered".to_string()) } else { ("warn", "not registered".to_string()) };
+        let position = survey.scanners[k].map_or("&ndash;".to_string(), |p| format!("{:.2}, {:.2}, {:.2}", p[0], p[1], p[2]));
+        scans.push_str(&format!("<tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{position}</td><td class=\"{class}\">{status}</td></tr>\n", escape(&s.name), s.n_points, s.n_stems));
+    }
+    let mut links: Vec<&Link> = survey.links.iter().collect();
+    // Rejected pairs first, then the accepted ones from the largest residual down.
+    links.sort_by(|a, b| a.accepted.cmp(&b.accepted).then(b.rmse.total_cmp(&a.rmse)));
+    let mut pairs = String::new();
+    let number = |v: f64, d: usize| if v.is_finite() { format!("{v:.d$}") } else { "&ndash;".to_string() };
+    for l in links {
+        pairs.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td class=\"{}\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td>{}</td></tr>\n",
+            escape(&survey.scans[l.i].name),
+            escape(&survey.scans[l.j].name),
+            if l.accepted { "ok" } else { "bad" },
+            if l.accepted { "accepted" } else { "rejected" },
+            number(l.fitness, 3),
+            number(l.rmse * 1000.0, 1),
+            escape(&l.reason)
+        ));
+    }
+    let accepted = survey.links.iter().filter(|l| l.accepted).count();
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coregistration report: {title}</title>
+<style>
+body {{ font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 62rem; padding: 0 1rem; color: #1c1f24; background: #fff; }}
+h1 {{ font-size: 1.5rem; }} h2 {{ font-size: 1.15rem; margin-top: 2rem; }}
+table {{ border-collapse: collapse; width: 100%; }} th, td {{ text-align: left; padding: .25rem .6rem; border-bottom: 1px solid #dde1e6; }}
+td.n, th.n {{ text-align: right; font-variant-numeric: tabular-nums; }}
+.ok {{ color: #1a7f37; }} .bad {{ color: #c62828; }} .warn {{ color: #b26a00; }}
+.wide {{ overflow-x: auto; }} pre {{ background: #f4f6f8; padding: 1rem; overflow-x: auto; font-size: 12px; }}
+svg {{ max-width: 40rem; width: 100%; height: auto; background: #f4f6f8; }}
+svg line.ok {{ stroke: #2e9a4d; stroke-width: 2; }} svg line.bad {{ stroke: #c62828; stroke-width: 1.5; stroke-dasharray: 5 4; }} svg line.bar {{ stroke: #1c1f24; stroke-width: 2; }}
+svg circle.scan {{ fill: #1c1f24; }} svg circle.ref {{ fill: #1565c0; }} svg text {{ font: 12px system-ui, sans-serif; fill: #1c1f24; }}
+</style></head><body>
+<h1>Coregistration report: {title}</h1>
+<p><strong>{registered} of {n} scans registered</strong>; {accepted} of {n_pairs} pairs accepted; {seconds:.0} s. Reference scan: {reference}.</p>
+<h2>Survey</h2>
+<p>Scan positions in the common frame, north up. Solid lines join accepted pairs, dashed lines rejected ones; the reference scan is blue.</p>
+{map}
+<h2>Scans</h2>
+<div class="wide"><table><tr><th>Scan</th><th class="n">Points</th><th class="n">Stems</th><th class="n">Position (m)</th><th>Status</th></tr>
+{scans}</table></div>
+<h2>Pairs</h2>
+<p>Rejected pairs first, then accepted pairs from the largest residual down.</p>
+<div class="wide"><table><tr><th>Source</th><th>Target</th><th>Result</th><th class="n">Fitness</th><th class="n">RMSE (mm)</th><th>Note</th></tr>
+{pairs}</table></div>
+<h2>Text report</h2>
+<pre>{report}</pre>
+</body></html>
+"#,
+        title = escape(&survey.label),
+        registered = survey.n_registered(),
+        n = survey.scans.len(),
+        n_pairs = survey.links.len(),
+        seconds = survey.result.seconds,
+        reference = survey.scans.get(survey.result.reference).map_or("?".to_string(), |s| escape(&s.name)),
+        report = escape(&survey.report),
+    )
+}
+
+/// Write the HTML report of a coregistration.
+pub fn save_html(survey: &Survey, path: &Path) -> Result<String, String> {
+    std::fs::write(path, html_report(survey)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("Wrote the coregistration report to {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +382,11 @@ mod tests {
         let transforms = survey::load_transforms(&dir.join("transforms.json")).unwrap();
         assert_eq!(transforms.len(), survey.n_registered());
         assert!(dir.join(format!("{}.dat", survey.scans[survey.result.reference].name)).exists());
+        save_html(&survey, &dir.join("report.html")).unwrap();
+        let html = std::fs::read_to_string(dir.join("report.html")).unwrap();
+        assert!(html.starts_with("<!DOCTYPE html>") && html.contains("<svg") && html.contains("ScanPos001"));
+        assert_eq!(html.matches("<circle").count(), survey.n_registered());
+        assert!(!html.contains("http"), "the report refers to nothing outside itself");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

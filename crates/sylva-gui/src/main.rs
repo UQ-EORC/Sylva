@@ -8,9 +8,11 @@ mod analysis;
 mod app;
 mod camera;
 mod colour;
+mod epochs;
 mod jobs;
 mod layer;
 mod ops;
+mod pulses;
 mod render;
 mod survey;
 mod viewer;
@@ -54,6 +56,9 @@ struct Args {
     /// After --process, also measure crowns, separate leaves and wood, take the leaf angles, the plant area profile and the scan quality, and build structure models.
     #[arg(long)]
     analyse: bool,
+    /// Simulate a scan of the first cloud read, with the pulses that return nothing, and run the pulse tools on it.
+    #[arg(long)]
+    demo_pulses: bool,
     /// Coregister a simulated survey of five scans at the start.
     #[arg(long)]
     demo_survey: bool,
@@ -116,11 +121,13 @@ pub struct Start {
     pub process: bool,
     pub analyse: bool,
     pub demo_survey: bool,
+    /// Simulate a scan of the first cloud and run the pulse tools on it.
+    pub pulses: bool,
 }
 
 impl Args {
     fn start(&self) -> Start {
-        Start { demo: self.demo, process: self.process || self.analyse, analyse: self.analyse, demo_survey: self.demo_survey }
+        Start { demo: self.demo, process: self.process || self.analyse, analyse: self.analyse, demo_survey: self.demo_survey, pulses: self.demo_pulses }
     }
 
     fn view_options(&self) -> ViewOptions {
@@ -197,10 +204,17 @@ fn process(viewer: &mut Viewer, id: u64, analyse: bool) -> Result<Vec<String>, S
         steps.push(Box::new(move |c, t| analysis::stem_quality(id, c, t)));
         steps.push(Box::new(move |c, t| analysis::build_qsms(id, c, t, &Default::default())));
     }
+    let leaves = analyse;
     let mut notes = Vec::new();
     for step in steps {
         let layer = viewer.layer(id).ok_or("the layer is gone")?;
         let outcome = step(&layer.cloud.clone(), &layer.trees.clone())?;
+        notes.push(viewer.apply(outcome).1);
+    }
+    if leaves {
+        let layer = viewer.layer(id).ok_or("the layer is gone")?;
+        let set = layer.qsm.clone().ok_or("no structure models were built")?;
+        let outcome = analysis::add_leaves(id, &layer.cloud.clone(), &set, &Default::default())?;
         notes.push(viewer.apply(outcome).1);
     }
     Ok(notes)

@@ -233,10 +233,62 @@ pub fn leaf_angles(layer: u64, cloud: &PointCloud, k: usize) -> OpResult {
     let summary = vec![
         format!("{} leaf points{}", leaves.len(), if wood.is_none() { " (every point above 1 m: separate leaves and wood first for leaves alone)" } else { "" }),
         format!("mean inclination {:.1}°, standard deviation {:.1}°", a.mean.to_degrees(), a.std.to_degrees()),
-        format!("nearest de Wit type: {}; Campbell χ = {:.2}; beta (a, b) = ({:.2}, {:.2})", a.de_wit.unwrap_or("none"), a.chi, a.beta_a, a.beta_b),
+        format!("nearest de Wit type: {}; Campbell chi = {:.2}; beta (a, b) = ({:.2}, {:.2})", a.de_wit.unwrap_or("none"), a.chi, a.beta_a, a.beta_b),
     ];
     let note = format!("Leaf angles: mean {:.1}°, {}", a.mean.to_degrees(), a.de_wit.unwrap_or("no type"));
     Ok(Outcome::Chart { layer, chart: Chart { title: "Leaf inclination angle distribution".into(), x_label: "inclination from horizontal (°)".into(), y_label: "probability density (per °)".into(), series: vec![("leaf angles".into(), curve)], summary, scatter: false, centred: false }, note })
+}
+
+/// What the interface lets the user choose for leaves on the structure models.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeafSettings {
+    /// Leaf length and width (m).
+    pub length: f64,
+    pub width: f64,
+    /// Voxel size (m) of the leaf area grid.
+    pub voxel_size: f64,
+    /// Use the measured leaf angles rather than a spherical distribution.
+    pub measured_angles: bool,
+}
+
+impl Default for LeafSettings {
+    fn default() -> Self {
+        let shape = sylva_rs::leaves::model::LeafShape::default();
+        LeafSettings { length: shape.length, width: shape.width, voxel_size: 0.25, measured_angles: true }
+    }
+}
+
+/// Leaves placed on the structure models: leaf area from the leaf points
+/// (`wood == 0` on the trees), each leaf centred on one of them, turned to
+/// the leaf angle distribution and away from the nearest branch.
+pub fn add_leaves(layer: u64, cloud: &PointCloud, set: &QsmSet, s: &LeafSettings) -> OpResult {
+    let wood = cloud.attr("wood").ok_or("this layer has no 'wood' attribute: separate leaves and wood first")?;
+    let tree = tree_labels(cloud);
+    let seeds: Vec<Point> = (0..cloud.len()).filter(|&i| wood.get_f64(i) == 0.0 && tree.as_ref().is_none_or(|t| t[i] > 0)).map(|i| cloud.xyz[i]).collect();
+    if seeds.len() < 100 {
+        return Err("too few leaf points to place leaves on".into());
+    }
+    let grid = sylva_rs::leaves::model::leaf_area_density(&seeds, s.voxel_size, 0.0, 12).map_err(err)?;
+    let angles = if s.measured_angles {
+        let (inclination, _) = sylva_rs::leaves::inclinations(&seeds, 12);
+        sylva_rs::leaves::angle_distribution(&inclination, None, 18)
+    } else {
+        sylva_rs::leaves::model::de_wit("spherical", 18).expect("a de Wit type")
+    };
+    let cylinders: Vec<sylva_rs::qsm::Cylinder> = set.models.models.iter().flat_map(|(_, rows)| sylva_rs::leaves::model::qsm_from_rows(rows).cylinders).collect();
+    let shape = sylva_rs::leaves::model::LeafShape { length: s.length, width: s.width, ..Default::default() };
+    let options = sylva_rs::leaves::model::AddLeaves { shape, max_branch_distance: 0.5, jitter: 0.02, seed: 0 };
+    let mesh = sylva_rs::leaves::model::add_leaves(sylva_rs::leaves::model::LeafArea::Grid(&grid), &seeds, &angles, &cylinders, &options).map_err(err)?;
+    if mesh.n_leaves() == 0 {
+        return Err("no leaf was placed".into());
+    }
+    let note = format!("{} leaves of {:.1} cm² placed on the models: {:.1} m² of one-sided leaf area", mesh.n_leaves(), mesh.leaf_area * 1e4, mesh.total_area());
+    Ok(Outcome::Leaves { layer, mesh: Box::new(mesh), note })
+}
+
+pub fn export_leaves(mesh: &sylva_rs::leaves::LeafMesh, path: &Path) -> OpResult {
+    sylva_rs::leaves::model::write_leaf_obj(path, &mesh.vertices, &mesh.faces).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Outcome::Note(format!("Wrote {} leaves to {}", mesh.n_leaves(), path.display())))
 }
 
 // ------------------------------------------------------------------- canopy
@@ -248,9 +300,9 @@ pub fn pad_profile(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult 
     let pai: f64 = pad.iter().filter(|v| v.is_finite()).sum::<f64>() * voxel_size;
     let top = bottoms.iter().zip(&pad).filter(|(_, p)| **p > 0.0).map(|(b, _)| b + voxel_size).fold(0.0, f64::max);
     let curve: Vec<[f64; 2]> = bottoms.iter().zip(&pad).map(|(b, p)| [*p, b + 0.5 * voxel_size]).collect();
-    let summary = vec![format!("plant area index {pai:.2} m² m⁻²; canopy top {top:.1} m; layers of {voxel_size} m"), "Contact frequency with vertical beams and G = 0.5 (simplified Hosoi and Omasa 2006); occlusion is not corrected.".into()];
+    let summary = vec![format!("plant area index {pai:.2} m²/m²; canopy top {top:.1} m; layers of {voxel_size} m"), "Contact frequency with vertical beams and G = 0.5 (simplified Hosoi and Omasa 2006); occlusion is not corrected.".into()];
     let note = format!("Plant area density profile: PAI {pai:.2}, canopy top {top:.1} m");
-    Ok(Outcome::Chart { layer, chart: Chart { title: "Plant area density profile".into(), x_label: "plant area density (m² m⁻³)".into(), y_label: "height above ground (m)".into(), series: vec![("PAD".into(), curve)], summary, scatter: false, centred: false }, note })
+    Ok(Outcome::Chart { layer, chart: Chart { title: "Plant area density profile".into(), x_label: "plant area density (m²/m³)".into(), y_label: "height above ground (m)".into(), series: vec![("PAD".into(), curve)], summary, scatter: false, centred: false }, note })
 }
 
 /// Crown area, base height, depth and diameter of every segmented tree.
@@ -475,6 +527,10 @@ mod tests {
         let share = wood[0].1.to_f64().iter().sum::<f64>() / cloud.len() as f64;
         assert!(share > 0.01 && share < 0.9, "wood share {share}");
         cloud.set_attr("wood", wood[0].1.clone()).unwrap();
+
+        let Ok(Outcome::Leaves { mesh, .. }) = add_leaves(1, &cloud, &set, &LeafSettings::default()) else { panic!("no leaves") };
+        assert!(mesh.n_leaves() > 100 && mesh.total_area() > 1.0, "{} leaves", mesh.n_leaves());
+        assert_eq!(mesh.faces.iter().flatten().max().map(|m| (*m as usize) < mesh.vertices.len()), Some(true));
 
         let Ok(Outcome::Chart { chart, .. }) = leaf_angles(1, &cloud, 12) else { panic!("no leaf angles") };
         let area: f64 = chart.series[0].1.iter().map(|p| p[1] * 5.0).sum();

@@ -126,17 +126,17 @@ impl Viewer {
         match outcome {
             Outcome::Layer { name, path, cloud, note } => (Some(self.add_layer(name, path, cloud)), note),
             Outcome::Update { layer, attrs, colour_by, trees, dtm, note } => {
-                let budget = self.settings.budget;
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 if !attrs.is_empty() {
-                    let mut cloud = Arc::unwrap_or_clone(std::mem::take(&mut l.cloud));
+                    // In place: the step that computed these has let go of the cloud, so nothing is copied.
+                    let cloud = Arc::make_mut(&mut l.cloud);
                     for (name, attr) in attrs {
                         if let Err(e) = cloud.set_attr(name, attr) {
-                            l.cloud = Arc::new(cloud);
                             return (Some(layer), format!("could not store the result: {e}"));
                         }
                     }
-                    l.set_cloud(Arc::new(cloud), budget);
+                    l.check_source();
+                    l.colours_stale = true;
                 }
                 if let Some(name) = colour_by {
                     l.set_source(crate::layer::Source::Attr(name));
@@ -185,8 +185,79 @@ impl Viewer {
                 l.overlay_stale = true;
                 (Some(id), note)
             }
+            Outcome::Pulses { name, shots, note } => {
+                let id = self.add_layer(name, None, shots.to_pointcloud());
+                self.layer_mut(id).expect("the layer was just added").shots = Some(Arc::new(*shots));
+                (Some(id), note)
+            }
+            Outcome::Picture { layer, picture, note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.pictures.retain(|p| p.title != picture.title);
+                l.pictures.push(picture);
+                (Some(layer), note)
+            }
+            Outcome::Voxels { source, name, cloud, grid, chart, note } => {
+                if let Some(l) = self.layer_mut(source) {
+                    l.set_chart(chart.clone());
+                }
+                let id = self.add_layer(name, None, cloud);
+                let l = self.layer_mut(id).expect("the layer was just added");
+                l.voxels = Some(grid);
+                l.set_chart(chart);
+                l.set_source(crate::layer::Source::Attr("pad_fpl".into()));
+                (Some(id), note)
+            }
+            Outcome::Leaves { layer, mesh, note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.leaves = Some(Arc::new(*mesh));
+                l.leaves_stale = true;
+                (Some(layer), note)
+            }
+            Outcome::Epochs { layer, change, note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.epochs = Some(change);
+                (Some(layer), note)
+            }
+            Outcome::Many(outcomes) => {
+                let mut last = (None, String::new());
+                for outcome in outcomes {
+                    let (id, note) = self.apply(outcome);
+                    last = (id.or(last.0), if note.is_empty() { last.1 } else { note });
+                }
+                last
+            }
             Outcome::Note(note) => (None, note),
         }
+    }
+
+    /// Most leaves drawn; more are thinned evenly for display.
+    const MAX_LEAVES_DRAWN: usize = 1_500_000;
+
+    /// The leaves of a layer as shaded triangles, in lists small enough for one buffer each.
+    fn leaf_triangles(&self, layer: &Layer) -> Vec<Vec<LineVertex>> {
+        let Some(mesh) = &layer.leaves else { return Vec::new() };
+        let n = mesh.n_leaves().max(1);
+        let per_leaf = mesh.faces.len() / n;
+        let step = n.div_ceil(Self::MAX_LEAVES_DRAWN);
+        let light = crate::camera::normalize([0.35, 0.25, 0.9]);
+        let leaves: Vec<usize> = (0..n).step_by(step).collect();
+        leaves
+            .par_chunks(200_000)
+            .map(|chunk| {
+                let mut out = Vec::with_capacity(chunk.len() * per_leaf * 3);
+                for &leaf in chunk {
+                    // A little variation from leaf to leaf, so that a crown is not one flat green.
+                    let tint = 0.85 + 0.3 * ((leaf as f32 * 0.618_034).fract());
+                    let up = mesh.normals.get(leaf).map_or(1.0, |nrm| (nrm[0] as f32 * light[0] + nrm[1] as f32 * light[1] + nrm[2] as f32 * light[2]).abs());
+                    let shade = (0.5 + 0.5 * up) * tint;
+                    let color = [(52.0 * shade).min(255.0) as u8, (150.0 * shade).min(255.0) as u8, (62.0 * shade).min(255.0) as u8, 255];
+                    for f in &mesh.faces[leaf * per_leaf..(leaf + 1) * per_leaf] {
+                        out.extend(f.iter().map(|&v| LineVertex { pos: self.local(mesh.vertices[v as usize]), color }));
+                    }
+                }
+                out
+            })
+            .collect()
     }
 
     /// Scanner positions and pair links of a coregistered layer, as line segments.
@@ -342,6 +413,12 @@ impl Viewer {
                 self.layers[i].qsm_stale = false;
                 changed = true;
             }
+            if self.layers[i].leaves_stale {
+                let meshes = self.leaf_triangles(&self.layers[i]);
+                self.layers[i].leaves_gpu = meshes.iter().filter_map(|m| renderer.upload_lines(m)).collect();
+                self.layers[i].leaves_stale = false;
+                changed = true;
+            }
             if self.layers[i].overlay_stale {
                 let mut lines = self.stem_lines(&self.layers[i]);
                 lines.extend(self.survey_lines(&self.layers[i]));
@@ -383,7 +460,7 @@ impl Viewer {
             background: [s.background[0] as f32 / 255.0, s.background[1] as f32 / 255.0, s.background[2] as f32 / 255.0],
             clouds: self.layers.iter().filter(|l| l.visible && l.show_points).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction)).collect(),
             lines,
-            meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter()).collect() } else { Vec::new() },
+            meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter().chain(l.leaves_gpu.iter())).collect() } else { Vec::new() },
         });
     }
 

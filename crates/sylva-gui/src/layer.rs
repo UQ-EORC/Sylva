@@ -81,6 +81,18 @@ pub struct Layer {
     pub charts: Vec<crate::analysis::Chart>,
     /// The coregistration this layer is the merged cloud of.
     pub survey: Option<Box<crate::survey::Survey>>,
+    /// The pulses this layer's points are the echoes of, in order.
+    pub shots: Option<Arc<sylva_rs::Shots>>,
+    /// The ray-traced grid this layer's points are the sampled voxels of.
+    pub voxels: Option<Arc<sylva_rs::voxel::RayVoxels>>,
+    /// Pictures computed from this layer, the latest of each kind.
+    pub pictures: Vec<crate::pulses::Picture>,
+    /// Leaves placed on the structure models, and their mesh on the GPU.
+    pub leaves: Option<Arc<sylva_rs::leaves::LeafMesh>>,
+    pub leaves_gpu: Vec<GpuLines>,
+    pub leaves_stale: bool,
+    /// Change from this layer to a later epoch of it.
+    pub epochs: Option<Box<crate::epochs::EpochChange>>,
 }
 
 /// `budget` of the indices `0..n` in random order (all of them if `n <= budget`).
@@ -130,6 +142,13 @@ impl Layer {
             crowns: Default::default(),
             charts: Vec::new(),
             survey: None,
+            shots: None,
+            voxels: None,
+            pictures: Vec::new(),
+            leaves: None,
+            leaves_gpu: Vec::new(),
+            leaves_stale: false,
+            epochs: None,
         };
         layer.style.source = layer.default_source();
         layer
@@ -241,19 +260,6 @@ impl Layer {
     pub fn set_chart(&mut self, chart: crate::analysis::Chart) {
         self.charts.retain(|c| c.title != chart.title);
         self.charts.push(chart);
-    }
-
-    /// Replace the cloud, keeping the style where it still applies.
-    pub fn set_cloud(&mut self, cloud: Arc<PointCloud>, budget: usize) {
-        let same_points = cloud.len() == self.cloud.len();
-        self.cloud = cloud;
-        if !same_points {
-            self.order = display_order(self.cloud.len(), budget, self.id);
-            self.bounds = finite_bounds(&self.cloud);
-            self.gpu = None;
-        }
-        self.check_source();
-        self.colours_stale = true;
     }
 }
 

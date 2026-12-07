@@ -38,6 +38,18 @@ pub enum Outcome {
     Quality { layer: u64, residual: Attr, chart: crate::analysis::Chart, note: String },
     /// A coregistered survey and its merged cloud.
     Survey { survey: Box<crate::survey::Survey>, merged: PointCloud, note: String },
+    /// Pulse data to add as a layer of its echoes.
+    Pulses { name: String, shots: Box<sylva_rs::Shots>, note: String },
+    /// A picture to show with a layer.
+    Picture { layer: u64, picture: crate::pulses::Picture, note: String },
+    /// A ray-traced voxel grid: its sampled voxels as a new layer, and a chart for the layer it came from.
+    Voxels { source: u64, name: String, cloud: PointCloud, grid: std::sync::Arc<sylva_rs::voxel::RayVoxels>, chart: crate::analysis::Chart, note: String },
+    /// Leaves placed on a layer's structure models.
+    Leaves { layer: u64, mesh: Box<sylva_rs::leaves::LeafMesh>, note: String },
+    /// Change between a layer and a later epoch of it.
+    Epochs { layer: u64, change: Box<crate::epochs::EpochChange>, note: String },
+    /// Several results of one step, applied in order.
+    Many(Vec<Outcome>),
     /// Nothing but a line for the log (a file was written).
     Note(String),
 }
@@ -65,6 +77,9 @@ pub fn file_name(path: &Path) -> String {
 }
 
 pub fn load(path: &Path) -> OpResult {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
+        return crate::pulses::load(path);
+    }
     let cloud = sylva_rs::io::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let note = format!("Read {} points from {}", count(cloud.len()), path.display());
     Ok(Outcome::Layer { name: file_name(path), path: Some(path.to_path_buf()), cloud, note })
