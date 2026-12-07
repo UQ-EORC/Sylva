@@ -21,8 +21,16 @@ dtm.to_geotiff("dtm.tif", crs="EPSG:28355")
   Simulation Filter ([Zhang et al. 2016](../references.md)). Set `rigidness` to 1
   on steep slopes and 3 on flat ground.
 - **Single scans in dense forest:** use `classify_ground_pmf`, the
-  progressive morphological filter ([Zhang et al. 2003](../references.md)). Occluded
-  cells whose lowest return is canopy can hold the cloth up.
+  progressive morphological filter ([Zhang et al. 2003](../references.md)). The
+  cloth bridges a gap in the ground only while it is narrow: at `rigidness`
+  2 it leaves the terrain by 0.03 m over a gap 1 m wide, 0.3 m over 2 m and
+  1.5 m over 4 m, and over 8 m it reaches the crowns. The shadows of a
+  single scan are wider than that.
+- **Points below the ground:** remove them before either filter
+  (`filters.statistical_outlier_removal`, or a cut on the height above a
+  first DTM). Both take the
+  lowest point of a cell for the surface; a stray point 2 m down is classed
+  as ground by the cloth simulation and costs the true ground within 0.8 m.
 - **Comparable DTMs across dates:** pass the same `bounds` every time, so
   the grids line up.
 - **Checking the result:** `dtm.hillshade()` shades the grid as if lit from

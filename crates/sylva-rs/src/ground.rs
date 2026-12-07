@@ -42,9 +42,14 @@ impl Default for CsfParams {
 /// Ground mask by cloth simulation: `true` = ground.
 ///
 /// The method, in a sentence: turn the cloud upside down, drop a stiff cloth
-/// onto it, and call ground whatever the settled cloth lies close to. The
-/// cloth cannot pass through the surface, so it drapes over the terrain and
-/// bridges the inverted canopy instead of sagging into it.
+/// onto it, and call ground whatever the settled cloth lies close to. Upside
+/// down, the ground is on top and the vegetation hangs beneath it, so the
+/// cloth meets the ground first; where a cell holds no ground point (under
+/// a dense crown, or at the cut edge of a tile) the cloth is held up by the
+/// ground around it and bridges the gap instead of sagging into the canopy.
+/// It bridges narrow gaps only: with `rigidness` 2 the cloth leaves the
+/// terrain by 0.03 m over a gap 1 m wide, 0.3 m over 2 m and 1.5 m over
+/// 4 m, and over 8 m it reaches whatever stands in the gap.
 ///
 /// The simulation is the usual mass-spring one. Each cell of the cloth falls
 /// under gravity, keeps a little of its previous motion, and stops when it
@@ -59,6 +64,11 @@ impl Default for CsfParams {
 /// point of a cell is up to half a cell downhill of its centre, so ground
 /// reads up to `slope * cloth_resolution / 2` above the cloth, whichever
 /// way the slope faces: keep that below `class_threshold` on steep terrain.
+///
+/// The cloth rests on the lowest points, so a stray point below the ground
+/// holds it down: 2 m below, with the default settings, the point is classed
+/// as ground and the true ground within 0.8 m of it is not. Remove such
+/// points first.
 ///
 /// A point with a NaN or infinite coordinate takes no part and is not
 /// ground.
@@ -102,28 +112,31 @@ pub fn csf_ground_mask(points: &[Point], p: &CsfParams) -> Result<Vec<bool>> {
     crate::util::limits::check_cells(nrows as u128 * ncols as u128, 49, &format!("a {nrows} x {ncols} cloth at {res} m"), "a coarser cloth_resolution")?;
     let idx = |r: usize, c: usize| r * ncols + c;
 
-    // Inverted surface: highest -z (lowest z) per cell.
+    // The surface the cloth comes to rest on: the lowest point of each cell.
+    // The code keeps the cloud the right way up and lets the cloth rise from
+    // beneath it, which is the same as dropping it onto the cloud turned
+    // upside down and saves negating every height twice.
     let mut surface = vec![f64::NAN; nrows * ncols];
     for q in points.iter().filter(|q| finite(q)) {
         let c = ((q[0] - xmin) / res) as usize;
         let r = ((q[1] - ymin) / res) as usize;
-        let v = -q[2];
         let s = &mut surface[idx(r, c)];
-        if s.is_nan() || v > *s {
-            *s = v;
+        if s.is_nan() || q[2] < *s {
+            *s = q[2];
         }
     }
     let mut surf_r = Raster { data: surface, nrows, ncols, xmin, ymin, resolution: res };
     surf_r.fill_nearest();
     let surface = surf_r.data;
 
-    // The cloth starts as a flat sheet below everything in the inverted
-    // cloud, so it has to fall onto the surface rather than start inside it.
-    // `prev` is where each cell was on the previous step, which is how the
-    // motion carries over; a cell that has met the surface stops being
-    // movable and is pinned there for the rest of the run.
-    let inv_min = points.iter().filter(|q| finite(q)).map(|q| -q[2]).fold(f64::INFINITY, f64::min);
-    let mut height = vec![inv_min - 1.0; nrows * ncols];
+    // The cloth starts as a flat sheet beneath the lowest point, so it has
+    // to travel to the surface rather than start inside it, and it meets
+    // the ground before anything that stands on the ground. `prev` is where
+    // each cell was on the previous step, which is how the motion carries
+    // over; a cell that has met the surface stops being movable and is
+    // pinned there for the rest of the run.
+    let z_min = points.iter().filter(|q| finite(q)).map(|q| q[2]).fold(f64::INFINITY, f64::min);
+    let mut height = vec![z_min - 1.0; nrows * ncols];
     let mut prev = height.clone();
     let mut movable = vec![true; nrows * ncols];
     let gravity = 0.2 * p.time_step * p.time_step;
@@ -185,7 +198,7 @@ pub fn csf_ground_mask(points: &[Point], p: &CsfParams) -> Result<Vec<bool>> {
         }
     }
 
-    let cloth = Raster { data: height.iter().map(|h| -h).collect(), nrows, ncols, xmin, ymin, resolution: res };
+    let cloth = Raster { data: height, nrows, ncols, xmin, ymin, resolution: res };
     Ok(points
         .iter()
         .map(|q| {
@@ -395,6 +408,37 @@ mod tests {
             let mask = csf_ground_mask(&pts, &CsfParams { cloth_resolution: 1.0, ..Default::default() }).unwrap();
             let share = inner_share(&pts, &mask, o, 60.0);
             assert!(share > 0.99, "slope {g} along axis {axis}: {share}");
+        }
+    }
+
+    #[test]
+    fn csf_bridges_cells_that_hold_no_ground() {
+        // Flat ground cut to a square tile, as a tiling tool cuts it: the
+        // far edges are kept, so a few crown points lie exactly on them, in
+        // cells of their own. One patch of ground inside is hidden under a
+        // crown as well. None of the crown is ground, and all the ground is.
+        let o = [512_000.0, 6_234_000.0, 300.0];
+        let side = 25.0;
+        let mut u = uniform(7);
+        let mut pts: Vec<Point> = Vec::new();
+        for _ in 0..150_000 {
+            let (x, y) = (side * u(), side * u());
+            let hidden = (10.0..11.5).contains(&x) && (10.0..11.5).contains(&y);
+            pts.push([o[0] + x, o[1] + y, o[2] + if hidden { 6.0 + 4.0 * u() } else { 0.03 * u() }]);
+        }
+        let ground = pts.len();
+        for k in 0..40 {
+            let along = side * (k as f64 + 0.5) / 40.0;
+            pts.push([o[0] + side, o[1] + along, o[2] + 8.0 + 6.0 * u()]);
+            pts.push([o[0] + along, o[1] + side, o[2] + 8.0 + 6.0 * u()]);
+        }
+        for res in [0.5, 1.0] {
+            let mask = csf_ground_mask(&pts, &CsfParams { cloth_resolution: res, ..Default::default() }).unwrap();
+            let raised = pts.iter().zip(&mask).filter(|(p, &m)| m && p[2] > o[2] + 1.0).count();
+            assert_eq!(raised, 0, "cloth of {res} m: crown points classed as ground");
+            let low = pts[..ground].iter().zip(&mask).filter(|(p, _)| p[2] < o[2] + 1.0);
+            let (n, kept) = low.fold((0, 0), |(n, k), (_, &m)| (n + 1, k + m as usize));
+            assert_eq!(kept, n, "cloth of {res} m: ground left out");
         }
     }
 

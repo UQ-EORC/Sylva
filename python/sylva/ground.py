@@ -33,6 +33,18 @@ def classify_ground_csf(cloud: PointCloud, cloth_resolution: float = 0.5, rigidn
     within ``class_threshold`` of the settled cloth are ground. The default
     for TLS plots; robust to understorey and moderate slopes.
 
+    Upside down the ground is on top, so the cloth meets it first, and where
+    a cell holds no ground point (under a dense crown, in a scan shadow, at
+    the cut edge of a tile) the ground around it holds the cloth up. That
+    bridges narrow gaps only: with ``rigidness`` 2 the cloth leaves the
+    terrain by 0.03 m over a gap 1 m wide, 0.3 m over 2 m and 1.5 m over
+    4 m, and over 8 m it reaches whatever stands in the gap. For single
+    scans, whose shadows are wide, use :func:`classify_ground_pmf`.
+
+    The cloth rests on the lowest points, so remove stray points below the
+    ground first: one that is 2 m below is classed as ground, and the true
+    ground within 0.8 m of it is not.
+
     Parameters
     ----------
     cloud

@@ -30,6 +30,7 @@ sylva.write(cloud.with_attrs(tree_id=labels), "plot_segmented.laz")
 
 !!! tip "Ground filter for single scans"
     For single-scan TLS in dense forest prefer `classify_ground_pmf`: the
-    morphological opening removes occluded cells whose lowest return is canopy,
-    which trip up the cloth simulation (`classify_ground_csf` suits multi-scan
-    plots and open terrain).
+    morphological opening removes occluded patches whose lowest return is
+    canopy, as wide as its window, where the cloth simulation bridges gaps of
+    a metre or two (`classify_ground_csf` suits multi-scan plots and open
+    terrain).
