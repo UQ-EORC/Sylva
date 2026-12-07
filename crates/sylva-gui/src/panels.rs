@@ -107,7 +107,10 @@ impl App {
                     if ui.add_enabled(idle, egui::Button::new("Hemispherical image")).clicked() {
                         step = Some(Next::Hemi);
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Within");
+                        ui.add(egui::DragValue::new(&mut p.ray_range).range(0.0..=2000.0).speed(0.5).suffix(" m")).on_hover_text("The voxel grid covers the echoes within this range of the scanner; 0 takes every echo, which on a real scan stretches the grid to stray echoes far away");
+                        ui.label("voxels of");
                         ui.add(egui::DragValue::new(&mut p.ray_voxel).range(0.05..=10.0).speed(0.01).suffix(" m"));
                         if ui.add_enabled(idle, egui::Button::new("Ray-traced voxels")).on_hover_text("Path lengths and plant area density per voxel; the sampled voxels become a layer").clicked() {
                             step = Some(Next::Voxels);
@@ -120,7 +123,7 @@ impl App {
                     }
                 }
                 None => {
-                    ui.label("This layer holds points only. Pulses can be read from a shots file or a ray cloud (File menu), or made from this layer:");
+                    ui.label("This layer holds points only. Pulses can be read from a RIEGL scan, a shots file or a ray cloud (File menu), or made from this layer:");
                     let p = &mut self.params;
                     ui.horizontal(|ui| {
                         ui.label("Scanner at");
@@ -333,6 +336,72 @@ impl App {
             }
         });
         self.show_coreg = open && self.show_coreg;
+    }
+
+    pub(super) fn rxp_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_rxp;
+        egui::Window::new("Read RIEGL scans as pulses").open(&mut open).default_width(430.0).resizable(false).show(ctx, |ui| {
+            ui.label("Reads .rxp scans as pulses rather than points: every pulse fired with its echoes, including those that returned nothing, which gap probability and ray-traced voxels need. RiVLib must be installed.");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Scan files…").clicked() {
+                    if let Some(paths) = rfd::FileDialog::new().add_filter("RIEGL scans", &["rxp"]).pick_files() {
+                        self.rxp_files = paths;
+                    }
+                }
+                match self.rxp_files.as_slice() {
+                    [] => ui.weak("No scan chosen."),
+                    [one] => ui.label(ops::file_name(one)),
+                    many => ui.label(format!("{} scans", many.len())),
+                };
+            });
+            ui.separator();
+            let p = &mut self.rxp;
+            ui.checkbox(&mut p.misses, "Recover the pulses that returned nothing").on_hover_text("From the timing and geometry of the pulses that did return. Without them gap probabilities are biased low");
+            ui.add_enabled_ui(p.misses, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.rxp_sweep.0, "Sweep from zenith").on_hover_text("The first and last zenith of the mirror sweep, from the scan pattern. Left out, each line is taken to end at its outermost return, and the pulses into open sky beyond it are lost");
+                    ui.add_enabled(self.rxp_sweep.0, egui::DragValue::new(&mut self.rxp_sweep.1).range(0.0..=180.0).speed(0.5).suffix("°"));
+                    ui.label("to");
+                    ui.add_enabled(self.rxp_sweep.0, egui::DragValue::new(&mut self.rxp_sweep.2).range(0.0..=180.0).speed(0.5).suffix("°"));
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Keep every");
+                ui.add(egui::DragValue::new(&mut p.stride).range(1..=1000));
+                ui.label("pulse fired (1 = all)");
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Matrix file…").on_hover_text("A 4x4 matrix that places the scan: its SOP from the project, or the .dat of a coregistration. Without one the pulses stay in the scanner's own frame, which is level only if the scanner was").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Matrix", &["dat", "DAT", "txt"]).add_filter("All files", &["*"]).pick_file() {
+                        p.matrix = Some(path);
+                    }
+                }
+                match &p.matrix {
+                    Some(path) => {
+                        ui.label(ops::file_name(path));
+                        if ui.small_button("x").on_hover_text("Leave the scan in the scanner's own frame").clicked() {
+                            p.matrix = None;
+                        }
+                    }
+                    None => {
+                        ui.weak("Scanner's own frame.");
+                    }
+                }
+            });
+            if p.matrix.is_some() && self.rxp_files.len() > 1 {
+                ui.colored_label(ui.visuals().warn_fg_color, "The one matrix is applied to every scan chosen.");
+            }
+            ui.add_space(4.0);
+            if ui.add_enabled(!self.rxp_files.is_empty(), egui::Button::new("Read")).clicked() {
+                let mut settings = self.rxp.clone();
+                settings.zenith = (settings.misses && self.rxp_sweep.0).then_some((self.rxp_sweep.1, self.rxp_sweep.2));
+                let files = self.rxp_files.clone();
+                self.read_pulses(&files, &settings);
+                self.show_rxp = false;
+            }
+        });
+        self.show_rxp = open && self.show_rxp;
     }
 
     // ---------------------------------------------------------------- results

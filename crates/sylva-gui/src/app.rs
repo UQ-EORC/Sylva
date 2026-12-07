@@ -63,6 +63,8 @@ struct Params {
     hemi_size: usize,
     hemi_lens: sylva_rs::canopy::hemi::Lens,
     ray_voxel: f64,
+    /// The voxel grid covers the echoes within this range of the scanner (m, 0 = every echo).
+    ray_range: f64,
     leaves: crate::analysis::LeafSettings,
     epochs: crate::epochs::Settings,
 }
@@ -100,6 +102,7 @@ impl Default for Params {
             hemi_size: 800,
             hemi_lens: sylva_rs::canopy::hemi::Lens::Equidistant,
             ray_voxel: 0.5,
+            ray_range: 50.0,
             leaves: Default::default(),
             epochs: Default::default(),
         }
@@ -182,6 +185,12 @@ pub struct App {
     /// The other layer of a two-layer tool (the target of a registration, the second epoch).
     other: Option<u64>,
     show_coreg: bool,
+    /// The window that reads RIEGL scans as pulses, the files chosen in it and how they are read.
+    show_rxp: bool,
+    rxp_files: Vec<PathBuf>,
+    rxp: crate::pulses::RxpSettings,
+    /// The zenith limits of the sweep typed in that window, used when its box is ticked.
+    rxp_sweep: (bool, f64, f64),
     /// Simulate a scan of the first cloud read and run the pulse tools on it.
     demo_pulses: bool,
     picture: usize,
@@ -249,6 +258,10 @@ impl App {
             chart: 0,
             other: None,
             show_coreg: false,
+            show_rxp: false,
+            rxp_files: Vec::new(),
+            rxp: Default::default(),
+            rxp_sweep: (false, 30.0, 130.0),
             demo_pulses: start.pulses,
             picture: 0,
             picture_texture: None,
@@ -307,6 +320,14 @@ impl App {
 
     fn open(&mut self, path: PathBuf) {
         self.jobs.push(format!("Reading {}", ops::file_name(&path)), move || ops::load(&path));
+    }
+
+    /// Read files as pulses, `.rxp` scans as `settings` says.
+    pub fn read_pulses(&mut self, paths: &[PathBuf], settings: &crate::pulses::RxpSettings) {
+        for path in paths {
+            let (path, settings) = (path.clone(), settings.clone());
+            self.jobs.push(format!("Reading the pulses of {}", ops::file_name(&path)), move || crate::pulses::load_with(&path, &settings));
+        }
     }
 
     fn note(&mut self, error: bool, text: String) {
@@ -370,11 +391,11 @@ impl App {
                 };
                 let (name, dtm) = (layer.name.clone(), layer.dtm.clone());
                 let p = &self.params;
-                let (min_height, bin, size, lens, voxel) = (p.gap_min_height, p.gap_height_bin, p.hemi_size, p.hemi_lens, p.ray_voxel);
+                let (min_height, bin, size, lens, voxel, range) = (p.gap_min_height, p.gap_height_bin, p.hemi_size, p.hemi_lens, p.ray_voxel, p.ray_range);
                 match next {
                     Next::Gap => self.jobs.push("Gap profile", move || crate::pulses::gap_profile(id, &cloud, &shots, min_height, bin)),
                     Next::Hemi => self.jobs.push("Hemispherical image", move || crate::pulses::hemispherical(id, &cloud, &shots, size, lens, min_height)),
-                    _ => self.jobs.push("Ray-traced voxels", move || crate::pulses::voxels(id, &name, &shots, dtm.as_ref(), voxel)),
+                    _ => self.jobs.push("Ray-traced voxels", move || crate::pulses::voxels(id, &name, &shots, dtm.as_ref(), voxel, range)),
                 }
             }
         }
@@ -478,7 +499,11 @@ impl App {
                         }
                     }
                 }
-                if ui.button("Open ray cloud as pulses…").on_hover_text("A point file that carries the start of every ray; shots files (.parquet) open as pulses anyway").clicked() {
+                if ui.button("Read RIEGL scan as pulses…").on_hover_text("An .rxp scan with the pulses that returned nothing, read through RiVLib").clicked() {
+                    ui.close();
+                    self.show_rxp = true;
+                }
+                if ui.button("Open ray cloud as pulses…").on_hover_text("A point file that carries the start of every ray; shots files (.parquet) open as pulses anyway, and an .rxp scan is read with its pulses that returned nothing").clicked() {
                     ui.close();
                     if let Some(paths) = rfd::FileDialog::new().add_filter("Ray clouds", &CLOUD_EXTENSIONS).pick_files() {
                         for path in paths {
@@ -1289,6 +1314,7 @@ impl App {
         });
         self.show_log = show_log;
         self.coreg_window(&ctx);
+        self.rxp_window(&ctx);
         self.edit_window(&ctx);
         let mut show_about = self.show_about;
         egui::Window::new("About Sylva").open(&mut show_about).collapsible(false).resizable(false).show(&ctx, |ui| {

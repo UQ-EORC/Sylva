@@ -134,6 +134,35 @@ carries the start of every ray. A layer of pulses shows their echoes as
 points, and the *Pulse data* tools appear for it. Heights for the echoes
 come from *Ground and heights* on that layer.
 
+*File > Read RIEGL scan as pulses* reads `.rxp` scans through RiVLib, which
+must be installed (see [RIEGL formats](../install.md)). Every pulse fired is
+kept with its echoes, and the pulses that returned nothing are recovered
+from the timing and geometry of those that did. Three settings matter:
+
+- *Sweep from zenith*: the first and last zenith of the mirror sweep, from
+  the scan pattern (30 to 130 degrees is common). Left out, each line is
+  taken to end at its outermost return, and the pulses into open sky beyond
+  it are lost, which biases gap probability low near the zenith.
+- *Keep every n-th pulse fired*: thins the scan, counting the pulses fired
+  whether or not they returned.
+- *Matrix file*: a 4x4 matrix that places the scan, such as its SOP from the
+  project or the `.dat` of a coregistration. Without one the pulses stay in
+  the scanner's own frame, which is level only if the scanner was; a scan
+  taken on a tilt mount needs its matrix before heights mean anything.
+
+The message written when the scan is read gives the mirror lines found, the
+zenith limits and step, and how many pulses without a return were recovered
+within the lines and beyond their ends. From the command line, `--pulses`
+reads the files given as pulses:
+
+```bash
+sylva-gui ScanPos001/scan.rxp --pulses --sweep 30,130 --matrix ScanPos001.DAT --pulse-stride 4
+```
+
+The grid of *Ray-traced voxels* covers the echoes within a set range of the
+scanner (50 m unless changed): a real scan has stray echoes hundreds of
+metres away, and a grid stretched to them is mostly empty.
+
 A layer of points alone can be turned into pulses in two ways, both from a
 scanner position (typed, or 1.6 m above a selected point): *Treat as one
 scan* takes every point as an echo of a pulse from there, which suits a
@@ -172,7 +201,6 @@ sylva-gui --survey 2024-05-01.PROJ --render survey.png --view top --ortho
 
 ## Scope
 
-The viewer covers the terrestrial tools. Reading pulses directly from
-RIEGL `.rxp` files with their misses, pooling the gap profiles of several
+The viewer covers the terrestrial tools. Pooling the gap profiles of several
 scan positions, occlusion change between epochs, and the airborne and
 fusion tools are available from Python and the `sylva` command.

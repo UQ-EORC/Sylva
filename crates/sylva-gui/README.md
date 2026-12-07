@@ -38,7 +38,8 @@ sylva-gui --demo                                   # a small synthetic plot
   and the results computed from the old labels are cleared.
 - **Leaves on the models**: leaves placed on the structure models from the
   leaf points and their angles, drawn and exported.
-- **Pulse data**: shots files and ray clouds read as pulses, pulses made
+- **Pulse data**: RIEGL `.rxp` scans read as pulses with those that
+  returned nothing, shots files and ray clouds read as pulses, pulses made
   from a single scan or simulated, saved as shots files; gap probability by
   zenith and height with effective plant area, clumping and cover;
   hemispherical images; ray-traced voxels with their profile and voxel file.

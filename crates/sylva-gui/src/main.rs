@@ -60,6 +60,18 @@ struct Args {
     /// Simulate a scan of the first cloud read, with the pulses that return nothing, and run the pulse tools on it.
     #[arg(long)]
     demo_pulses: bool,
+    /// Read the files as pulses rather than points: RIEGL .rxp scans with the pulses that returned nothing, shots files and ray clouds.
+    #[arg(long)]
+    pulses: bool,
+    /// With --pulses, keep every n-th pulse fired of an .rxp scan.
+    #[arg(long, default_value_t = 1, value_name = "N")]
+    pulse_stride: usize,
+    /// With --pulses, the first and last zenith of the mirror sweep of an .rxp scan in degrees, as FIRST,LAST; otherwise each line ends at its outermost return.
+    #[arg(long, value_name = "FIRST,LAST")]
+    sweep: Option<String>,
+    /// With --pulses, a 4x4 matrix file that places an .rxp scan (its SOP); otherwise the scanner's own frame.
+    #[arg(long, value_name = "FILE")]
+    matrix: Option<PathBuf>,
     /// Coregister a simulated survey of five scans at the start.
     #[arg(long)]
     demo_survey: bool,
@@ -130,6 +142,21 @@ pub struct Start {
 }
 
 impl Args {
+    /// How .rxp scans are read as pulses, when --pulses asks for that.
+    fn rxp(&self) -> Result<Option<pulses::RxpSettings>, String> {
+        if !self.pulses {
+            return Ok(None);
+        }
+        let zenith = match &self.sweep {
+            Some(s) => {
+                let bad = || format!("--sweep must be FIRST,LAST in degrees of zenith, e.g. 30,130; got {s:?}");
+                let (a, b) = s.split_once(',').ok_or_else(bad)?;
+                Some((a.trim().parse().map_err(|_| bad())?, b.trim().parse().map_err(|_| bad())?))
+            }
+            None => None,
+        };
+        Ok(Some(pulses::RxpSettings { misses: true, stride: self.pulse_stride.max(1), zenith, matrix: self.matrix.clone() }))
+    }
     fn start(&self) -> Start {
         Start { demo: self.demo, process: self.process || self.analyse, analyse: self.analyse, demo_survey: self.demo_survey, pulses: self.demo_pulses }
     }
@@ -182,10 +209,18 @@ pub fn apply_view(viewer: &mut Viewer, args: &ViewOptions) -> Result<(), String>
 }
 
 /// Queue the reading (and processing) the command line asks for.
-fn queue_inputs(jobs: &mut jobs::Jobs, args: &Args) {
+fn queue_inputs(jobs: &mut jobs::Jobs, args: &Args, rxp: Option<&pulses::RxpSettings>) {
     for path in &args.files {
-        let path = path.clone();
-        jobs.push(format!("Reading {}", ops::file_name(&path)), move || ops::load(&path));
+        match rxp {
+            Some(settings) => {
+                let (path, settings) = (path.clone(), settings.clone());
+                jobs.push(format!("Reading the pulses of {}", ops::file_name(&path)), move || pulses::load_with(&path, &settings));
+            }
+            None => {
+                let path = path.clone();
+                jobs.push(format!("Reading {}", ops::file_name(&path)), move || ops::load(&path));
+            }
+        }
     }
     if args.demo {
         jobs.push("Synthetic plot", ops::synthetic_plot);
@@ -241,7 +276,7 @@ fn render(args: &Args, out: &std::path::Path) -> Result<(), String> {
     }
     let mut viewer = Viewer::new(Some(render::Renderer::headless()?));
     let mut jobs = jobs::Jobs::default();
-    queue_inputs(&mut jobs, args);
+    queue_inputs(&mut jobs, args, args.rxp()?.as_ref());
     for done in jobs.drain() {
         let (id, note) = viewer.apply(done.result?);
         eprintln!("{note}");
@@ -280,13 +315,21 @@ fn window(args: &Args) -> Result<(), String> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    let rxp = args.rxp()?;
     let (files, start, view, survey) = (args.files.clone(), args.start(), args.view_options(), args.survey.clone());
     eframe::run_native(
         "Sylva",
         options,
         Box::new(move |cc| {
             let state = cc.wgpu_render_state.as_ref().ok_or("no graphics device is available")?;
-            let mut app = app::App::new(state.device.clone(), state.queue.clone(), state.renderer.clone(), files, start, view);
+            let mut app = match &rxp {
+                Some(settings) => {
+                    let mut app = app::App::new(state.device.clone(), state.queue.clone(), state.renderer.clone(), Vec::new(), start, view);
+                    app.read_pulses(&files, settings);
+                    app
+                }
+                None => app::App::new(state.device.clone(), state.queue.clone(), state.renderer.clone(), files, start, view),
+            };
             if let Some(dir) = &survey {
                 app.coregister_project(dir);
             }
@@ -309,7 +352,11 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
     let (device, queue) = (headless.device().clone(), headless.queue().clone());
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let painter = Arc::new(RwLock::new(egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default())));
-    let mut app = app::App::new(device.clone(), queue.clone(), painter.clone(), args.files.clone(), args.start(), args.view_options());
+    let rxp = args.rxp()?;
+    let mut app = app::App::new(device.clone(), queue.clone(), painter.clone(), if rxp.is_some() { Vec::new() } else { args.files.clone() }, args.start(), args.view_options());
+    if let Some(settings) = &rxp {
+        app.read_pulses(&args.files, settings);
+    }
     if let Some(dir) = &args.survey {
         app.coregister_project(dir);
     }

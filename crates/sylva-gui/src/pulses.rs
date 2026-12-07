@@ -6,7 +6,7 @@
 //! misses included, and what only they can give: gap probability, plant area
 //! from it, hemispherical images and ray-traced voxels.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sylva_rs::canopy::hemi::{self, HemiGeometry, Lens};
@@ -37,10 +37,18 @@ fn describe(shots: &Shots) -> String {
     format!("{} pulses, {} echoes, {} pulses with no return", shots.n_shots(), shots.n_echoes(), misses)
 }
 
-/// Read pulse data: a shots file (`.parquet`), or a ray cloud in any point format.
+/// Read pulse data: a shots file (`.parquet`), a RIEGL `.rxp` scan with the
+/// default [`RxpSettings`], or a ray cloud in any point format.
 pub fn load(path: &Path) -> OpResult {
-    let is_parquet = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("parquet"));
-    let shots = if is_parquet {
+    load_with(path, &RxpSettings::default())
+}
+
+/// Read pulse data as [`load`] does, an `.rxp` scan as `rxp` says.
+pub fn load_with(path: &Path, rxp: &RxpSettings) -> OpResult {
+    if has_extension(path, "rxp") {
+        return load_rxp(path, rxp);
+    }
+    let shots = if has_extension(path, "parquet") {
         sylva_rs::io::shots::read_shots(path)
     } else {
         sylva_rs::io::read(path).and_then(|cloud| Shots::from_ray_cloud(&cloud))
@@ -48,6 +56,90 @@ pub fn load(path: &Path) -> OpResult {
     .map_err(|e| format!("{}: {e}", path.display()))?;
     let note = format!("Read {} from {}", describe(&shots), path.display());
     Ok(Outcome::Pulses { name: file_name(path), shots: Box::new(shots), note })
+}
+
+fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// How a RIEGL `.rxp` scan is read as pulses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RxpSettings {
+    /// Recover the pulses that returned nothing from the timing and geometry of those that did.
+    pub misses: bool,
+    /// Keep every n-th pulse fired, with all its echoes (1 = all).
+    pub stride: usize,
+    /// First and last zenith of the mirror sweep (degrees), from the scan
+    /// pattern; `None` takes the extremes recorded, which loses the misses
+    /// beyond the outermost return of each line.
+    pub zenith: Option<(f64, f64)>,
+    /// A 4x4 matrix file (the scan position's SOP, or the `.dat` of a
+    /// coregistration) that places the scan; without it the pulses stay in
+    /// the scanner's own frame.
+    pub matrix: Option<PathBuf>,
+}
+
+impl Default for RxpSettings {
+    fn default() -> Self {
+        RxpSettings { misses: true, stride: 1, zenith: None, matrix: None }
+    }
+}
+
+/// Read a RIEGL `.rxp` scan as pulses, through RiVLib. With
+/// [`RxpSettings::misses`] the pulses that returned nothing are recovered
+/// and follow the recorded ones as pulses without echoes.
+pub fn load_rxp(path: &Path, settings: &RxpSettings) -> OpResult {
+    use sylva_rs::io::riegl::{read_rxp_shots_with_report, RxpOptions};
+    if let Some((first, last)) = settings.zenith {
+        if !(0.0..=180.0).contains(&first) || !(0.0..=180.0).contains(&last) || (first - last).abs() < 1.0 {
+            return Err(format!("the zenith limits of the sweep must lie in 0 to 180 degrees and differ; got {first} and {last}"));
+        }
+    }
+    let opts = RxpOptions { fill_missing: settings.misses, shot_stride: settings.stride.max(1), zenith_range: settings.zenith.filter(|_| settings.misses), ..Default::default() };
+    let (mut shots, report) = read_rxp_shots_with_report(path, &opts).map_err(|e| format!("{}: {e}", path.display()))?;
+    if shots.n_shots() == 0 {
+        return Err(format!("{}: no pulses were read", path.display()));
+    }
+    let mut note = format!("Read {} from {}", describe(&shots), path.display());
+    if opts.shot_stride > 1 {
+        note.push_str(&format!(", every {} pulse fired", ordinal(opts.shot_stride)));
+    }
+    match &report {
+        Some(r) => note.push_str(&format!(
+            "; {} mirror lines, zenith {:.1} to {:.1} degrees in steps of {:.3}; pulses without a return, of all those fired: {} within the lines, {} before the first return of a line, {} after the last",
+            r.n_lines,
+            r.zenith_range.0,
+            r.zenith_range.1,
+            r.zenith_step.abs(),
+            r.n_gap,
+            r.n_before,
+            r.n_after
+        )),
+        None => note.push_str("; pulses without a return were not recovered, so gap probabilities from these are biased low"),
+    }
+    if settings.misses && settings.zenith.is_none() {
+        note.push_str("; the sweep was taken to end at the outermost returns, so give its zenith limits if the scan saw open sky there");
+    }
+    match &settings.matrix {
+        Some(file) => {
+            let t = sylva_rs::Transform::read_matrix_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            shots = shots.transformed(&t);
+            note.push_str(&format!("; placed by the matrix in {}", file.display()));
+        }
+        None => note.push_str("; in the scanner's own frame"),
+    }
+    Ok(Outcome::Pulses { name: file_name(path), shots: Box::new(shots), note })
+}
+
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 pub fn save(shots: &Shots, path: &Path) -> OpResult {
@@ -168,8 +260,43 @@ pub fn hemispherical(layer: u64, cloud: &PointCloud, shots: &Shots, size: usize,
 
 /// Ray-traced voxels (after AMAPVox): what each voxel saw of the pulses, and
 /// the plant area density from it. The sampled voxels become a layer.
-pub fn voxels(layer: u64, name: &str, shots: &Shots, dtm: Option<&Raster>, voxel_size: f64) -> OpResult {
-    let params = VoxelParams { voxel_size, ..Default::default() };
+/// Most voxels a grid may hold: beyond this its arrays do not fit in memory.
+const MAX_VOXELS: f64 = 3.0e8;
+
+/// Ray-traced voxels of the pulses. The grid is fitted to the echoes within
+/// `max_range` of where their pulse was fired (m, 0 = every echo): a real
+/// scan has stray echoes hundreds of metres away, and a grid stretched to
+/// them is mostly empty.
+pub fn voxels(layer: u64, name: &str, shots: &Shots, dtm: Option<&Raster>, voxel_size: f64, max_range: f64) -> OpResult {
+    let limit = if max_range > 0.0 { max_range } else { f64::INFINITY };
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for (p, r) in shots.echo_xyz().iter().zip(&shots.echo_range) {
+        if *r <= limit && p.iter().all(|v| v.is_finite()) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        return Err(if max_range > 0.0 { format!("no echo lies within {max_range} m of the scanner") } else { "the pulses have no echoes".to_string() });
+    }
+    let cells: f64 = (0..3).map(|k| ((hi[k] - lo[k]) / voxel_size).ceil().max(1.0)).product();
+    if cells > MAX_VOXELS {
+        return Err(format!(
+            "a grid of {voxel_size} m voxels over {:.0} x {:.0} x {:.0} m would hold {:.0} million voxels; use larger voxels or a shorter range",
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            hi[2] - lo[2],
+            cells / 1e6
+        ));
+    }
+    // A hair beyond the outermost echoes, which would otherwise fall in the cell past the last.
+    for k in 0..3 {
+        lo[k] -= 1e-4;
+        hi[k] += 1e-4;
+    }
+    let params = VoxelParams { voxel_size, bounds: Some((lo, hi)), ..Default::default() };
     let mut inputs = VoxelInputs::new(shots);
     inputs.dtm = dtm;
     let grid = sylva_rs::voxel::voxelize(&inputs, &params).map_err(err)?;
@@ -223,7 +350,7 @@ mod tests {
     #[test]
     fn pulses_give_gaps_an_image_and_voxels() {
         let (cloud, shots) = scan();
-        assert!(shots.echo_count.iter().any(|c| *c == 0), "a scan keeps its misses");
+        assert!(shots.echo_count.contains(&0), "a scan keeps its misses");
         assert_eq!(cloud.len(), shots.n_echoes());
 
         let Ok(Outcome::Many(charts)) = gap_profile(1, &cloud, &shots, 1.0, 0.5) else { panic!("no gap profile") };
@@ -238,7 +365,7 @@ mod tests {
         let corner = &picture.rgba[..3];
         assert_ne!(centre, corner, "the image circle differs from what lies outside it");
 
-        let Ok(Outcome::Voxels { cloud: v, grid, chart, .. }) = voxels(1, "plot", &shots, None, 1.0) else { panic!("no voxels") };
+        let Ok(Outcome::Voxels { cloud: v, grid, chart, .. }) = voxels(1, "plot", &shots, None, 1.0, 0.0) else { panic!("no voxels") };
         assert!(v.len() > 100 && v.len() <= grid.n_voxels());
         assert!(v.attr("pad_fpl").is_some() && v.attr("transmittance").is_some());
         assert!(chart.series[0].1.iter().any(|p| p[0] > 0.0));
@@ -250,6 +377,49 @@ mod tests {
         let Ok(Outcome::Pulses { shots: back, .. }) = load(&dir.join("plot.parquet")) else { panic!("not read back") };
         assert_eq!((back.n_shots(), back.n_echoes()), (shots.n_shots(), shots.n_echoes()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rxp_settings_are_checked_before_reading() {
+        let missing = Path::new("no_such_scan.rxp");
+        let bad = RxpSettings { zenith: Some((30.0, 30.2)), ..Default::default() };
+        assert!(load_rxp(missing, &bad).err().unwrap().contains("zenith limits"));
+        assert!(load_rxp(missing, &RxpSettings { zenith: Some((-5.0, 130.0)), ..Default::default() }).is_err());
+        // Without RiVLib, or without the file, the error names the file.
+        assert!(load(missing).err().unwrap().contains("no_such_scan.rxp"));
+        assert_eq!(["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd"], [1, 2, 3, 4, 11, 12, 13, 21, 102].map(ordinal));
+    }
+
+    /// On a real scan, where one is given: `SYLVA_TEST_RXP` names an `.rxp`
+    /// file and `SYLVA_TEST_RXP_MATRIX`, optionally, the matrix that levels it.
+    #[test]
+    fn a_real_scan_is_read_with_its_misses() {
+        let Some(path) = std::env::var_os("SYLVA_TEST_RXP").map(PathBuf::from) else { return };
+        let matrix = std::env::var_os("SYLVA_TEST_RXP_MATRIX").map(PathBuf::from);
+        let settings = RxpSettings { stride: 16, matrix, ..Default::default() };
+        let Outcome::Pulses { shots, note, .. } = load_rxp(&path, &settings).map_err(|e| panic!("{e}")).unwrap() else { panic!("not pulses") };
+        println!("{note}");
+        let misses = shots.echo_count.iter().filter(|c| **c == 0).count();
+        assert!(misses > 0 && misses < shots.n_shots(), "{misses} of {} pulses without a return", shots.n_shots());
+        assert!(shots.direction.iter().all(|d| ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - 1.0).abs() < 1e-6));
+
+        let Outcome::Pulses { shots: plain, note, .. } = load_rxp(&path, &RxpSettings { misses: false, ..settings.clone() }).map_err(|e| panic!("{e}")).unwrap() else { panic!("not pulses") };
+        assert!(plain.echo_count.iter().all(|c| *c > 0) && note.contains("biased low"));
+        assert!(plain.n_shots() < shots.n_shots());
+
+        let mut echoes = shots.to_pointcloud();
+        let Ok(Outcome::Update { attrs, .. }) = ops::ground_and_heights(1, &echoes, &ops::GroundMethod::Csf(Default::default()), 1.0) else { panic!("no ground") };
+        for (name, a) in attrs {
+            echoes.set_attr(name, a).unwrap();
+        }
+        let Outcome::Many(charts) = gap_profile(1, &echoes, &shots, 1.0, 0.5).map_err(|e| panic!("{e}")).unwrap() else { panic!("no gap profile") };
+        for c in &charts {
+            let Outcome::Chart { chart, .. } = c else { panic!() };
+            println!("{}", chart.summary.join("\n"));
+        }
+        let Outcome::Voxels { grid, note, .. } = voxels(1, "scan", &shots, None, 1.0, 50.0).map_err(|e| panic!("{e}")).unwrap() else { panic!("no voxels") };
+        println!("{note}");
+        assert!(grid.shape.iter().all(|n| *n <= 101));
     }
 
     #[test]
