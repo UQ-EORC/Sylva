@@ -188,6 +188,8 @@ pub struct App {
     /// The other layer of a two-layer tool (the target of a registration, the second epoch).
     other: Option<u64>,
     show_coreg: bool,
+    /// Processor and memory use, for the status bar.
+    usage: crate::usage::Usage,
     /// The window that reads RIEGL scans as pulses, the files chosen in it and how they are read.
     show_rxp: bool,
     rxp_files: Vec<PathBuf>,
@@ -261,6 +263,7 @@ impl App {
             chart: 0,
             other: None,
             show_coreg: false,
+            usage: Default::default(),
             show_rxp: false,
             rxp_files: Vec::new(),
             rxp: Default::default(),
@@ -917,6 +920,7 @@ impl App {
                 ui.weak("Drag to turn, right-drag or Shift-drag to pan, scroll to zoom, double-click to set the pivot.");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.usage_meter(ui);
                 let shown: usize = self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.order.len()).sum();
                 let total: usize = self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.cloud.len()).sum();
                 if total > 0 {
@@ -924,6 +928,32 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Processor and memory use of the machine at the end of the status
+    /// bar, with this program's share on hover. Memory turns amber at 80 %
+    /// of the machine's and red at 92 %.
+    fn usage_meter(&mut self, ui: &mut egui::Ui) {
+        use crate::usage::bytes;
+        let r = self.usage.reading();
+        if r.memory_total == 0 {
+            return;
+        }
+        // The figures change whether or not anything else does.
+        ui.ctx().request_repaint_after(crate::usage::INTERVAL);
+        let fraction = r.memory_fraction();
+        let colour = if fraction >= 0.92 {
+            Color32::from_rgb(240, 110, 100)
+        } else if fraction >= 0.80 {
+            Color32::from_rgb(240, 170, 80)
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let own = if r.own_memory > 0 { format!("\nSylva: {} of memory, {:.1} cores busy", bytes(r.own_memory), r.own_cores) } else { String::new() };
+        let tip = format!("This machine: {} of {} memory in use ({:.0} %), {:.0} % of {} cores busy{own}", bytes(r.memory_used), bytes(r.memory_total), 100.0 * fraction, r.cpu, r.cores);
+        // Right to left: memory at the far end, the processor before it.
+        ui.add(egui::Label::new(egui::RichText::new(format!("Mem {} / {}", bytes(r.memory_used), bytes(r.memory_total))).color(colour).monospace())).on_hover_text(&tip);
+        ui.add(egui::Label::new(egui::RichText::new(format!("CPU {:>3.0} %", r.cpu)).weak().monospace())).on_hover_text(&tip);
     }
 
     fn tree_table(&mut self, ui: &mut egui::Ui) {

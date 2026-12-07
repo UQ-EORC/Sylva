@@ -27,4 +27,5 @@ bytemuck = { version = "1", features = ["derive"] }
 rfd = "0.18"
 pollster = "0.4"
 png = "0.18"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 clap.workspace = true

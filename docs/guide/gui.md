@@ -31,6 +31,11 @@ Files can also be opened from the File menu or dropped on the window.
   on a row turns the camera to the tree; the headings order the table.
 - **Messages**: the last message is shown in the status bar, and a click on
   it opens the whole list.
+- **Processor and memory** (right of the status bar): how busy the machine
+  is and how much of its memory is in use, read once a second; the pointer
+  held over it shows this program's own share. The memory figure turns amber
+  at 80 % of the machine's memory and red at 92 %, since a long step on a
+  large plot can fill it.
 
 | Action | Control |
 |---|---|

@@ -16,6 +16,7 @@ mod pulses;
 mod render;
 mod segedit;
 mod survey;
+mod usage;
 mod viewer;
 
 use std::path::PathBuf;
