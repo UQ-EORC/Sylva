@@ -216,7 +216,7 @@ impl App {
     /// Shown in the view while nothing is open: where to begin.
     pub(super) fn welcome(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let width = 300.0;
-        let column = Rect::from_center_size(rect.center(), egui::vec2(width, 300.0));
+        let column = Rect::from_center_size(rect.center(), egui::vec2(width, 420.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
             ui.label(egui::RichText::new("Sylva").size(30.0).strong());
             ui.label(egui::RichText::new("Laser scanning of forests: view, process, measure").weak());
@@ -236,6 +236,16 @@ impl App {
             }
             ui.add_space(12.0);
             ui.label(egui::RichText::new("or drop files anywhere on the window").weak());
+            let recent: Vec<std::path::PathBuf> = self.recent.iter().filter(|p| p.exists()).take(5).cloned().collect();
+            if !recent.is_empty() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Opened lately").weak());
+                for path in recent {
+                    if ui.link(ops::file_name(&path)).on_hover_text(path.display().to_string()).clicked() {
+                        self.open(path);
+                    }
+                }
+            }
             if ui.link("Controls and keys").clicked() {
                 self.show_controls = true;
             }
@@ -319,7 +329,11 @@ impl App {
     pub(super) fn busy_chip(&self, painter: &egui::Painter, rect: Rect) {
         let Some((name, t)) = self.jobs.current() else { return };
         let more = self.jobs.queued();
-        let text = format!("{name}…  {:.0} s{}", t.as_secs_f64(), if more > 0 { format!("   +{more} queued") } else { String::new() });
+        let share = match self.jobs.progress() {
+            Some((_, Some(fraction))) => format!("  {:.0} %", 100.0 * fraction),
+            _ => String::new(),
+        };
+        let text = if self.jobs.stopping() { format!("Stopping {name}…  {:.0} s", t.as_secs_f64()) } else { format!("{name}…  {:.0} s{share}{}", t.as_secs_f64(), if more > 0 { format!("   +{more} queued") } else { String::new() }) };
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
         let frame = Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 40.0), galley.size() + egui::vec2(16.0, 8.0));
         painter.rect_filled(frame, 4.0, Color32::from_rgba_unmultiplied(20, 70, 110, 220));

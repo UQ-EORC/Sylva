@@ -198,6 +198,8 @@ pub struct App {
     /// The other layer of a two-layer tool (the target of a registration, the second epoch).
     other: Option<u64>,
     show_coreg: bool,
+    /// Files opened, the latest first; remembered between runs.
+    recent: Vec<PathBuf>,
     /// Processor and memory use, for the status bar.
     usage: crate::usage::Usage,
     /// The window that reads RIEGL scans as pulses, the files chosen in it and how they are read.
@@ -277,6 +279,7 @@ impl App {
             chart: 0,
             other: None,
             show_coreg: false,
+            recent: Vec::new(),
             usage: Default::default(),
             show_rxp: false,
             rxp_files: Vec::new(),
@@ -339,6 +342,18 @@ impl App {
 
     fn open(&mut self, path: PathBuf) {
         self.jobs.push(format!("Reading {}", ops::file_name(&path)), move || ops::load(&path));
+    }
+
+    /// What to remember for the next run.
+    pub fn saved(&self) -> crate::saved::Saved {
+        crate::saved::Saved::new(&self.viewer.settings, self.viewer.camera.ortho, self.recent.clone())
+    }
+
+    /// Take up what the last run remembered.
+    pub fn restore(&mut self, saved: &crate::saved::Saved) {
+        self.viewer.settings = saved.settings();
+        self.viewer.camera.ortho = saved.ortho;
+        self.recent = saved.recent.clone();
     }
 
     /// Read files as pulses, `.rxp` scans as `settings` says.
@@ -435,6 +450,11 @@ impl App {
             move || wake.request_repaint()
         }) {
             let secs = done.took.as_secs_f64();
+            if done.cancelled {
+                self.workflow.clear();
+                self.note(false, format!("{} cancelled after {secs:.1} s", done.name));
+                continue;
+            }
             match done.result {
                 Ok(outcome) => {
                     let new_layer = matches!(outcome, Outcome::Layer { .. } | Outcome::Pulses { .. });
@@ -450,7 +470,14 @@ impl App {
                         Outcome::Update { trees: Some(_), .. } | Outcome::Crowns { .. } => Some(Tab::Trees),
                         _ => None,
                     };
+                    // A file written is as much a recent file as one read.
+                    if let Outcome::Saved { path, .. } = &outcome {
+                        crate::saved::remember(&mut self.recent, path);
+                    }
                     let (id, note) = self.viewer.apply(outcome);
+                    if let Some(path) = id.filter(|_| from_file).and_then(|id| self.viewer.layer(id)).and_then(|l| l.path.clone()) {
+                        crate::saved::remember(&mut self.recent, &path);
+                    }
                     if let (Some(tab), Some(id)) = (tab, id) {
                         self.tab = self.pinned_tab.unwrap_or(tab);
                         self.chart = self.viewer.layer(id).map_or(0, |l| l.charts.len().saturating_sub(1));
@@ -517,6 +544,22 @@ impl App {
                     ui.close();
                     self.open_dialog();
                 }
+                ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                    ui.menu_button("Open recent", |ui| {
+                        for path in self.recent.clone() {
+                            let there = path.exists();
+                            if ui.add_enabled(there, egui::Button::new(ops::file_name(&path))).on_hover_text(path.display().to_string()).on_disabled_hover_text(format!("{} is no longer there", path.display())).clicked() {
+                                ui.close();
+                                self.open(path);
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Clear this list").clicked() {
+                            self.recent.clear();
+                            ui.close();
+                        }
+                    });
+                });
                 if ui.button("Read RIEGL scan as pulses…").on_hover_text("An .rxp scan with the pulses that returned nothing, read through RiVLib").clicked() {
                     ui.close();
                     self.show_rxp = true;
@@ -709,8 +752,8 @@ impl App {
                         ui.add_enabled_ui(!layer.style.auto_range, |ui| {
                             ui.horizontal(|ui| {
                                 let speed = ((layer.style.max - layer.style.min).abs() * 0.005).max(1e-4);
-                                stale |= ui.add(egui::DragValue::new(&mut layer.style.min).speed(speed).prefix("min ")).changed();
-                                stale |= ui.add(egui::DragValue::new(&mut layer.style.max).speed(speed).prefix("max ")).changed();
+                                stale |= ui.add(egui::DragValue::new(&mut layer.style.min).speed(speed).prefix("min ")).on_hover_text("Value drawn in the first colour of the ramp; lower values take that colour too").changed();
+                                stale |= ui.add(egui::DragValue::new(&mut layer.style.max).speed(speed).prefix("max ")).on_hover_text("Value drawn in the last colour of the ramp; higher values take that colour too").changed();
                             });
                         });
                     }
@@ -724,9 +767,9 @@ impl App {
         ui.add_space(8.0);
         ui.heading("Display");
         let s = &mut self.viewer.settings;
-        ui.add(egui::Slider::new(&mut s.point_size, 1.0..=10.0).text("Point size"));
+        ui.add(egui::Slider::new(&mut s.point_size, 1.0..=10.0).text("Point size")).on_hover_text("Diameter of each point on screen, in pixels. Larger fills the gaps of a sparse cloud; smaller shows fine structure");
         ui.checkbox(&mut s.edl, "Eye-dome lighting").on_hover_text("Shade points by depth so that shape shows without normals");
-        ui.add_enabled(s.edl, egui::Slider::new(&mut s.edl_strength, 0.1..=4.0).text("Strength"));
+        ui.add_enabled(s.edl, egui::Slider::new(&mut s.edl_strength, 0.1..=4.0).text("Strength")).on_hover_text("How strongly depth edges are darkened");
         ui.horizontal(|ui| {
             ui.color_edit_button_srgb(&mut s.background);
             ui.label("Background");
@@ -835,7 +878,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("Canopy height cell (m)");
-                ui.add(egui::DragValue::new(&mut p.chm_resolution).range(0.05..=20.0).speed(0.01));
+                ui.add(egui::DragValue::new(&mut p.chm_resolution).range(0.05..=20.0).speed(0.01)).on_hover_text("Cell of the canopy height model that is exported: the greatest height above ground in each cell");
             });
         });
 
@@ -866,22 +909,22 @@ impl App {
 
         egui::CollapsingHeader::new("Subsample and clean").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut p.voxel_size).range(0.001..=10.0).speed(0.005).suffix(" m"));
+                ui.add(egui::DragValue::new(&mut p.voxel_size).range(0.001..=10.0).speed(0.005).suffix(" m")).on_hover_text("One point is kept in each cube of this edge");
                 if ui.add_enabled(idle, egui::Button::new("Voxel downsample")).clicked() {
                     let (cloud, name, size) = (cloud.clone(), name.clone(), p.voxel_size);
                     jobs.push("Voxel downsample", move || ops::voxel_downsample(&name, &cloud, size));
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut p.random_points).range(1..=usize::MAX).speed(10_000.0).suffix(" points"));
+                ui.add(egui::DragValue::new(&mut p.random_points).range(1..=usize::MAX).speed(10_000.0).suffix(" points")).on_hover_text("How many points to keep, chosen at random");
                 if ui.add_enabled(idle, egui::Button::new("Random subsample")).clicked() {
                     let (cloud, name, n) = (cloud.clone(), name.clone(), p.random_points);
                     jobs.push("Random subsample", move || ops::random_subsample(&name, &cloud, n));
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut p.outlier_k).range(2..=200).prefix("k "));
-                ui.add(egui::DragValue::new(&mut p.outlier_ratio).range(0.1..=10.0).speed(0.05).prefix("σ "));
+                ui.add(egui::DragValue::new(&mut p.outlier_k).range(2..=200).prefix("k ")).on_hover_text("Neighbours each point's mean distance is taken over");
+                ui.add(egui::DragValue::new(&mut p.outlier_ratio).range(0.1..=10.0).speed(0.05).prefix("σ ")).on_hover_text("A point is dropped when its mean distance to its neighbours is more than this many standard deviations above the mean of the cloud. Lower removes more");
                 if ui.add_enabled(idle, egui::Button::new("Remove outliers")).on_hover_text("Drop points whose mean distance to their k neighbours is more than σ standard deviations above the mean").clicked() {
                     let (cloud, name, k, ratio) = (cloud.clone(), name.clone(), p.outlier_k, p.outlier_ratio);
                     jobs.push("Removing outliers", move || ops::outlier_removal(&name, &cloud, k, ratio));
@@ -892,11 +935,11 @@ impl App {
         egui::CollapsingHeader::new("Crop and filter").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Centre");
-                ui.add(egui::DragValue::new(&mut p.crop_centre[0]).speed(0.1).prefix("x "));
-                ui.add(egui::DragValue::new(&mut p.crop_centre[1]).speed(0.1).prefix("y "));
+                ui.add(egui::DragValue::new(&mut p.crop_centre[0]).speed(0.1).prefix("x ")).on_hover_text("Easting of the centre of the circle; click a point in the view and choose 'Use as crop centre' to set it");
+                ui.add(egui::DragValue::new(&mut p.crop_centre[1]).speed(0.1).prefix("y ")).on_hover_text("Northing of the centre of the circle");
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut p.crop_radius).range(0.1..=100_000.0).speed(0.1).prefix("radius ").suffix(" m"));
+                ui.add(egui::DragValue::new(&mut p.crop_radius).range(0.1..=100_000.0).speed(0.1).prefix("radius ").suffix(" m")).on_hover_text("Points within this horizontal distance of the centre are kept, whatever their height");
                 if ui.add_enabled(idle, egui::Button::new("Crop to circle")).on_hover_text("Click a point in the view, then 'Use as crop centre', to place the circle").clicked() {
                     let (cloud, name, c, r) = (cloud.clone(), name.clone(), p.crop_centre, p.crop_radius);
                     jobs.push("Cropping", move || ops::crop_cylinder(&name, &cloud, c, r));
@@ -925,11 +968,21 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if let Some((name, t)) = self.jobs.current() {
+            if let Some((name, t)) = self.jobs.current().map(|(n, t)| (n.to_string(), t)) {
                 ui.spinner();
+                let stopping = self.jobs.stopping();
+                if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).small()).on_hover_text("Stop this step and drop the steps queued behind it. A long computation stops at its next checkpoint; one without checkpoints runs to its end and its result is discarded").clicked() {
+                    self.jobs.cancel();
+                    self.workflow.clear();
+                }
                 let more = self.jobs.queued();
+                let progress = self.jobs.progress();
+                if let Some((_, Some(fraction))) = &progress {
+                    ui.add(egui::ProgressBar::new(*fraction).desired_width(110.0).desired_height(12.0).text(egui::RichText::new(format!("{:.0} %", 100.0 * fraction)).small()));
+                }
+                let stage = progress.map(|(label, _)| format!("  |  {label}")).unwrap_or_default();
                 let last = self.log.last().filter(|(_, text)| text.starts_with("  ")).map(|(_, text)| format!("  |  {}", text.trim())).unwrap_or_default();
-                ui.add(egui::Label::new(format!("{name}… {:.0} s{}{last}", t.as_secs_f64(), if more > 0 { format!("  (+{more} queued)") } else { String::new() })).truncate());
+                ui.add(egui::Label::new(format!("{name}… {:.0} s{}{stage}{last}", t.as_secs_f64(), if more > 0 { format!("  (+{more} queued)") } else { String::new() })).truncate());
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             } else if let Some((error, text)) = self.log.last() {
                 let label = egui::Label::new(if *error { egui::RichText::new(text).color(Color32::from_rgb(240, 110, 100)) } else { egui::RichText::new(text) }).truncate();
@@ -1394,9 +1447,18 @@ impl App {
     }
 }
 
+/// A parameter in a grid: its label, then its field, with what it means
+/// (see [`crate::tips`]) shown when the pointer rests on either.
 fn row(ui: &mut egui::Ui, label: &str, widget: impl egui::Widget) {
-    ui.label(label);
-    ui.add(widget);
+    let tip = crate::tips::tip(label);
+    // Every labelled parameter is explained: a new one must be added to the list.
+    #[cfg(test)]
+    assert!(!tip.is_empty(), "no explanation for the parameter {label:?}");
+    let (name, field) = (ui.label(label), ui.add(widget));
+    if !tip.is_empty() {
+        name.on_hover_text(tip);
+        field.on_hover_text(tip);
+    }
     ui.end_row();
 }
 
@@ -1566,6 +1628,23 @@ mod tests {
         assert!(!app.unsaved_layers().contains(&"synthetic plot".to_string()) && app.viewer.layer(id).unwrap().path.as_deref() == Some(path.as_path()));
         app.ask_remove_layer(id);
         assert!(app.viewer.layer(id).is_none() && app.confirm.is_none(), "a saved layer goes without a question");
+        // What the next run takes up: the display settings and the files opened.
+        app.viewer.settings.point_size = 5.0;
+        app.viewer.camera.ortho = true;
+        app.recent = vec![PathBuf::from("/data/plot.laz")];
+        let remembered = crate::saved::Saved::from_json(&app.saved().to_json());
+        app.viewer.settings.point_size = 2.0;
+        app.viewer.camera.ortho = false;
+        app.recent.clear();
+        app.restore(&remembered);
+        assert!(app.viewer.settings.point_size == 5.0 && app.viewer.camera.ortho && app.recent.len() == 1);
+        // With nothing open the welcome lists them; the menus and windows are laid out too.
+        let last = app.viewer.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+        for id in last {
+            app.remove_layer(id);
+        }
+        app.show_controls = true;
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         // A failed step is held over the view until dismissed.
         app.note(true, "it broke".into());
         assert_eq!(app.alert.as_deref(), Some("it broke"));

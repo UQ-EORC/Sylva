@@ -21,11 +21,13 @@ path = "src/main.rs"
 sylva-rs = { path = "../sylva-rs", version = "2.3.0" }
 rayon.workspace = true
 nalgebra.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "persistence"] }
 egui_extras = "0.38"
 bytemuck = { version = "1", features = ["derive"] }
 rfd = "0.18"
 pollster = "0.4"
 png = "0.18"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
 clap.workspace = true

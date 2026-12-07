@@ -54,8 +54,8 @@ impl App {
             let p = &mut self.params.leaves;
             ui.horizontal(|ui| {
                 ui.label("Leaf");
-                ui.add(egui::DragValue::new(&mut p.length).range(0.005..=1.0).speed(0.001).suffix(" m long"));
-                ui.add(egui::DragValue::new(&mut p.width).range(0.002..=1.0).speed(0.001).suffix(" m wide"));
+                ui.add(egui::DragValue::new(&mut p.length).range(0.005..=1.0).speed(0.001).suffix(" m long")).on_hover_text("Length of one leaf. With the width it sets the area of a leaf, and so how many leaves the leaf points stand for");
+                ui.add(egui::DragValue::new(&mut p.width).range(0.002..=1.0).speed(0.001).suffix(" m wide")).on_hover_text("Width of one leaf");
             });
             ui.checkbox(&mut p.measured_angles, "Leaf angles as measured").on_hover_text("Off: a spherical distribution");
             ui.horizontal(|ui| {
@@ -96,7 +96,7 @@ impl App {
                         step = Some(Next::Gap);
                     }
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut p.hemi_size).range(100..=4000).speed(10.0).suffix(" px"));
+                        ui.add(egui::DragValue::new(&mut p.hemi_size).range(100..=4000).speed(10.0).suffix(" px")).on_hover_text("Width and height of the hemispherical image in pixels");
                         egui::ComboBox::from_id_salt("lens").selected_text(format!("{:?}", p.hemi_lens)).show_ui(ui, |ui| {
                             use sylva_rs::canopy::hemi::Lens;
                             for lens in [Lens::Equidistant, Lens::EquisolidAngle, Lens::Orthographic, Lens::Stereographic] {
@@ -111,7 +111,7 @@ impl App {
                         ui.label("Within");
                         ui.add(egui::DragValue::new(&mut p.ray_range).range(0.0..=2000.0).speed(0.5).suffix(" m")).on_hover_text("The voxel grid covers the echoes within this range of the scanner; 0 takes every echo, which on a real scan stretches the grid to stray echoes far away");
                         ui.label("voxels of");
-                        ui.add(egui::DragValue::new(&mut p.ray_voxel).range(0.05..=10.0).speed(0.01).suffix(" m"));
+                        ui.add(egui::DragValue::new(&mut p.ray_voxel).range(0.05..=10.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels. Smaller resolves finer structure, but each voxel is crossed by fewer pulses and its plant area density is less certain");
                         if ui.add_enabled(idle, egui::Button::new("Ray-traced voxels")).on_hover_text("Path lengths and plant area density per voxel; the sampled voxels become a layer").clicked() {
                             step = Some(Next::Voxels);
                         }
@@ -128,7 +128,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label("Scanner at");
                         for (k, axis) in ["x ", "y ", "z "].iter().enumerate() {
-                            ui.add(egui::DragValue::new(&mut p.scan_origin[k]).speed(0.05).prefix(*axis));
+                            ui.add(egui::DragValue::new(&mut p.scan_origin[k]).speed(0.05).prefix(*axis)).on_hover_text("Position of the scanner; click a point in the view and choose 'Use as scan origin' to place it 1.6 m above that point");
                         }
                     });
                     ui.horizontal(|ui| {
@@ -136,7 +136,7 @@ impl App {
                             let (cloud, name, origin) = (cloud.clone(), name.clone(), p.scan_origin);
                             self.jobs.push("Making pulses", move || crate::pulses::from_scan(&name, &cloud, origin));
                         }
-                        ui.add(egui::DragValue::new(&mut p.scan_step).range(0.02..=5.0).speed(0.01).suffix("°"));
+                        ui.add(egui::DragValue::new(&mut p.scan_step).range(0.02..=5.0).speed(0.01).suffix("°")).on_hover_text("Angle between neighbouring pulses of the simulated scan. Smaller is denser and slower");
                         if ui.add_enabled(idle, egui::Button::new("Simulate a scan")).on_hover_text("A scan of this cloud on an angular grid, with the pulses that meet nothing kept").clicked() {
                             let (cloud, name, origin, step) = (cloud.clone(), name.clone(), p.scan_origin, p.scan_step);
                             self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, step));
@@ -148,13 +148,13 @@ impl App {
 
         egui::CollapsingHeader::new("Leaves and wood").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.leaf_voxel).range(0.0..=0.2).speed(0.001).suffix(" m"));
+                ui.add(egui::DragValue::new(&mut self.params.leaf_voxel).range(0.0..=0.2).speed(0.001).suffix(" m")).on_hover_text("Each tree is thinned to this spacing before leaves and wood are separated; 0 uses every point");
                 if ui.add_enabled(idle, egui::Button::new("Separate leaves and wood")).on_hover_text("Graph-based separation, tree by tree; writes the attribute 'wood'").clicked() {
                     step = Some(Next::LeafWood);
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.leaf_neighbours).range(3..=100).prefix("k "));
+                ui.add(egui::DragValue::new(&mut self.params.leaf_neighbours).range(3..=100).prefix("k ")).on_hover_text("Neighbours the local surface at each leaf point is fitted to. More smooths the angles; fewer follows small leaves and is noisier");
                 if ui.add_enabled(idle, egui::Button::new("Leaf angle distribution")).on_hover_text("Inclination of the leaf points' local surface, with its beta and de Wit summaries").clicked() {
                     step = Some(Next::LeafAngles);
                 }
@@ -163,7 +163,7 @@ impl App {
 
         egui::CollapsingHeader::new("Canopy").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.pad_voxel).range(0.05..=5.0).speed(0.01).suffix(" m"));
+                ui.add(egui::DragValue::new(&mut self.params.pad_voxel).range(0.05..=5.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels the plant area density is estimated in, and thickness of the layers of the profile");
                 if ui.add_enabled(idle && has_height, egui::Button::new("Plant area profile")).on_disabled_hover_text("Needs heights: run Ground and heights first").clicked() {
                     step = Some(Next::Pad);
                 }
@@ -215,7 +215,7 @@ impl App {
             ui.label("Between this layer and another epoch of it, registered to it.");
             let other = self.other_layer(ui, id, "Other epoch");
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.distance_limit).range(0.0..=100.0).speed(0.01).prefix("within ").suffix(" m"));
+                ui.add(egui::DragValue::new(&mut self.params.distance_limit).range(0.0..=100.0).speed(0.01).prefix("within ").suffix(" m")).on_hover_text("Distances beyond this are not searched for and are left empty; 0 searches without limit, which is slower");
                 if ui.add_enabled(idle && other.is_some(), egui::Button::new("Cloud distance")).on_hover_text("Distance of every point to the nearest point of the other layer; writes 'c2c_distance'").clicked() {
                     if let Some((_, other_name, other)) = other.clone() {
                         let (cloud, limit) = (cloud.clone(), self.params.distance_limit);
@@ -281,7 +281,11 @@ impl App {
         let Some(source) = self.survey_source.clone() else { return };
         let (settings, progress) = (self.params.survey.clone(), self.progress.clone());
         self.jobs.push(format!("Coregistering {}", source.label), move || {
-            let log = |line: &str| progress.lock().unwrap().push(line.to_string());
+            // Every line of progress is also a place where a cancelled registration stops.
+            let log = |line: &str| {
+                sylva_rs::util::progress::check();
+                progress.lock().unwrap().push(line.to_string());
+            };
             let (survey, merged) = survey::run(&source, &settings, &log)?;
             let note = format!("{} of {} scans registered; {} points merged", survey.n_registered(), survey.scans.len(), merged.len());
             Ok(Outcome::Survey { survey: Box::new(survey), merged, note })
@@ -368,7 +372,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("Keep every");
-                ui.add(egui::DragValue::new(&mut p.stride).range(1..=1000));
+                ui.add(egui::DragValue::new(&mut p.stride).range(1..=1000)).on_hover_text("Thins the scan: 4 keeps a quarter of the pulses, whether or not they returned");
                 ui.label("pulse fired (1 = all)");
             });
             ui.horizontal(|ui| {

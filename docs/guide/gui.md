@@ -40,6 +40,15 @@ Files can also be opened from the File menu or dropped on the window.
   computed, labels edited, a coregistration) carries a `*` after its name.
   Removing such a layer, or closing the window while one is open, asks
   first. *File > Save layer as* (`Ctrl+S`) clears the mark.
+- **A running step** is named in the status bar and over the view, with
+  the share done where the computation counts it. *Cancel* stops it and
+  drops the steps queued behind it. Tree segmentation, structure models,
+  leaf placement, ray-traced voxels and coregistration stop at their next
+  checkpoint, usually within a second; a step without checkpoints (ground
+  classification, for one) runs to its end and its result is discarded.
+  Nothing else starts until the cancelled step has let go.
+- **Parameters** are explained where they are: rest the pointer on a
+  parameter or its label to read what it is and which way to move it.
 - **Processor and memory** (right of the status bar): how busy the machine
   is and how much of its memory is in use, read once a second; the pointer
   held over it shows this program's own share. The memory figure turns amber
@@ -57,6 +66,12 @@ Files can also be opened from the File menu or dropped on the window.
 | Fit the view to a layer | double-click it in the list |
 | Open, save the selected layer | `Ctrl+O`, `Ctrl+S` |
 | Clear the selection | `Esc` |
+
+The display settings (point size, lighting, background, points shown per
+layer, projection, what is drawn over the scene), the layout of the window
+and the last ten files opened or saved are remembered from one run to the
+next; the files are listed under *File > Open recent* and on the welcome.
+Options given on the command line take precedence over what was remembered.
 
 *Help > Controls and keys* lists every control, those of the segmentation
 editor among them. Under *Plot workflow* a line says where the selected

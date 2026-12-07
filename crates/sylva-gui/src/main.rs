@@ -14,8 +14,10 @@ mod layer;
 mod ops;
 mod pulses;
 mod render;
+mod saved;
 mod segedit;
 mod survey;
+mod tips;
 mod usage;
 mod viewer;
 
@@ -304,9 +306,17 @@ struct Window {
     app: app::App,
 }
 
+/// Where the remembered state is kept in the window's storage.
+const STORAGE_KEY: &str = "sylva";
+
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+    }
+
+    /// Called now and then and when the window closes.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(STORAGE_KEY, self.app.saved().to_json());
     }
 }
 
@@ -331,6 +341,10 @@ fn window(args: &Args) -> Result<(), String> {
                 }
                 None => app::App::new(state.device.clone(), state.queue.clone(), state.renderer.clone(), files, start, view),
             };
+            // What the last run left; the options of this command line come after and win.
+            if let Some(json) = cc.storage.and_then(|s| s.get_string(STORAGE_KEY)) {
+                app.restore(&saved::Saved::from_json(&json));
+            }
             if let Some(dir) = &survey {
                 app.coregister_project(dir);
             }
