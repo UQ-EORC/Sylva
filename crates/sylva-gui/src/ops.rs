@@ -28,6 +28,16 @@ pub enum Outcome {
         dtm: Option<Raster>,
         note: String,
     },
+    /// Structure models of a layer's trees.
+    Qsm { layer: u64, set: Box<crate::analysis::QsmSet>, note: String },
+    /// A chart to show with a layer.
+    Chart { layer: u64, chart: crate::analysis::Chart, note: String },
+    /// Crown area, base height, depth and diameter per tree.
+    Crowns { layer: u64, crowns: Vec<(i64, [f64; 4])>, note: String },
+    /// Stem residuals per point and the chart that sums them up.
+    Quality { layer: u64, residual: Attr, chart: crate::analysis::Chart, note: String },
+    /// A coregistered survey and its merged cloud.
+    Survey { survey: Box<crate::survey::Survey>, merged: PointCloud, note: String },
     /// Nothing but a line for the log (a file was written).
     Note(String),
 }
@@ -177,19 +187,36 @@ pub fn segment_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &Se
     Ok(Outcome::Update { layer, attrs: vec![("tree_id".into(), tree_id)], colour_by: Some("tree_id".into()), trees: Some(trees), dtm: None, note })
 }
 
-/// The tree table as CSV text.
-pub fn trees_csv(trees: &[Tree]) -> String {
-    let mut out = String::from("tree_id,x,y,dbh,height,n_points,inlier_fraction,n_slices,rmse,lean_deg,quality\n");
+/// The tree table as CSV text, with the crown columns where crowns were measured.
+pub fn trees_csv(trees: &[Tree], crowns: &std::collections::BTreeMap<i64, [f64; 4]>) -> String {
+    let mut out = String::from("tree_id,x,y,dbh,height,n_points,inlier_fraction,n_slices,rmse,lean_deg,quality");
+    if !crowns.is_empty() {
+        out.push_str(",crown_area,crown_base_height,crown_depth,crown_diameter");
+    }
+    out.push('\n');
     for t in trees {
-        out.push_str(&format!("{},{:.4},{:.4},{:.4},{:.3},{},{:.3},{},{:.4},{:.2},{:.3}\n", t.tree_id, t.x, t.y, t.dbh, t.height, t.n_points, t.inlier_fraction, t.n_slices, t.rmse, t.lean_deg, t.quality));
+        out.push_str(&format!("{},{:.4},{:.4},{:.4},{:.3},{},{:.3},{},{:.4},{:.2},{:.3}", t.tree_id, t.x, t.y, t.dbh, t.height, t.n_points, t.inlier_fraction, t.n_slices, t.rmse, t.lean_deg, t.quality));
+        if !crowns.is_empty() {
+            match crowns.get(&t.tree_id) {
+                Some(m) => out.push_str(&format!(",{:.3},{:.3},{:.3},{:.3}", m[0], m[1], m[2], m[3])),
+                None => out.push_str(",,,,"),
+            }
+        }
+        out.push('\n');
     }
     out
 }
 
-pub fn export_trees(trees: &[Tree], path: &Path) -> OpResult {
+pub fn export_trees(trees: &[Tree], crowns: &std::collections::BTreeMap<i64, [f64; 4]>, path: &Path) -> OpResult {
     let mut f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(trees_csv(trees).as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(trees_csv(trees, crowns).as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Outcome::Note(format!("Wrote {} trees to {}", trees.len(), path.display())))
+}
+
+/// Write text to a file (a chart's values).
+pub fn write_text(path: &Path, text: &str, what: &str) -> OpResult {
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Outcome::Note(format!("Wrote {what} to {}", path.display())))
 }
 
 fn write_raster(r: &Raster, path: &Path) -> Result<(), String> {
@@ -272,7 +299,9 @@ mod tests {
         let trees = trees.unwrap();
         assert!(trees.iter().filter(|t| t.height > 8.0).count() + 2 >= truth, "{trees:?}");
         assert!(cloud.attr("tree_id").is_some());
-        assert_eq!(trees_csv(&trees).lines().count(), trees.len() + 1);
+        assert_eq!(trees_csv(&trees, &Default::default()).lines().count(), trees.len() + 1);
+        let crowns = [(trees[0].tree_id, [1.0, 2.0, 3.0, 4.0])].into_iter().collect();
+        assert!(trees_csv(&trees, &crowns).lines().nth(1).unwrap().ends_with(",1.000,2.000,3.000,4.000") || trees_csv(&trees, &crowns).contains(",1.000,2.000,3.000,4.000"));
     }
 
     #[test]

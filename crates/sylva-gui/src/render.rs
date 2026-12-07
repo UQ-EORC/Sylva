@@ -95,6 +95,8 @@ pub struct Scene<'a> {
     /// is random, so a leading fraction is an even thinning of the cloud.
     pub clouds: Vec<(&'a GpuCloud, f32)>,
     pub lines: Vec<&'a GpuLines>,
+    /// Triangle lists, three vertices a triangle, in the vertex layout of the lines.
+    pub meshes: Vec<&'a GpuLines>,
 }
 
 pub struct Renderer {
@@ -102,6 +104,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     point_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    mesh_pipeline: wgpu::RenderPipeline,
     edl_pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     uniform_bind: wgpu::BindGroup,
@@ -205,8 +208,17 @@ impl Renderer {
             wgpu::PrimitiveTopology::LineList,
             true,
         );
+        let mesh_pipeline = pipeline(
+            "sylva meshes",
+            &scene_layout,
+            "vs_line",
+            "fs_line",
+            &[Some(wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &line_attr })],
+            wgpu::PrimitiveTopology::TriangleList,
+            true,
+        );
         let edl_pipeline = pipeline("sylva edl", &screen_layout, "vs_screen", "fs_edl", &[], wgpu::PrimitiveTopology::TriangleList, false);
-        Renderer { device, queue, point_pipeline, line_pipeline, edl_pipeline, uniform_buf, uniform_bind, edl_layout, targets: None }
+        Renderer { device, queue, point_pipeline, line_pipeline, mesh_pipeline, edl_pipeline, uniform_buf, uniform_bind, edl_layout, targets: None }
     }
 
     /// A renderer with no window, on whichever adapter the system offers.
@@ -301,7 +313,7 @@ impl Renderer {
         }
     }
 
-    /// Put line segments on the GPU, two vertices a segment; None when there are none.
+    /// Put line segments (two vertices each) or triangles (three each) on the GPU; None when there are none.
     pub fn upload_lines(&self, vertices: &[LineVertex]) -> Option<GpuLines> {
         if vertices.is_empty() {
             return None;
@@ -363,6 +375,11 @@ impl Renderer {
                     pass.set_vertex_buffer(1, chunk.col.slice(..));
                     pass.draw(0..4, 0..n);
                 }
+            }
+            pass.set_pipeline(&self.mesh_pipeline);
+            for mesh in &scene.meshes {
+                pass.set_vertex_buffer(0, mesh.buf.slice(..));
+                pass.draw(0..mesh.n - mesh.n % 3, 0..1);
             }
             pass.set_pipeline(&self.line_pipeline);
             for lines in &scene.lines {

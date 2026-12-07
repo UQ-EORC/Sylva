@@ -24,6 +24,9 @@ use crate::render::Renderer;
 use crate::viewer::{Pick, Settings, Viewer};
 use crate::ViewOptions;
 
+#[path = "panels.rs"]
+mod panels;
+
 /// Points drawn while the camera moves; the full cloud follows when it rests.
 const MOVING_POINTS: usize = 4_000_000;
 
@@ -43,6 +46,15 @@ struct Params {
     chm_resolution: f64,
     stems: StemParams,
     segment: SegmentParams,
+    qsm: crate::analysis::QsmSettings,
+    leaf_voxel: f64,
+    leaf_neighbours: usize,
+    pad_voxel: f64,
+    icp: sylva_rs::registration::IcpParams,
+    icp_voxel: f64,
+    distance_limit: f64,
+    m3c2: crate::analysis::M3c2Settings,
+    survey: crate::survey::Settings,
 }
 
 impl Default for Params {
@@ -62,16 +74,40 @@ impl Default for Params {
             chm_resolution: 0.5,
             stems: StemParams::default(),
             segment: SegmentParams::default(),
+            qsm: Default::default(),
+            leaf_voxel: 0.02,
+            leaf_neighbours: 12,
+            pad_voxel: 0.5,
+            icp: sylva_rs::registration::IcpParams { method: "plane".into(), trim: 0.9, ..Default::default() },
+            icp_voxel: 0.05,
+            distance_limit: 1.0,
+            m3c2: Default::default(),
+            survey: Default::default(),
         }
     }
 }
 
-/// What follows a finished step in the plot workflow.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A processing step on one layer, with the settings of the panels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Next {
     Ground,
     Stems,
     Segment,
+    Crowns,
+    Qsm,
+    LeafWood,
+    LeafAngles,
+    Pad,
+    Quality,
+}
+
+/// What the lower panel shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Trees,
+    Models,
+    Charts,
+    Survey,
 }
 
 /// Columns of the tree table that can order it.
@@ -91,7 +127,7 @@ struct Drawn {
     settings: Settings,
     size: [u32; 2],
     fraction: f32,
-    visible: Vec<u64>,
+    visible: Vec<(u64, bool)>,
 }
 
 pub struct App {
@@ -109,10 +145,20 @@ pub struct App {
     log: Vec<(bool, String)>,
     show_log: bool,
     show_about: bool,
-    /// Layers on their way through the plot workflow, with the step that comes next.
-    workflow: Vec<(u64, Next)>,
-    /// Run the plot workflow on every cloud read at start.
-    process_new: bool,
+    /// Layers on their way through a sequence of steps, with the steps still to come.
+    workflow: Vec<(u64, std::collections::VecDeque<Next>)>,
+    /// Steps to run on every cloud read at start.
+    process_new: Vec<Next>,
+    /// Lines the running step reports, collected from its thread.
+    progress: Arc<std::sync::Mutex<Vec<String>>>,
+    tab: Tab,
+    pinned_tab: Option<Tab>,
+    chart: usize,
+    /// The other layer of a two-layer tool (the target of a registration, the second epoch).
+    other: Option<u64>,
+    show_coreg: bool,
+    /// The scans chosen for coregistration.
+    survey_source: Option<Arc<crate::survey::Source>>,
     /// Scene options from the command line, applied once the first clouds are in.
     start_view: Option<ViewOptions>,
     tree_sort: (TreeColumn, bool),
@@ -133,7 +179,7 @@ fn count(n: usize) -> String {
 const CLOUD_EXTENSIONS: [&str; 10] = ["las", "laz", "ply", "xyz", "txt", "csv", "asc", "pts", "rxp", "rdbx"];
 
 impl App {
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, egui_renderer: Arc<RwLock<egui_wgpu::Renderer>>, files: Vec<PathBuf>, demo: bool, process: bool, view: ViewOptions) -> App {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, egui_renderer: Arc<RwLock<egui_wgpu::Renderer>>, files: Vec<PathBuf>, start: crate::Start, view: ViewOptions) -> App {
         let mut app = App {
             viewer: Viewer::new(Some(Renderer::new(device.clone(), queue))),
             jobs: Jobs::default(),
@@ -150,17 +196,54 @@ impl App {
             show_log: false,
             show_about: false,
             workflow: Vec::new(),
-            process_new: process,
+            process_new: match (start.process, start.analyse) {
+                (_, true) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Crowns, Next::LeafWood, Next::LeafAngles, Next::Pad, Next::Quality, Next::Qsm],
+                (true, false) => vec![Next::Ground, Next::Stems, Next::Segment],
+                (false, false) => Vec::new(),
+            },
+            progress: Default::default(),
+            tab: Tab::Trees,
+            pinned_tab: None,
+            chart: 0,
+            other: None,
+            show_coreg: false,
+            survey_source: None,
             start_view: Some(view),
             tree_sort: (TreeColumn::Id, true),
         };
         for path in files {
             app.open(path);
         }
-        if demo {
+        if start.demo {
             app.jobs.push("Synthetic plot", ops::synthetic_plot);
         }
+        if start.demo_survey {
+            app.survey_source = Some(Arc::new(crate::survey::synthetic(5, 3)));
+            app.run_survey();
+        }
         app
+    }
+
+    /// Coregister the scans of a project folder.
+    pub fn coregister_project(&mut self, dir: &std::path::Path) {
+        match crate::survey::from_project(dir) {
+            Ok(source) => {
+                self.survey_source = Some(Arc::new(source));
+                self.run_survey();
+            }
+            Err(e) => self.note(true, e),
+        }
+    }
+
+    /// Keep the lower panel on the tab of this name, whatever finishes later.
+    pub fn show_tab(&mut self, name: &str) {
+        self.pinned_tab = match name {
+            "trees" => Some(Tab::Trees),
+            "models" => Some(Tab::Models),
+            "charts" => Some(Tab::Charts),
+            "survey" => Some(Tab::Survey),
+            _ => None,
+        };
     }
 
     /// Work is queued or running.
@@ -198,11 +281,36 @@ impl App {
                 let (p, trees) = (self.params.segment.clone(), layer.trees.clone());
                 self.jobs.push("Segmenting trees", move || ops::segment_trees(id, &cloud, &trees, &p));
             }
+            Next::Crowns => self.jobs.push("Crown metrics", move || crate::analysis::crown_metrics(id, &cloud)),
+            Next::Qsm => {
+                let (p, trees) = (self.params.qsm.clone(), layer.trees.clone());
+                self.jobs.push("Building structure models", move || crate::analysis::build_qsms(id, &cloud, &trees, &p));
+            }
+            Next::LeafWood => {
+                let voxel = self.params.leaf_voxel;
+                self.jobs.push("Separating leaves and wood", move || crate::analysis::leaf_wood(id, &cloud, voxel));
+            }
+            Next::LeafAngles => {
+                let k = self.params.leaf_neighbours;
+                self.jobs.push("Leaf angles", move || crate::analysis::leaf_angles(id, &cloud, k));
+            }
+            Next::Pad => {
+                let voxel = self.params.pad_voxel;
+                self.jobs.push("Plant area profile", move || crate::analysis::pad_profile(id, &cloud, voxel));
+            }
+            Next::Quality => {
+                let trees = layer.trees.clone();
+                self.jobs.push("Scan quality", move || crate::analysis::stem_quality(id, &cloud, &trees));
+            }
         }
     }
 
     /// Collect finished work and start what is next.
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        let lines: Vec<String> = std::mem::take(&mut *self.progress.lock().unwrap());
+        for line in lines {
+            self.note(false, format!("  {line}"));
+        }
         let wake = ctx.clone();
         while let Some(done) = self.jobs.poll({
             let wake = wake.clone();
@@ -212,7 +320,18 @@ impl App {
             match done.result {
                 Ok(outcome) => {
                     let new_layer = matches!(outcome, Outcome::Layer { .. });
+                    let tab = match &outcome {
+                        Outcome::Qsm { .. } => Some(Tab::Models),
+                        Outcome::Chart { .. } | Outcome::Quality { .. } => Some(Tab::Charts),
+                        Outcome::Survey { .. } => Some(Tab::Survey),
+                        Outcome::Update { trees: Some(_), .. } | Outcome::Crowns { .. } => Some(Tab::Trees),
+                        _ => None,
+                    };
                     let (id, note) = self.viewer.apply(outcome);
+                    if let (Some(tab), Some(id)) = (tab, id) {
+                        self.tab = self.pinned_tab.unwrap_or(tab);
+                        self.chart = self.viewer.layer(id).map_or(0, |l| l.charts.len().saturating_sub(1));
+                    }
                     self.note(false, format!("{note} ({secs:.1} s)"));
                     if let Some(id) = id {
                         self.selected = Some(id);
@@ -220,20 +339,17 @@ impl App {
                             if let Some((lo, hi)) = self.viewer.layer(id).and_then(|l| l.bounds) {
                                 self.params.crop_centre = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
                             }
-                            if self.process_new {
-                                self.workflow.push((id, Next::Ground));
+                            if !self.process_new.is_empty() {
+                                self.workflow.push((id, self.process_new.iter().copied().collect()));
                             }
                         }
                         if let Some(k) = self.workflow.iter().position(|(l, _)| *l == id) {
-                            let next = self.workflow[k].1;
-                            match next {
-                                Next::Ground => self.workflow[k].1 = Next::Stems,
-                                Next::Stems => self.workflow[k].1 = Next::Segment,
-                                Next::Segment => {
+                            match self.workflow[k].1.pop_front() {
+                                Some(next) => self.queue_step(id, next),
+                                None => {
                                     self.workflow.remove(k);
                                 }
                             }
-                            self.queue_step(id, next);
                         }
                     }
                 }
@@ -245,7 +361,8 @@ impl App {
             }
         }
         if !self.jobs.busy() {
-            self.process_new = false;
+            self.process_new.clear();
+            self.workflow.clear();
             if let Some(view) = self.start_view.take() {
                 if let Err(e) = crate::apply_view(&mut self.viewer, &view) {
                     self.note(true, e);
@@ -270,6 +387,10 @@ impl App {
                 if ui.button("Open synthetic plot").clicked() {
                     ui.close();
                     self.jobs.push("Synthetic plot", ops::synthetic_plot);
+                }
+                if ui.button("Coregister scans…").clicked() {
+                    ui.close();
+                    self.show_coreg = true;
                 }
                 ui.separator();
                 let layer = self.selected_layer().map(|l| (l.cloud.clone(), l.name.clone()));
@@ -311,7 +432,11 @@ impl App {
                 ui.separator();
                 ui.checkbox(&mut self.viewer.camera.ortho, "Orthographic");
                 ui.checkbox(&mut self.viewer.settings.show_bounds, "Bounding boxes");
-                ui.checkbox(&mut self.viewer.settings.show_stems, "Stems");
+                ui.checkbox(&mut self.viewer.settings.show_stems, "Stems and scan positions");
+                ui.checkbox(&mut self.viewer.settings.show_qsm, "Structure models");
+                if ui.checkbox(&mut self.viewer.settings.qsm_by_tree, "Colour models by tree").changed() {
+                    self.viewer.restyle_qsm();
+                }
                 ui.separator();
                 ui.checkbox(&mut self.show_log, "Messages");
             });
@@ -406,6 +531,9 @@ impl App {
             });
             if let Some(source) = choice {
                 layer.set_source(source);
+            }
+            if layer.qsm.is_some() {
+                ui.checkbox(&mut layer.show_points, "Show the points").on_hover_text("Off to see the structure models alone");
             }
             let mut stale = false;
             match layer.style.source {
@@ -616,11 +744,12 @@ impl App {
 
         if whole {
             self.workflow.retain(|(l, _)| *l != id);
-            self.workflow.push((id, Next::Stems));
+            self.workflow.push((id, [Next::Stems, Next::Segment].into()));
             self.queue_step(id, Next::Ground);
         } else if let Some(next) = step {
             self.queue_step(id, next);
         }
+        self.analysis_tools(ui, id);
     }
 
     // ---------------------------------------------------------- bottom panel
@@ -630,7 +759,8 @@ impl App {
             if let Some((name, t)) = self.jobs.current() {
                 ui.spinner();
                 let more = self.jobs.queued();
-                ui.label(format!("{name}… {:.0} s{}", t.as_secs_f64(), if more > 0 { format!("  (+{more} queued)") } else { String::new() }));
+                let last = self.log.last().filter(|(_, text)| text.starts_with("  ")).map(|(_, text)| format!("  |  {}", text.trim())).unwrap_or_default();
+                ui.add(egui::Label::new(format!("{name}… {:.0} s{}{last}", t.as_secs_f64(), if more > 0 { format!("  (+{more} queued)") } else { String::new() })).truncate());
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             } else if let Some((error, text)) = self.log.last() {
                 let label = egui::Label::new(if *error { egui::RichText::new(text).color(Color32::from_rgb(240, 110, 100)) } else { egui::RichText::new(text) }).truncate();
@@ -670,6 +800,7 @@ impl App {
             }
         });
         let selected = layer.selected_tree;
+        let crowns = layer.crowns.clone();
         let basal: f64 = trees.iter().map(|t| std::f64::consts::PI * 0.25 * t.dbh * t.dbh).sum();
         let mean_dbh = trees.iter().map(|t| t.dbh).sum::<f64>() / trees.len().max(1) as f64;
         let mut export = false;
@@ -692,7 +823,7 @@ impl App {
             .striped(true)
             .sense(Sense::click())
             .cell_layout(egui::Layout::right_to_left(egui::Align::Center))
-            .columns(egui_extras::Column::auto().at_least(64.0), 8)
+            .columns(egui_extras::Column::auto().at_least(64.0), if crowns.is_empty() { 8 } else { 11 })
             .header(20.0, |mut h| {
                 h.col(|ui| header(ui, "Tree", TreeColumn::Id));
                 h.col(|ui| {
@@ -708,12 +839,17 @@ impl App {
                     ui.strong("Lean (°)");
                 });
                 h.col(|ui| header(ui, "Quality", TreeColumn::Quality));
+                for name in if crowns.is_empty() { &[][..] } else { &["Crown area (m²)", "Crown width (m)", "Crown base (m)"][..] } {
+                    h.col(|ui| {
+                        ui.strong(*name);
+                    });
+                }
             })
             .body(|body| {
                 body.rows(18.0, trees.len(), |mut r| {
                     let t = &trees[r.index()];
                     r.set_selected(selected == Some(t.tree_id));
-                    let cells = [
+                    let mut cells = vec![
                         t.tree_id.to_string(),
                         format!("{:.2}", t.x),
                         format!("{:.2}", t.y),
@@ -723,6 +859,12 @@ impl App {
                         format!("{:.1}", t.lean_deg),
                         format!("{:.2}", t.quality),
                     ];
+                    if !crowns.is_empty() {
+                        match crowns.get(&t.tree_id) {
+                            Some(m) => cells.extend([format!("{:.1}", m[0]), format!("{:.1}", m[3]), format!("{:.1}", m[1])]),
+                            None => cells.extend(["–".to_string(), "–".to_string(), "–".to_string()]),
+                        }
+                    }
                     for text in cells {
                         r.col(|ui| {
                             ui.monospace(text);
@@ -739,8 +881,8 @@ impl App {
         }
         if export {
             if let Some(path) = rfd::FileDialog::new().set_file_name("trees.csv").add_filter("CSV", &["csv"]).save_file() {
-                let trees = self.viewer.layer(id).map(|l| l.trees.clone()).unwrap_or_default();
-                self.jobs.push("Exporting trees", move || ops::export_trees(&trees, &path));
+                let (trees, crowns) = self.viewer.layer(id).map(|l| (l.trees.clone(), l.crowns.clone())).unwrap_or_default();
+                self.jobs.push("Exporting trees", move || ops::export_trees(&trees, &crowns, &path));
             }
         }
     }
@@ -827,11 +969,11 @@ impl App {
         }
 
         // Draw the scene if anything it depends on changed.
-        let shown: usize = self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.order.len()).sum();
+        let shown: usize = self.viewer.layers.iter().filter(|l| l.visible && l.show_points).map(|l| l.order.len()).sum();
         let moving = self.drawn.as_ref().is_some_and(|d| d.camera != self.viewer.camera) || response.dragged();
         let fraction = if moving && shown > MOVING_POINTS { MOVING_POINTS as f32 / shown as f32 } else { 1.0 };
         let stale = self.viewer.sync();
-        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), size, fraction, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.id).collect() };
+        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), size, fraction, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| (l.id, l.show_points)).collect() };
         if stale || self.drawn.as_ref() != Some(&now) {
             self.viewer.draw(size, fraction);
             self.drawn = Some(now);
@@ -914,6 +1056,18 @@ impl App {
             }
         }
 
+        // Scan positions of a coregistered survey.
+        if self.viewer.settings.show_stems {
+            for layer in self.viewer.layers.iter().filter(|l| l.visible) {
+                let Some(survey) = &layer.survey else { continue };
+                for (scan, at) in survey.scans.iter().zip(&survey.scanners) {
+                    if let Some(pos) = at.and_then(&screen).filter(|p| rect.contains(*p)) {
+                        text(pos + egui::vec2(7.0, -7.0), egui::Align2::LEFT_BOTTOM, scan.name.clone(), Color32::WHITE);
+                    }
+                }
+            }
+        }
+
         // Legend of the selected layer's colour ramp.
         if let Some(layer) = self.selected_layer().filter(|l| l.visible) {
             let s = &layer.style;
@@ -964,8 +1118,8 @@ impl App {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.selected_layer().is_some_and(|l| !l.trees.is_empty()) {
-            egui::Panel::bottom("trees").resizable(true).default_size(190.0).min_size(80.0).show(ui, |ui| self.tree_table(ui));
+        if self.selected_layer().is_some_and(|l| !l.trees.is_empty() || l.qsm.is_some() || !l.charts.is_empty() || l.survey.is_some()) {
+            egui::Panel::bottom("results").resizable(true).default_size(230.0).min_size(100.0).show(ui, |ui| self.results(ui));
         }
         egui::Panel::left("layers").resizable(true).default_size(270.0).min_size(220.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.layers_panel(ui));
@@ -991,6 +1145,7 @@ impl App {
             });
         });
         self.show_log = show_log;
+        self.coreg_window(&ctx);
         let mut show_about = self.show_about;
         egui::Window::new("About Sylva").open(&mut show_about).collapsible(false).resizable(false).show(&ctx, |ui| {
             ui.label(format!("Sylva {}", env!("CARGO_PKG_VERSION")));
@@ -1044,7 +1199,7 @@ mod tests {
         let (device, queue) = (headless.device().clone(), headless.queue().clone());
         let painter = Arc::new(RwLock::new(egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, egui_wgpu::RendererOptions::default())));
         let view = crate::ViewOptions::default();
-        let mut app = App::new(device, queue, painter, Vec::new(), true, true, view);
+        let mut app = App::new(device, queue, painter, Vec::new(), crate::Start { demo: true, process: true, analyse: true, demo_survey: false }, view);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
         let mut frames = 0;
@@ -1062,8 +1217,13 @@ mod tests {
         let layer = app.selected_layer().expect("the plot is selected");
         let measured = layer.trees.iter().filter(|t| t.height.is_finite() && t.height > 8.0).count();
         assert!(measured >= 12, "{measured} of {} trees have a height", layer.trees.len());
-        assert_eq!(layer.style.source, Source::Attr("tree_id".into()));
+        assert_eq!(layer.style.source, Source::Attr("wood".into()), "coloured by the last attribute written");
         assert!(layer.gpu.is_some() && app.texture.is_some());
         assert!(app.workflow.is_empty());
+        // The analyses that followed the workflow left their results on the layer.
+        assert!(layer.qsm.as_ref().is_some_and(|q| q.table.len() >= 10) && !layer.qsm_gpu.is_empty());
+        assert!(layer.cloud.attr("wood").is_some() && layer.cloud.attr("stem_residual").is_some());
+        assert!(layer.charts.len() >= 3, "{} charts", layer.charts.len());
+        assert!(layer.crowns.len() >= 10);
     }
 }

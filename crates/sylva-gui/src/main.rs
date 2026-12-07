@@ -4,6 +4,7 @@
 // see the LICENSE file. There is no warranty, to the extent permitted by law.
 //! `sylva-gui`: a desktop viewer and processing interface over `sylva-rs`.
 
+mod analysis;
 mod app;
 mod camera;
 mod colour;
@@ -11,6 +12,7 @@ mod jobs;
 mod layer;
 mod ops;
 mod render;
+mod survey;
 mod viewer;
 
 use std::path::PathBuf;
@@ -49,6 +51,15 @@ struct Args {
     /// Classify the ground, take heights, detect stems and segment trees on each cloud once it is read.
     #[arg(long)]
     process: bool,
+    /// After --process, also measure crowns, separate leaves and wood, take the leaf angles, the plant area profile and the scan quality, and build structure models.
+    #[arg(long)]
+    analyse: bool,
+    /// Coregister a simulated survey of five scans at the start.
+    #[arg(long)]
+    demo_survey: bool,
+    /// Coregister the scans of this RiSCAN PRO project or scanner .PROJ folder at the start.
+    #[arg(long, value_name = "FOLDER")]
+    survey: Option<PathBuf>,
     /// Draw the scene to this PNG file and exit, without opening a window.
     #[arg(long, value_name = "PNG")]
     render: Option<PathBuf>,
@@ -67,9 +78,15 @@ struct Args {
     /// Point diameter in pixels.
     #[arg(long, value_name = "PIXELS")]
     point_size: Option<f32>,
+    /// Leave the points out where a layer has structure models, to show the models alone.
+    #[arg(long)]
+    models_only: bool,
     /// Draw the whole interface to this PNG file with no window and exit (a check for development).
     #[arg(long, value_name = "PNG", hide = true)]
     snapshot: Option<PathBuf>,
+    /// Results tab to show in the snapshot: trees, models, charts or survey.
+    #[arg(long, hide = true)]
+    tab: Option<String>,
 }
 
 fn parse_size(s: &str) -> Result<[u32; 2], String> {
@@ -89,11 +106,25 @@ pub struct ViewOptions {
     ortho: bool,
     colour: Option<String>,
     point_size: Option<f32>,
+    models_only: bool,
+}
+
+/// What to do once the window is up.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Start {
+    pub demo: bool,
+    pub process: bool,
+    pub analyse: bool,
+    pub demo_survey: bool,
 }
 
 impl Args {
+    fn start(&self) -> Start {
+        Start { demo: self.demo, process: self.process || self.analyse, analyse: self.analyse, demo_survey: self.demo_survey }
+    }
+
     fn view_options(&self) -> ViewOptions {
-        ViewOptions { view: self.view, ortho: self.ortho, colour: self.colour.clone(), point_size: self.point_size }
+        ViewOptions { view: self.view, ortho: self.ortho, colour: self.colour.clone(), point_size: self.point_size, models_only: self.models_only }
     }
 }
 
@@ -120,6 +151,11 @@ pub fn apply_view(viewer: &mut Viewer, args: &ViewOptions) -> Result<(), String>
     if args.ortho {
         viewer.camera.ortho = true;
     }
+    if args.models_only {
+        for l in viewer.layers.iter_mut().filter(|l| l.qsm.is_some()) {
+            l.show_points = false;
+        }
+    }
     match args.view {
         ViewArg::Oblique => {}
         ViewArg::Top => viewer.camera.top(),
@@ -145,25 +181,45 @@ fn queue_inputs(jobs: &mut jobs::Jobs, args: &Args) {
     }
 }
 
-/// The standard plot workflow on one cloud, step by step, applied as it goes.
-fn process(viewer: &mut Viewer, id: u64) -> Result<Vec<String>, String> {
+/// The plot workflow on one cloud and, with `analyse`, the analyses that follow it, applied as they finish.
+fn process(viewer: &mut Viewer, id: u64, analyse: bool) -> Result<Vec<String>, String> {
+    type Step = dyn Fn(&sylva_rs::PointCloud, &[sylva_rs::trees::Tree]) -> ops::OpResult;
+    let mut steps: Vec<Box<Step>> = vec![
+        Box::new(move |c, _| ops::ground_and_heights(id, c, &ops::GroundMethod::Csf(Default::default()), 0.5)),
+        Box::new(move |c, _| ops::detect_stems(id, c, &Default::default())),
+        Box::new(move |c, t| ops::segment_trees(id, c, t, &Default::default())),
+    ];
+    if analyse {
+        steps.push(Box::new(move |c, _| analysis::crown_metrics(id, c)));
+        steps.push(Box::new(move |c, _| analysis::leaf_wood(id, c, 0.02)));
+        steps.push(Box::new(move |c, _| analysis::leaf_angles(id, c, 12)));
+        steps.push(Box::new(move |c, _| analysis::pad_profile(id, c, 0.5)));
+        steps.push(Box::new(move |c, t| analysis::stem_quality(id, c, t)));
+        steps.push(Box::new(move |c, t| analysis::build_qsms(id, c, t, &Default::default())));
+    }
     let mut notes = Vec::new();
-    let mut step = |viewer: &mut Viewer, f: &dyn Fn(&sylva_rs::PointCloud, &[sylva_rs::trees::Tree]) -> ops::OpResult| -> Result<(), String> {
+    for step in steps {
         let layer = viewer.layer(id).ok_or("the layer is gone")?;
-        let outcome = f(&layer.cloud.clone(), &layer.trees.clone())?;
+        let outcome = step(&layer.cloud.clone(), &layer.trees.clone())?;
         notes.push(viewer.apply(outcome).1);
-        Ok(())
-    };
-    step(viewer, &|c, _| ops::ground_and_heights(id, c, &ops::GroundMethod::Csf(Default::default()), 0.5))?;
-    step(viewer, &|c, _| ops::detect_stems(id, c, &Default::default()))?;
-    step(viewer, &|c, t| ops::segment_trees(id, c, t, &Default::default()))?;
+    }
     Ok(notes)
+}
+
+/// The coregistration the command line asks for, if any.
+fn survey_source(args: &Args) -> Result<Option<survey::Source>, String> {
+    match (&args.survey, args.demo_survey) {
+        (Some(dir), _) => survey::from_project(dir).map(Some),
+        (None, true) => Ok(Some(survey::synthetic(5, 3))),
+        (None, false) => Ok(None),
+    }
 }
 
 fn render(args: &Args, out: &std::path::Path) -> Result<(), String> {
     let size = parse_size(&args.size)?;
-    if args.files.is_empty() && !args.demo {
-        return Err("--render needs at least one file, or --demo".into());
+    let source = survey_source(args)?;
+    if args.files.is_empty() && !args.demo && source.is_none() {
+        return Err("--render needs at least one file, --demo, --survey or --demo-survey".into());
     }
     let mut viewer = Viewer::new(Some(render::Renderer::headless()?));
     let mut jobs = jobs::Jobs::default();
@@ -171,11 +227,16 @@ fn render(args: &Args, out: &std::path::Path) -> Result<(), String> {
     for done in jobs.drain() {
         let (id, note) = viewer.apply(done.result?);
         eprintln!("{note}");
-        if let (true, Some(id)) = (args.process, id) {
-            for note in process(&mut viewer, id)? {
+        if let (true, Some(id)) = (args.process || args.analyse, id) {
+            for note in process(&mut viewer, id, args.analyse)? {
                 eprintln!("{note}");
             }
         }
+    }
+    if let Some(source) = source {
+        let (survey, merged) = survey::run(&source, &Default::default(), &|line| eprintln!("{line}"))?;
+        let note = format!("{} of {} scans registered; {} points merged", survey.n_registered(), survey.scans.len(), merged.len());
+        eprintln!("{}", viewer.apply(ops::Outcome::Survey { survey: Box::new(survey), merged, note }).1);
     }
     apply_view(&mut viewer, &args.view_options())?;
     viewer.fit();
@@ -201,13 +262,17 @@ fn window(args: &Args) -> Result<(), String> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    let (files, demo, process, view) = (args.files.clone(), args.demo, args.process, args.view_options());
+    let (files, start, view, survey) = (args.files.clone(), args.start(), args.view_options(), args.survey.clone());
     eframe::run_native(
         "Sylva",
         options,
         Box::new(move |cc| {
             let state = cc.wgpu_render_state.as_ref().ok_or("no graphics device is available")?;
-            Ok(Box::new(Window { app: app::App::new(state.device.clone(), state.queue.clone(), state.renderer.clone(), files, demo, process, view) }))
+            let mut app = app::App::new(state.device.clone(), state.queue.clone(), state.renderer.clone(), files, start, view);
+            if let Some(dir) = &survey {
+                app.coregister_project(dir);
+            }
+            Ok(Box::new(Window { app }))
         }),
     )
     .map_err(|e| e.to_string())
@@ -226,7 +291,13 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
     let (device, queue) = (headless.device().clone(), headless.queue().clone());
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let painter = Arc::new(RwLock::new(egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default())));
-    let mut app = app::App::new(device.clone(), queue.clone(), painter.clone(), args.files.clone(), args.demo, args.process, args.view_options());
+    let mut app = app::App::new(device.clone(), queue.clone(), painter.clone(), args.files.clone(), args.start(), args.view_options());
+    if let Some(dir) = &args.survey {
+        app.coregister_project(dir);
+    }
+    if let Some(tab) = &args.tab {
+        app.show_tab(tab);
+    }
     let ctx = egui::Context::default();
     let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
     // Textures must reach the painter every frame, or later frames refer to ones it never saw.

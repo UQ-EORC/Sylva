@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 sylva-rs = { path = "../sylva-rs", version = "2.3.0" }
 rayon.workspace = true
+nalgebra.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"] }
 egui_extras = "0.38"
 bytemuck = { version = "1", features = ["derive"] }

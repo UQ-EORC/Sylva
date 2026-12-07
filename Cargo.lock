@@ -3194,6 +3194,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui_extras",
+ "nalgebra",
  "png",
  "pollster 0.4.0",
  "rayon",

@@ -19,16 +19,30 @@ sylva-gui --demo                                   # a small synthetic plot
   layers; colour by elevation, RGB, or any attribute, as a ramp or as labels;
   eye-dome lighting; perspective and orthographic views; point picking with
   the attributes of the point; distance measurement.
-- **Process**: ground classification (cloth simulation or progressive
+- **Plot workflow**: ground classification (cloth simulation or progressive
   morphological filter) and heights above a terrain model; stem detection
-  with diameters; tree segmentation with tree heights; voxel and random
-  subsampling; outlier removal; cropping to a circle; filtering by an
-  attribute expression. Steps run off the interface thread, one after
-  another.
-- **Results**: stems drawn in the view and listed in a table that can be
-  ordered and exported as CSV; terrain and canopy height models exported as
-  GeoTIFF or ASCII grids; layers saved as LAS, LAZ, PLY or text; the view
-  exported as a PNG.
+  with diameters; tree segmentation with tree heights; crown metrics.
+- **Coregistration**: the scan positions of a RiSCAN PRO project, a scanner
+  `.PROJ` folder or a set of scan files registered to one another from their
+  stems and terrain, with reflective targets where the project lists them,
+  and merged; the scanner positions and the accepted pairs are drawn, and
+  the transforms saved as `sylva coreg` writes them.
+- **Structure models**: a cylinder model (QSM) of every segmented tree, or
+  of a single-tree cloud, drawn as shaded meshes, with volumes in a table
+  and cylinders and meshes exported.
+- **Leaves, wood and canopy**: leaf and wood separation; the leaf
+  inclination angle distribution; the plant area density profile.
+- **Registration and change**: fine registration of one layer on another by
+  ICP, matrix files applied, layers merged; cloud-to-cloud distance and
+  M3C2 between two epochs.
+- **Scan quality**: range noise and the offset of each scan, from the stems.
+- **Cleaning**: voxel and random subsampling; outlier removal; cropping to a
+  circle; filtering by an attribute expression.
+- **Results**: tables that can be ordered and exported as CSV; charts with
+  their values exported; terrain and canopy height models as GeoTIFF or
+  ASCII grids; layers saved as LAS, LAZ, PLY or text; the view as a PNG.
+
+Steps run off the interface thread, one after another.
 
 Clouds larger than the display budget (20 million points a layer by default)
 are thinned at random for display only: processing always uses every point.
@@ -48,10 +62,14 @@ are thinned at random for display only: processing always uses every point.
 ## Without a window
 
 `--render` draws the scene to an image and exits, which suits remote
-machines and scripted figures; `--process` runs the plot workflow first:
+machines and scripted figures. `--process` runs the plot workflow first,
+`--analyse` the analyses after it (structure models included), and
+`--survey` coregisters a project:
 
 ```bash
 sylva-gui plot.laz --process --render plot.png --size 2400x1600 --view top --ortho --colour tree_id
+sylva-gui plot.laz --analyse --models-only --render models.png
+sylva-gui --survey 2024-05-01.PROJ --render survey.png --view top --ortho
 ```
 
 `sylva-gui --help` lists every option.

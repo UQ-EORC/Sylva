@@ -31,11 +31,15 @@ pub struct Settings {
     pub budget: usize,
     pub show_bounds: bool,
     pub show_stems: bool,
+    /// Draw the structure models.
+    pub show_qsm: bool,
+    /// Colour each structure model by its tree rather than by branch order.
+    pub qsm_by_tree: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { point_size: 2.0, edl: true, edl_strength: 1.0, background: [24, 26, 30], budget: 20_000_000, show_bounds: true, show_stems: true }
+        Settings { point_size: 2.0, edl: true, edl_strength: 1.0, background: [24, 26, 30], budget: 20_000_000, show_bounds: true, show_stems: true, show_qsm: true, qsm_by_tree: false }
     }
 }
 
@@ -59,6 +63,10 @@ pub struct Viewer {
     next_id: u64,
     bounds_lines: Option<GpuLines>,
     bounds_stale: bool,
+}
+
+fn gone(note: &str) -> String {
+    format!("{note} (the layer was removed meanwhile; result discarded)")
 }
 
 const STEM_COLOUR: [u8; 4] = [255, 214, 64, 255];
@@ -119,9 +127,7 @@ impl Viewer {
             Outcome::Layer { name, path, cloud, note } => (Some(self.add_layer(name, path, cloud)), note),
             Outcome::Update { layer, attrs, colour_by, trees, dtm, note } => {
                 let budget = self.settings.budget;
-                let Some(l) = self.layer_mut(layer) else {
-                    return (None, format!("{note} (the layer was removed meanwhile; result discarded)"));
-                };
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 if !attrs.is_empty() {
                     let mut cloud = Arc::unwrap_or_clone(std::mem::take(&mut l.cloud));
                     for (name, attr) in attrs {
@@ -146,8 +152,98 @@ impl Viewer {
                 }
                 (Some(layer), note)
             }
+            Outcome::Qsm { layer, set, note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.qsm = Some(set);
+                l.qsm_stale = true;
+                (Some(layer), note)
+            }
+            Outcome::Chart { layer, chart, note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.set_chart(chart);
+                (Some(layer), note)
+            }
+            Outcome::Crowns { layer, crowns, note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.crowns = crowns.into_iter().collect();
+                (Some(layer), note)
+            }
+            Outcome::Quality { layer, residual, chart, note } => {
+                let (id, stored) = self.apply(Outcome::Update { layer, attrs: vec![("stem_residual".into(), residual)], colour_by: None, trees: None, dtm: None, note });
+                if let Some(l) = id.and_then(|id| self.layer_mut(id)) {
+                    l.set_chart(chart);
+                }
+                (id, stored)
+            }
+            Outcome::Survey { survey, merged, note } => {
+                let id = self.add_layer(format!("{} (coregistered)", survey.label), None, merged);
+                let l = self.layer_mut(id).expect("the layer was just added");
+                if l.cloud.attr("scan_id").is_some() {
+                    l.set_source(crate::layer::Source::Attr("scan_id".into()));
+                }
+                l.survey = Some(survey);
+                l.overlay_stale = true;
+                (Some(id), note)
+            }
             Outcome::Note(note) => (None, note),
         }
+    }
+
+    /// Scanner positions and pair links of a coregistered layer, as line segments.
+    fn survey_lines(&self, layer: &Layer) -> Vec<LineVertex> {
+        let Some(survey) = &layer.survey else { return Vec::new() };
+        let mut out = Vec::new();
+        for l in &survey.links {
+            if let (Some(a), Some(b)) = (survey.scanners.get(l.i).copied().flatten(), survey.scanners.get(l.j).copied().flatten()) {
+                let color = if l.accepted { [90, 220, 120, 255] } else { [200, 80, 70, 255] };
+                out.push(LineVertex { pos: self.local(a), color });
+                out.push(LineVertex { pos: self.local(b), color });
+            }
+        }
+        for p in survey.scanners.iter().flatten() {
+            for axis in 0..3 {
+                let (mut a, mut b) = (*p, *p);
+                a[axis] -= 0.4;
+                b[axis] += 0.4;
+                out.push(LineVertex { pos: self.local(a), color: [255, 255, 255, 255] });
+                out.push(LineVertex { pos: self.local(b), color: [255, 255, 255, 255] });
+            }
+        }
+        out
+    }
+
+    /// The structure models of a layer as shaded triangles, one list per tree.
+    fn qsm_triangles(&self, layer: &Layer) -> Vec<Vec<LineVertex>> {
+        let Some(set) = &layer.qsm else { return Vec::new() };
+        let light = crate::camera::normalize([0.35, 0.25, 0.9]);
+        let by_tree = self.settings.qsm_by_tree;
+        let shaded = |vertices: &[sylva_rs::Point], faces: &[[u32; 3]], colour: &dyn Fn(usize) -> [u8; 3]| -> Vec<LineVertex> {
+            let mut out = Vec::with_capacity(faces.len() * 3);
+            for (k, f) in faces.iter().enumerate() {
+                let p = [self.local(vertices[f[0] as usize]), self.local(vertices[f[1] as usize]), self.local(vertices[f[2] as usize])];
+                let n = crate::camera::normalize(crate::camera::cross(crate::camera::sub(p[1], p[0]), crate::camera::sub(p[2], p[0])));
+                // Lit from above and one side, on both faces, with enough ambient light to read the dark side.
+                let shade = 0.45 + 0.55 * crate::camera::dot(n, light).abs();
+                let c = colour(k);
+                let color = [(c[0] as f32 * shade) as u8, (c[1] as f32 * shade) as u8, (c[2] as f32 * shade) as u8, 255];
+                out.extend(p.iter().map(|pos| LineVertex { pos: *pos, color }));
+            }
+            out
+        };
+        set.models
+            .models
+            .par_iter()
+            .map(|(id, rows)| {
+                let (vertices, faces, owner) = sylva_rs::qsm::ops::mesh(rows, 8, false);
+                let tree = crate::colour::label(*id);
+                let orders = sylva_rs::qsm::ops::order_colors(rows, &owner).unwrap_or_default();
+                let mut out = shaded(&vertices, &faces, &|k| if by_tree { tree } else { orders.get(k).copied().unwrap_or(tree) });
+                if let Some((_, b)) = set.models.buttresses.iter().find(|(t, _)| t == id) {
+                    out.extend(shaded(&b.vertices, &b.faces, &|_| if by_tree { tree } else { sylva_rs::qsm::ops::BUTTRESS_COLOR }));
+                }
+                out
+            })
+            .collect()
     }
 
     /// Corners of the visible layers in scene coordinates.
@@ -240,8 +336,15 @@ impl Viewer {
                 self.layers[i].colours_stale = false;
                 changed = true;
             }
+            if self.layers[i].qsm_stale {
+                let meshes = self.qsm_triangles(&self.layers[i]);
+                self.layers[i].qsm_gpu = meshes.iter().filter_map(|m| renderer.upload_lines(m)).collect();
+                self.layers[i].qsm_stale = false;
+                changed = true;
+            }
             if self.layers[i].overlay_stale {
-                let lines = self.stem_lines(&self.layers[i]);
+                let mut lines = self.stem_lines(&self.layers[i]);
+                lines.extend(self.survey_lines(&self.layers[i]));
                 self.layers[i].overlay = renderer.upload_lines(&lines);
                 self.layers[i].overlay_stale = false;
                 changed = true;
@@ -278,9 +381,17 @@ impl Viewer {
             edl_strength: if s.edl { s.edl_strength } else { 0.0 },
             edl_radius: (s.point_size * 0.5).max(1.0),
             background: [s.background[0] as f32 / 255.0, s.background[1] as f32 / 255.0, s.background[2] as f32 / 255.0],
-            clouds: self.layers.iter().filter(|l| l.visible).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction)).collect(),
+            clouds: self.layers.iter().filter(|l| l.visible && l.show_points).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction)).collect(),
             lines,
+            meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter()).collect() } else { Vec::new() },
         });
+    }
+
+    /// Build the structure model meshes afresh, after their colouring changed.
+    pub fn restyle_qsm(&mut self) {
+        for l in &mut self.layers {
+            l.qsm_stale = l.qsm.is_some();
+        }
     }
 
     /// Choose afresh which points are shown, after the budget changed.
@@ -305,7 +416,7 @@ impl Viewer {
         let vp = self.camera.view(size[0] / size[1]).view_proj;
         let origin = self.origin.unwrap_or([0.0; 3]);
         let mut best: Option<(f32, Pick)> = None;
-        for layer in self.layers.iter().filter(|l| l.visible) {
+        for layer in self.layers.iter().filter(|l| l.visible && l.show_points) {
             let xyz = &layer.cloud.xyz;
             let found = layer
                 .order

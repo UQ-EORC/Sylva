@@ -45,7 +45,7 @@ pub struct Style {
 /// Attributes that hold labels rather than measurements.
 pub fn is_label_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n == "classification" || n == "label" || n == "labels" || n == "cluster" || n == "segment" || n.ends_with("_id") || n == "id" || n.ends_with("_label")
+    n == "classification" || n == "wood" || n == "m3c2_significant" || n == "label" || n == "labels" || n == "cluster" || n == "segment" || n.ends_with("_id") || n == "id" || n.ends_with("_label")
 }
 
 pub struct Layer {
@@ -69,6 +69,18 @@ pub struct Layer {
     pub dtm: Option<Raster>,
     pub overlay: Option<GpuLines>,
     pub overlay_stale: bool,
+    /// Draw the points; off to look at the structure models alone.
+    pub show_points: bool,
+    /// Structure models of the layer's trees, and their meshes on the GPU.
+    pub qsm: Option<Box<crate::analysis::QsmSet>>,
+    pub qsm_gpu: Vec<GpuLines>,
+    pub qsm_stale: bool,
+    /// Crown area, base height, depth and diameter per tree.
+    pub crowns: std::collections::BTreeMap<i64, [f64; 4]>,
+    /// Charts computed from this layer, the latest of each kind.
+    pub charts: Vec<crate::analysis::Chart>,
+    /// The coregistration this layer is the merged cloud of.
+    pub survey: Option<Box<crate::survey::Survey>>,
 }
 
 /// `budget` of the indices `0..n` in random order (all of them if `n <= budget`).
@@ -111,6 +123,13 @@ impl Layer {
             dtm: None,
             overlay: None,
             overlay_stale: true,
+            show_points: true,
+            qsm: None,
+            qsm_gpu: Vec::new(),
+            qsm_stale: false,
+            crowns: Default::default(),
+            charts: Vec::new(),
+            survey: None,
         };
         layer.style.source = layer.default_source();
         layer
@@ -216,6 +235,12 @@ impl Layer {
                 }).collect()
             }
         }
+    }
+
+    /// Keep `chart`, in place of an earlier one of the same title.
+    pub fn set_chart(&mut self, chart: crate::analysis::Chart) {
+        self.charts.retain(|c| c.title != chart.title);
+        self.charts.push(chart);
     }
 
     /// Replace the cloud, keeping the style where it still applies.
