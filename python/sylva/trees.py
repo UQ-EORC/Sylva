@@ -81,8 +81,13 @@ class Tree:
 
     @classmethod
     def _from_core(cls, d: dict) -> Tree:
-        return cls(d["tree_id"], d["x"], d["y"], d["dbh"], d["height"], d["n_points"],
+        tree = cls(d["tree_id"], d["x"], d["y"], d["dbh"], d["height"], d["n_points"],
                    d["inlier_fraction"], d["n_slices"], d["rmse"], d["lean_deg"], d["quality"])
+        # The interior share is counted only when ``max_interior`` asks for it.
+        interior = d.get("interior", float("nan"))
+        if interior == interior:
+            tree.extra["interior"] = interior
+        return tree
 
     def _to_core(self) -> dict:
         return {k: v for k, v in self.as_dict().items() if k != "extra"}
@@ -168,6 +173,13 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", **params) -> li
     count explains; a high value rejects short arcs on merged multi-scan plots,
     and with them the stems seen from one side only: see *Benchmarks > Tree
     detection* for what it costs on thinned clouds),
+    ``max_interior`` [1] (largest share of the points at a stem's circles
+    that may lie inside them: a laser does not see into a stem, so a circle
+    full of points is a shrub or foliage. Counted on every point of each
+    layer, on or within the circle; the stem's figure is the median over its
+    circles, in ``Tree.extra["interior"]`` whenever the limit is below 1.
+    0.5 removes spurious candidates and with them the trees whose only
+    candidate is such a circle: see *Benchmarks > Tree detection*),
     ``max_circle_rmse`` [0.02], ``link_radius`` [0.2],
     ``link_radius_ratio`` [0.45], ``link_radius_abs`` [0.02], ``min_slices`` [3],
     ``max_lean_deg`` [25], ``prefilter`` [True] (keep only locally planar points

@@ -120,6 +120,18 @@ pub struct StemParams {
     /// depend only on the points around it, so that a cloud processed in
     /// tiles finds the same stems as the whole cloud.
     pub cluster_seeds: bool,
+    /// Largest share of the points at a stem's circles that may lie inside
+    /// them (0-1); 1 (the default) turns the test off. A laser does not see
+    /// into a solid stem, so the points of a layer at a real stem lie on its
+    /// circle and few lie within it, while a circle fitted through a shrub or
+    /// a clump of foliage has points all the way across. The share is counted
+    /// per circle ([`CircleFit::interior`]) on every point of the layer,
+    /// before the prefilter, and a stem is judged by the median over its
+    /// circles, so that one layer crossed by a branch does not fail it. A
+    /// circle that is full of points is not a stem's outline, but it may be
+    /// the only candidate standing on a real tree (a wide circle through its
+    /// low branches), which is why the test is off unless asked for.
+    pub max_interior: f64,
 }
 
 impl Default for StemParams {
@@ -161,6 +173,7 @@ impl Default for StemParams {
             taper_weight_power: 1.0,
             min_total_points: 0,
             cluster_seeds: false,
+            max_interior: 1.0,
         }
     }
 }
@@ -209,6 +222,7 @@ impl StemParams {
             taper_weight_power: 1.0,
             min_total_points: 100,
             cluster_seeds: false,
+            max_interior: 1.0,
         }
     }
 }
@@ -230,6 +244,54 @@ pub struct CircleFit {
     pub rmse: f64,
     /// Fraction of the 36 angular bins around the centre that the inliers occupy (0-1).
     pub coverage: f64,
+    /// Share of the layer's points at this circle that lie inside it (0-1):
+    /// the points nearer the centre than `radius - ransac_tolerance`, over
+    /// those and the points within `ransac_tolerance` of the circle. Counted
+    /// on every point of the layer, before the prefilter; points outside the
+    /// circle are left out. NaN when `max_interior` is 1 (not counted).
+    pub interior: f64,
+}
+
+/// Edge of the cells of a [`LayerGrid`] (m).
+const LAYER_CELL: f64 = 0.25;
+
+/// Every point of one layer on a square grid, for counting the points on and
+/// inside a circle without passing over the whole layer.
+struct LayerGrid {
+    cells: HashMap<(i64, i64), Vec<[f64; 2]>>,
+}
+
+impl LayerGrid {
+    fn new(xy: impl Iterator<Item = [f64; 2]>) -> Self {
+        let mut cells: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+        for q in xy {
+            cells.entry(((q[0] / LAYER_CELL).floor() as i64, (q[1] / LAYER_CELL).floor() as i64)).or_default().push(q);
+        }
+        LayerGrid { cells }
+    }
+
+    /// The interior share of a circle ([`CircleFit::interior`]): of the
+    /// points on the ring within `tol` of the circle or inside that ring,
+    /// the share inside. 0 for a circle with no point on or in it.
+    fn interior(&self, cx: f64, cy: f64, r: f64, tol: f64) -> f64 {
+        let reach = r + tol;
+        let cell = |v: f64| (v / LAYER_CELL).floor() as i64;
+        let (mut ring, mut inside) = (0usize, 0usize);
+        for i in cell(cx - reach)..=cell(cx + reach) {
+            for j in cell(cy - reach)..=cell(cy + reach) {
+                let Some(points) = self.cells.get(&(i, j)) else { continue };
+                for q in points {
+                    let d = (q[0] - cx).hypot(q[1] - cy);
+                    if d < r - tol {
+                        inside += 1;
+                    } else if d < reach {
+                        ring += 1;
+                    }
+                }
+            }
+        }
+        if ring + inside == 0 { 0.0 } else { inside as f64 / (ring + inside) as f64 }
+    }
 }
 
 fn circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<(f64, f64, f64)> {
@@ -573,8 +635,10 @@ fn cluster_2d_raster(xy: &[[f64; 2]], cell: f64, min_points: usize) -> Vec<Vec<u
     clusters
 }
 
-/// Fit every plausible stem circle in one layer.
-fn fit_layer(xy: &[[f64; 2]], height: f64, p: &StemParams, rng: &mut Rng) -> Vec<CircleFit> {
+/// Fit every plausible stem circle in one layer. `all` holds every point of
+/// the layer (before the prefilter) when the interior of each circle is to be
+/// counted.
+fn fit_layer(xy: &[[f64; 2]], all: Option<&LayerGrid>, height: f64, p: &StemParams, rng: &mut Rng) -> Vec<CircleFit> {
     let cluster = |xy: &[[f64; 2]], cell: f64| if p.cluster_grid_at_slice_min { cluster_2d_raster(xy, cell, p.min_cluster_points) } else { cluster_2d(xy, cell, p.min_cluster_points) };
     let mut circles = Vec::new();
     let extent = |c: &[[f64; 2]]| {
@@ -647,7 +711,8 @@ fn fit_layer(xy: &[[f64; 2]], height: f64, p: &StemParams, rng: &mut Rng) -> Vec
             let rmse = (inliers.iter().map(|q| ((q[0] - cx).hypot(q[1] - cy) - r).powi(2)).sum::<f64>() / inliers.len() as f64).sqrt();
             let (coverage, arc) = sampled_arc(&inliers, cx, cy);
             if rmse <= p.max_circle_rmse && coverage >= p.min_coverage && arc >= p.min_arc_deg {
-                circles.push(CircleFit { x: cx, y: cy, radius: r, height, n_inliers: inliers.len(), rmse, coverage });
+                let interior = all.map_or(f64::NAN, |g| g.interior(cx, cy, r, p.ransac_tolerance));
+                circles.push(CircleFit { x: cx, y: cy, radius: r, height, n_inliers: inliers.len(), rmse, coverage, interior });
             }
             remaining = remaining.iter().zip(&mask).filter(|(_, &m)| !m).map(|(q, _)| *q).collect();
         }
@@ -760,6 +825,9 @@ pub struct StemFit {
     pub axis: [f64; 3],
     /// Inlier-weighted mean angular coverage of the circles.
     pub coverage: f64,
+    /// Median over the circles of the share of the layer's points that lie
+    /// inside them ([`CircleFit::interior`]); NaN when `max_interior` is 1.
+    pub interior: f64,
     /// The linked circles, bottom up.
     pub circles: Vec<CircleFit>,
 }
@@ -801,6 +869,19 @@ fn chain_to_stem(chain: &[CircleFit], p: &StemParams) -> Option<StemFit> {
     let sw: f64 = w.iter().sum();
     let rmse: f64 = chain.iter().zip(&w).map(|(c, w)| c.rmse * w).sum::<f64>() / sw;
     let coverage: f64 = chain.iter().zip(&w).map(|(c, w)| c.coverage * w).sum::<f64>() / sw;
+    // The interior of a stem is empty: a chain whose circles are mostly
+    // full of points is not a stem's outline but a shrub, a clump of
+    // foliage or the low branches of a tree.
+    let mut inside: Vec<f64> = chain.iter().map(|c| c.interior).filter(|v| v.is_finite()).collect();
+    inside.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let interior = match inside.len() {
+        0 => f64::NAN,
+        n if n % 2 == 1 => inside[n / 2],
+        n => 0.5 * (inside[n / 2 - 1] + inside[n / 2]),
+    };
+    if interior > p.max_interior {
+        return None;
+    }
     let quality = (1.0 / (1.0 + rmse / 0.01)) * coverage * (chain.len() as f64 / 6.0).min(1.0);
     let tree = Tree {
         tree_id: 0,
@@ -815,7 +896,7 @@ fn chain_to_stem(chain: &[CircleFit], p: &StemParams) -> Option<StemFit> {
         lean_deg: lean,
         quality: quality.clamp(0.0, 1.0),
     };
-    Some(StemFit { tree, z, axis, coverage, circles: chain.to_vec() })
+    Some(StemFit { tree, z, axis, coverage, interior, circles: chain.to_vec() })
 }
 
 /// Detect stems in a height-normalised cloud. Returns trees sorted by
@@ -837,6 +918,9 @@ pub fn detect_stems_full(points: &[Point], heights: &[f64], p: &StemParams) -> V
         .collect();
     let mut band: Vec<Point> = band_idx.iter().map(|&i| points[i]).collect();
     let mut band_h: Vec<f64> = band_idx.iter().map(|&i| heights[i]).collect();
+    // The interior of a circle is counted on every point of the band, the
+    // foliage the prefilter drops included: (x, y, height above ground).
+    let every: Option<Vec<[f64; 3]>> = (p.max_interior < 1.0).then(|| band.iter().zip(&band_h).map(|(q, &h)| [q[0], q[1], h]).collect());
     if p.prefilter && band.len() > p.prefilter_k {
         // With `cluster_seeds` (tiled detection), neighbours at equal
         // distances are taken by index, so that a point is kept or dropped
@@ -864,14 +948,17 @@ pub fn detect_stems_full(points: &[Point], heights: &[f64], p: &StemParams) -> V
             .map(|(q, _)| [q[0], q[1]])
             .collect()
     };
+    let layer_all = |c: f64| -> Option<LayerGrid> {
+        every.as_ref().map(|e| LayerGrid::new(e.iter().filter(|q| q[2] >= c - half && q[2] < c + half).map(|q| [q[0], q[1]])))
+    };
     let layers: Vec<Vec<CircleFit>> = if p.shared_rng {
         let mut rng = Rng::new(p.seed);
-        centres.iter().map(|&c| fit_layer(&layer_xy(c), c, p, &mut rng)).collect()
+        centres.iter().map(|&c| fit_layer(&layer_xy(c), layer_all(c).as_ref(), c, p, &mut rng)).collect()
     } else {
         centres
             .par_iter()
             .enumerate()
-            .map(|(li, &c)| fit_layer(&layer_xy(c), c, p, &mut Rng::new(p.seed.wrapping_add(li as u64))))
+            .map(|(li, &c)| fit_layer(&layer_xy(c), layer_all(c).as_ref(), c, p, &mut Rng::new(p.seed.wrapping_add(li as u64))))
             .collect()
     };
     let chains = link_layers(&layers, p);
@@ -1037,6 +1124,32 @@ mod tests {
             }
             assert!(found.windows(2).all(|w| w[0].tree.quality >= w[1].tree.quality));
         }
+    }
+
+    #[test]
+    fn the_interior_of_a_stem_is_empty_and_of_a_bush_is_not() {
+        // A ring of bark at 15 cm, and the same ring with points all the way across it.
+        let ring: Vec<[f64; 2]> = (0..360).map(|k| (k as f64).to_radians()).map(|a| [0.15 * a.cos(), 0.15 * a.sin()]).collect();
+        let mut rng = Rng::new(3);
+        let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        let fill: Vec<[f64; 2]> = (0..360).map(|_| (0.12 * unit().sqrt(), std::f64::consts::TAU * unit())).map(|(r, a)| [r * a.cos(), r * a.sin()]).collect();
+        let bare = LayerGrid::new(ring.iter().copied());
+        assert_eq!(bare.interior(0.0, 0.0, 0.15, 0.02), 0.0);
+        let bush = LayerGrid::new(ring.iter().chain(&fill).copied());
+        assert!((bush.interior(0.0, 0.0, 0.15, 0.02) - 0.5).abs() < 0.02);
+        // Points outside the circle are not counted, and an empty circle has no share.
+        assert_eq!(bare.interior(0.0, 0.0, 0.05, 0.02), 0.0);
+        assert_eq!(bare.interior(5.0, 5.0, 0.15, 0.02), 0.0);
+
+        // On the plot of half-seen stems the test changes nothing: every stem
+        // is found as before, with next to nothing inside it.
+        let (pts, h, _) = plot();
+        let plain = detect_stems_full(&pts, &h, &StemParams::default());
+        let tested = detect_stems_full(&pts, &h, &StemParams { max_interior: 0.5, ..Default::default() });
+        assert!(plain.iter().all(|s| s.interior.is_nan() && s.circles.iter().all(|c| c.interior.is_nan())));
+        assert_eq!(plain.len(), tested.len());
+        assert!(plain.iter().zip(&tested).all(|(a, b)| a.tree.x == b.tree.x && a.tree.dbh == b.tree.dbh));
+        assert!(tested.iter().all(|s| s.interior < 0.05));
     }
 
     #[test]

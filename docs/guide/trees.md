@@ -55,6 +55,7 @@ duplicates, and the next steps remove them. Settings that matter:
 | `min_radius`, `max_radius` | 0.015, 0.75 m | the smallest or largest stems of interest differ |
 | `min_coverage` | 0.12 | single scans: about 0.5, since only the near side is seen |
 | `min_arc_deg` | 0 | many candidates are shrubs, mounds or foliage fitted from a short arc: 130 or more rejects them, and with them the stems seen from one side only (below) |
+| `max_interior` | 1 (off) | many candidates are shrubs or foliage with a circle fitted through them: 0.5 drops the circles that are full of points, and with them the trees whose only candidate is such a circle (below) |
 | `max_lean_deg` | 25 | strongly leaning stems (mangroves, windthrow) |
 | `slice_min`, `slice_max` | 1.0, 5.0 m | buttresses (raise `slice_min`) or tall shrub layers |
 
@@ -69,6 +70,22 @@ keeps 98 %, 74 %, 83 % and 71 %, because many stems are not seen that far
 round. It pays where spurious candidates outnumber the trees
 it costs (the conifer plot: half the spurious trees gone, F1 0.65 → 0.69)
 and not elsewhere, so try it against a count you trust before adopting it.
+
+`max_interior` uses what a scanner cannot do: see into a stem. Of the
+points of a layer that lie on a circle or inside it (every point, the
+foliage that the prefilter sets aside included), the share inside is near
+zero for a stem and large for a circle fitted through a shrub or a clump of
+foliage. A stem is judged by the median share over its circles, reported as
+`Tree.extra["interior"]` whenever a limit below 1 is set (0.999 counts it
+and drops next to nothing). On the four reference plots the stems of the
+reference trees have a median share of 0.01 to 0.07, and the candidates
+standing on no reference tree 0.07 to 0.48. It is not a default, because a
+circle full of points is sometimes the only candidate on a real tree: a
+wide circle through the low branches of a tree whose stem gave none. A
+limit of 0.5 removes 10 of 39 spurious trees on the conifer plot and 5 or 6
+of 75 in the rainforest, and loses 9 of the 149 trees found in the
+temperate broadleaf plot ([*Benchmarks > Tree detection*](../benchmarks/trees.md#circles-full-of-points)).
+Unlike `min_arc_deg` it does not penalise a stem seen from one side.
 
 `trees.dbh_profile(cloud, (t.x, t.y))` measures the stem diameter at a
 series of heights (a taper curve). `trees.fit_circle` and

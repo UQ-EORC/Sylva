@@ -6,7 +6,7 @@
 
 use rayon::prelude::*;
 
-use crate::util::spatial::{first_in_voxel, min_corner, voxel_groups, KdTree};
+use crate::util::spatial::{best_in_voxel, first_in_voxel, min_corner, voxel_groups, KdTree};
 use crate::{Point, PointCloud};
 
 /// Simple xorshift RNG so results are reproducible without extra deps.
@@ -74,6 +74,58 @@ pub fn voxel_downsample_indices(points: &[Point], voxel_size: f64) -> Vec<usize>
 /// at the cloud's minimum corner; a fixed origin puts every cloud on one grid.
 pub fn voxel_downsample_indices_at(points: &[Point], origin: &Point, voxel_size: f64) -> Vec<usize> {
     first_in_voxel(points, 0..points.len(), origin, voxel_size)
+}
+
+/// Voxel thinning that keeps, in each voxel, the point with the highest
+/// entry of `values` (one per point) instead of the first: the strongest
+/// return of each voxel with the reflectance, say, or the least distorted
+/// one with the negated pulse deviation. `origin` is a corner of the grid
+/// (the cloud's minimum corner when `None`). Sorted indices; ties, and
+/// voxels without a finite value, keep their first point.
+///
+/// A return from the full footprint on a solid surface is stronger than one
+/// from the edge of a stem or from a twig that fills part of the beam, so
+/// the strongest return of a voxel is the one most likely to lie on the
+/// surface (the thinning rule of the LIS Pro 3D forestry workflow).
+pub fn voxel_downsample_indices_by(points: &[Point], values: &[f64], origin: Option<&Point>, voxel_size: f64) -> Vec<usize> {
+    assert_eq!(points.len(), values.len(), "one value per point");
+    let corner = origin.copied().unwrap_or_else(|| min_corner(points));
+    best_in_voxel(points, values, &corner, voxel_size)
+}
+
+/// Point weights in `[0, 1]` from the radiometric attributes of the returns:
+/// how far each return looks like one from a solid surface.
+///
+/// * `reflectance`: values with a `(low, high)` range. The factor is 0 at or
+///   below `low`, 1 at or above `high` and linear between.
+/// * `deviation`: the pulse shape deviation with a `(low, high)` range. The
+///   factor is 1 at or below `low`, 0 at or above `high` and linear between.
+///
+/// The weight is `floor + (1 - floor) * product of the factors`; a missing
+/// attribute, and a NaN value, contributes a factor of 1. At the wavelength
+/// of a near-infrared scanner bark returns more than foliage, and an echo
+/// from several small surfaces is misshapen where one from a single surface
+/// is not, so the weight is a confidence that a point is wood for
+/// [`crate::qsm::weighted`]. Both ranges belong to the instrument, the
+/// export and the stand, and have no default.
+pub fn radiometric_weights(n: usize, reflectance: Option<(&[f64], f64, f64)>, deviation: Option<(&[f64], f64, f64)>, floor: f64) -> Vec<f64> {
+    // 0 at or below `lo`, 1 at or above `hi`; a NaN gives 1.
+    let rising = |v: f64, lo: f64, hi: f64| {
+        if v.is_nan() || v >= hi {
+            1.0
+        } else if v <= lo {
+            0.0
+        } else {
+            (v - lo) / (hi - lo)
+        }
+    };
+    (0..n)
+        .map(|i| {
+            let r = reflectance.map_or(1.0, |(v, lo, hi)| rising(v[i], lo, hi));
+            let d = deviation.map_or(1.0, |(v, lo, hi)| rising(-v[i], -hi, -lo));
+            floor + (1.0 - floor) * r * d
+        })
+        .collect()
 }
 
 /// Random subsample of `n` points (without replacement), in original order.
@@ -341,6 +393,45 @@ mod tests {
         assert_eq!(crop_cylinder_mask(&p, 0.0, 0.0, 3.0, 0.0, 2.0), vec![true, false, true, false]);
         assert_eq!(range_mask(&p, [0.0, 0.0, 1.0], 1.0, 1.5), vec![false, false, true, true]);
         assert_eq!(range_mask(&p, [0.0, 0.0, 0.0], 2.0, 2.5), vec![false, false, true, true]);
+    }
+}
+
+#[cfg(test)]
+mod radiometric_tests {
+    use super::*;
+
+    #[test]
+    fn the_strongest_return_of_each_voxel_is_kept() {
+        // Two voxels of 1 m: points 0-2 in the first, 3-4 in the second.
+        let pts = [[0.1, 0.1, 0.1], [0.5, 0.5, 0.5], [0.9, 0.2, 0.3], [1.5, 0.5, 0.5], [1.2, 0.1, 0.9]];
+        let refl = [-12.0, -3.0, -8.0, f64::NAN, -20.0];
+        assert_eq!(voxel_downsample_indices_by(&pts, &refl, None, 1.0), vec![1, 4]);
+        // The lowest of a value is the highest of its negative; ties keep the first.
+        let dev = [2.0, 2.0, 5.0, 1.0, 1.0];
+        let neg: Vec<f64> = dev.iter().map(|d| -d).collect();
+        assert_eq!(voxel_downsample_indices_by(&pts, &neg, None, 1.0), vec![0, 3]);
+        // No finite value in a voxel: its first point, as plain thinning gives.
+        assert_eq!(voxel_downsample_indices_by(&pts, &[f64::NAN; 5], None, 1.0), voxel_downsample_indices(&pts, 1.0));
+        // A grid corner moved by half a voxel divides the points otherwise:
+        // point 0 alone, points 1, 2 and 4 together, point 3 (no value) alone.
+        assert_eq!(voxel_downsample_indices_by(&pts, &refl, Some(&[-0.5, 0.0, 0.0]), 1.0), vec![0, 1, 3]);
+    }
+
+    #[test]
+    fn weights_rise_with_reflectance_and_fall_with_deviation() {
+        let refl = [-20.0, -10.0, -7.5, -5.0, 0.0, f64::NAN];
+        let dev = [0.0, 0.0, 0.0, 15.0, 30.0, 0.0];
+        let w = radiometric_weights(6, Some((&refl, -10.0, -5.0)), None, 0.0);
+        assert_eq!(w, vec![0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
+        let w = radiometric_weights(6, Some((&refl, -10.0, -5.0)), Some((&dev, 10.0, 20.0)), 0.0);
+        assert_eq!(w, vec![0.0, 0.0, 0.5, 0.5, 0.0, 1.0]);
+        // A floor keeps every point in the fit a little.
+        let w = radiometric_weights(6, Some((&refl, -10.0, -5.0)), None, 0.2);
+        assert!((w[0] - 0.2).abs() < 1e-12 && (w[2] - 0.6).abs() < 1e-12 && w[3] == 1.0);
+        // No attribute: every point counts in full.
+        assert_eq!(radiometric_weights(3, None, None, 0.0), vec![1.0; 3]);
+        // Equal ends make a threshold.
+        assert_eq!(radiometric_weights(6, Some((&refl, -7.5, -7.5)), None, 0.0), vec![0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
     }
 }
 

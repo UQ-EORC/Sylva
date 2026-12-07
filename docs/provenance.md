@@ -56,6 +56,24 @@ original.
   **`qsm.wood_points`** starts from the path-frequency cue of
   [Vicari et al. (2019)](references.md).
 
+- **`trees.detect_stems(max_interior=...)`**, **`filters.voxel_downsample`**
+  with `method="max"` or `"min"`, and **`leaves.radiometric_weights`**
+  take their ideas from the documented forestry workflow of
+  [LIS Pro 3D](references.md) (Laserdata GmbH), a closed-source program:
+  a stem circle is judged by the points that lie inside it, a cloud is
+  thinned to the strongest return of each voxel, and points are filtered
+  and weighted by their reflectance and pulse deviation. Nothing of that
+  program was seen but its tutorials; the code, the way a stem is judged
+  from its circles and the form of the weights are Sylva's.
+- **`QSM.merchantable_volume`** applies the definition of merchantable
+  volume by which [Vandendaele et al. (2026)](references.md) took volumes
+  from cylinder models with the R package
+  [arbor](https://github.com/r-lidar/arbor) (`qsm_merchantable`): the wood
+  to the last cylinder that reaches a small-end diameter, without the
+  pieces under a minimum length. The stump is cut by height, a cylinder
+  across it divided, where that script cuts whole cylinders by distance
+  along the stem.
+
 ## Implemented from published methods
 
 Written from the papers, without another implementation as the source.

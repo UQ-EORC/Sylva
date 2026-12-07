@@ -191,6 +191,65 @@ candidates that survive pruning: +0.006 overall, 7 runs up and 7 down. The
 99th height percentile in place of the top point, and CSF ground in place
 of PMF: no difference beyond the run-to-run range.
 
+## Circles full of points
+
+`detect_stems(max_interior=...)`, added after version 2.3.0, drops a
+candidate when too many of the points at its circles lie inside them. A
+laser does not see into a stem, so of the points of a layer on a circle
+(within `ransac_tolerance` of it) or inside it, the share inside should be
+near zero; a circle fitted through a shrub or a clump of foliage has points
+all the way across. The share is counted on every point of the layer,
+before the prefilter, and a stem takes the median over its circles. The
+test of solid stems against clutter is that of the stem detection of LIS
+Pro 3D (its "goodness of fit"; [references](../references.md)); the code
+and the way a stem is judged from its circles are Sylva's.
+
+The share does separate the candidates. Over the four plots, by what a
+candidate is:
+
+| Plot | stems of reference trees: median, share above 0.5 | other candidates on a reference tree | candidates on no reference tree |
+|---|---|---|---|
+| Litchfield | 0.02, 1.7 % of 121 | 0.15, 13 % of 39 | 0.31, 36 % of 250 |
+| Robson Creek | 0.01, 5.3 % of 131 | 0.02, 11 % of 27 | 0.07, 19 % of 410 |
+| Wytham | 0.07, 6.2 % of 145 | 0.23, 16 % of 131 | 0.40, 37 % of 236 |
+| Ofental | 0.07, 13 % of 68 | 0.38, 45 % of 77 | 0.48, 45 % of 183 |
+
+("Stem of a reference tree": the candidate nearest the tree's own points
+between 1.0 and 1.6 m, within 0.3 m. The candidates on no reference tree
+include the plot's edge trees, which the reference does not hold.)
+
+It does not improve the benchmark. As four paired runs of each plot, pruned
+at 3 m, against the defaults:
+
+| Plot | F1: off, 0.5, 0.3 | trees found: off, 0.5, 0.3 | spurious trees: off, 0.5, 0.3 |
+|---|---|---|---|
+| Litchfield | 0.977, 0.969, 0.959 | 124.0, 121.8, 119.5 | 2.8, 2.5, 2.8 |
+| Robson Creek | 0.665, 0.671, 0.662 | 111.5, 110.0, 107.2 | 74.8, 69.2, 67.5 |
+| Wytham | 0.856, 0.829, 0.810 | 148.5, 139.5, 131.2 | 18.5, 17.0, 13.0 |
+| Ofental | 0.671, 0.702, 0.716 | 64.8, 64.0, 61.5 | 39.2, 29.2, 21.2 |
+
+At 0.5 the mean change in F1 over the sixteen runs is 0.000 (seven up, nine
+down); at 5 m pruning it is −0.009. The reference-tree stems that fail the
+limit are not stems that were measured badly but circles that are not the
+stem at all: their DBH has a median of 0.22, 0.58, 0.45 and 0.29 m on the
+four plots, where the stems that pass have 0.09, 0.09, 0.16 and 0.14 m, and
+they span four layers where the others span five to eleven. Each is a wide
+circle through the low branches or the foliage of a tree whose stem gave no
+chain of its own, and it is still a seed in the right place: the
+segmentation needs a position, not a diameter. Dropping it loses the tree.
+Counting the share on a thinner slab of each layer (5 or 10 cm instead of
+30 cm), which would have helped had the cause been leaning stems smeared
+across a layer, leaves these shares where they are.
+
+So `max_interior` stays off. It is a setting for a stem map or a DBH table,
+where a circle that is full of points is a wrong diameter, and for stands
+like Ofental, where it gains about what `min_arc_deg=130` gains (F1 +0.03
+against +0.04) and costs less on the other plots (−0.01, +0.01 and −0.03
+against −0.10, −0.07 and −0.10). The trees that remain take more of the understorey
+(*understorey taken* +0.05, +0.04, −0.01 and +0.11), as with any setting
+that removes candidates. The share of each stem is in
+`Tree.extra["interior"]` for inspection.
+
 ## The angle penalty and how well the plot is sampled
 
 This section is about the edge cost of versions up to 1.1.0, which the

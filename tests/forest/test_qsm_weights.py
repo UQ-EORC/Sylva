@@ -153,3 +153,32 @@ def test_wood_confidence_scores():
     empty = PointCloud(np.zeros((0, 3)))
     mask, conf = leaves.classify_leaf_wood(empty, return_scores=True)
     assert len(mask) == len(conf) == 0
+
+
+def test_radiometric_weights_follow_reflectance_and_deviation():
+    cloud, is_wood, true_volume = _sheathed_stem()
+    rng = np.random.default_rng(1)
+    # Bark near -3 dB, foliage near -11 dB; a tenth of the foliage echoes misshapen.
+    refl = np.where(is_wood, rng.normal(-3.0, 1.0, len(cloud)), rng.normal(-11.0, 1.5, len(cloud)))
+    dev = np.where(~is_wood & (rng.uniform(size=len(cloud)) < 0.1), 25.0, 2.0)
+    tree = PointCloud(cloud.xyz, {"reflectance": refl.astype(np.float32), "deviation": dev.astype(np.uint16)})
+    w = leaves.radiometric_weights(tree, reflectance=(-9.0, -5.0))
+    assert w.shape == (len(tree),) and w.min() == 0.0 and w.max() == 1.0
+    assert w[is_wood].mean() > 0.95 and w[~is_wood].mean() < 0.05
+    np.testing.assert_allclose(w, np.clip((refl.astype(np.float32) + 9.0) / 4.0, 0.0, 1.0), atol=1e-12)
+    # The deviation multiplies in, and a floor lifts every weight.
+    both = leaves.radiometric_weights(tree, reflectance=(-9.0, -5.0), deviation=(10.0, 20.0))
+    assert (both <= w).all() and (both[dev > 20] == 0).all() and (both[dev < 10] == w[dev < 10]).all()
+    lifted = leaves.radiometric_weights(tree, reflectance=(-9.0, -5.0), floor=0.2)
+    np.testing.assert_allclose(lifted, 0.2 + 0.8 * w)
+    # As QSM weights they see through the foliage, as hand-set weights do.
+    model = qsm.build_qsm(tree, base_xy=(0.0, 0.0), weights=w, min_snr=0.0)
+    assert model.total_volume == pytest.approx(true_volume, rel=0.1)
+    with pytest.raises(ValueError, match="range"):
+        leaves.radiometric_weights(tree)
+    with pytest.raises(ValueError, match="low to high"):
+        leaves.radiometric_weights(tree, reflectance=(-5.0, -9.0))
+    with pytest.raises(ValueError, match="no attribute"):
+        leaves.radiometric_weights(tree, deviation=(10.0, 20.0), deviation_attr="pulse_shape")
+    with pytest.raises(ValueError, match="floor"):
+        leaves.radiometric_weights(tree, reflectance=(-9.0, -5.0), floor=2.0)

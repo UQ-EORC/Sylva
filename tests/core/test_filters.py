@@ -107,3 +107,37 @@ def test_voxel_downsample_refuses_a_voxel_size_that_is_not_a_length(forest):
                 filters.voxel_downsample(forest, bad, **kwargs)
     with pytest.raises(ValueError, match="unknown method"):
         filters.voxel_downsample(forest, 0.5, method="mean")
+
+
+def test_voxel_downsample_keeps_the_strongest_return():
+    import pytest
+
+    # Its own generator: the session's stream feeds the tests that follow.
+    rng = np.random.default_rng(11)
+    xyz = rng.uniform(0, 2, (5000, 3))
+    refl = rng.normal(-8.0, 3.0, len(xyz)).astype(np.float32)
+    dev = rng.integers(0, 30, len(xyz)).astype(np.uint16)
+    cloud = PointCloud(xyz, {"reflectance": refl, "deviation": dev})
+    first = filters.voxel_downsample(cloud, 0.25)
+    best = filters.voxel_downsample(cloud, 0.25, method="max", attr="reflectance")
+    calm = filters.voxel_downsample(cloud, 0.25, method="min", attr="deviation")
+    # The same voxels, one point each, a point of the cloud with its attributes.
+    assert len(best) == len(calm) == len(first)
+    key = lambda c: {tuple(k) for k in np.floor((c.xyz - xyz.min(0)) / 0.25).astype(int)}
+    assert key(best) == key(calm) == key(first)
+    # Each kept point holds its voxel's extreme.
+    cell = np.floor((xyz - xyz.min(0)) / 0.25).astype(int)
+    for c, attr, values, pick in ((best, "reflectance", refl, max), (calm, "deviation", dev, min)):
+        for p, v in zip(c.xyz[:50], c.attrs[attr][:50]):
+            same = (cell == np.floor((p - xyz.min(0)) / 0.25).astype(int)).all(axis=1)
+            assert v == pick(values[same])
+    assert best.attrs["reflectance"].mean() > first.attrs["reflectance"].mean()
+    assert calm.attrs["deviation"].mean() < first.attrs["deviation"].mean()
+    # A grid corner works as it does for the first point.
+    at = filters.voxel_downsample(cloud, 0.25, method="max", attr="reflectance", origin=(0, 0, 0))
+    assert len(at) == len(filters.voxel_downsample(cloud, 0.25, origin=(0, 0, 0)))
+    for kw, match in (({"method": "max"}, "attr"), ({"attr": "reflectance"}, "attr"),
+                      ({"method": "max", "attr": "amplitude"}, "no attribute"),
+                      ({"method": "centroid", "attr": "reflectance"}, "attr")):
+        with pytest.raises(ValueError, match=match):
+            filters.voxel_downsample(cloud, 0.25, **kw)

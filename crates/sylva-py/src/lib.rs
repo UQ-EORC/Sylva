@@ -735,6 +735,46 @@ fn voxel_downsample_indices<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, vo
     Ok(idx.into_iter().map(|i| i as i64).collect::<Vec<_>>().into_pyarray(py))
 }
 
+/// Voxel thinning that keeps the point with the highest `values` entry of each voxel.
+#[pyfunction]
+#[pyo3(signature = (xyz, values, voxel_size, origin=None))]
+fn voxel_downsample_indices_by<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, values: PyReadonlyArray1<f64>, voxel_size: f64, origin: Option<(f64, f64, f64)>) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    let p = xyz_from_py(xyz)?;
+    let v = values.as_array().to_vec();
+    same_len("values", v.len(), p.len())?;
+    positive("voxel_size", voxel_size)?;
+    let o = origin.map(|(x, y, z)| [x, y, z]);
+    let idx = py.detach(|| filters::voxel_downsample_indices_by(&p, &v, o.as_ref(), voxel_size));
+    Ok(idx.into_iter().map(|i| i as i64).collect::<Vec<_>>().into_pyarray(py))
+}
+
+/// Point weights from reflectance and pulse deviation (`filters::radiometric_weights`).
+#[pyfunction]
+#[pyo3(signature = (n, reflectance=None, reflectance_range=None, deviation=None, deviation_range=None, floor=0.0))]
+fn radiometric_weights<'py>(py: Python<'py>, n: usize, reflectance: Option<PyReadonlyArray1<f64>>, reflectance_range: Option<(f64, f64)>, deviation: Option<PyReadonlyArray1<f64>>, deviation_range: Option<(f64, f64)>, floor: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let take = |name: &str, values: Option<PyReadonlyArray1<f64>>, range: Option<(f64, f64)>| -> PyResult<Option<(Vec<f64>, f64, f64)>> {
+        match (values, range) {
+            (Some(v), Some((lo, hi))) => {
+                let v = v.as_array().to_vec();
+                same_len(name, v.len(), n)?;
+                if !(lo <= hi) {
+                    return Err(PyValueError::new_err(format!("the {name} range must run from low to high, got ({lo}, {hi})")));
+                }
+                Ok(Some((v, lo, hi)))
+            }
+            (None, None) => Ok(None),
+            _ => Err(PyValueError::new_err(format!("{name} needs both its values and its range"))),
+        }
+    };
+    let r = take("reflectance", reflectance, reflectance_range)?;
+    let d = take("deviation", deviation, deviation_range)?;
+    if !(0.0..=1.0).contains(&floor) {
+        return Err(PyValueError::new_err("floor is a weight between 0 and 1"));
+    }
+    let w = filters::radiometric_weights(n, r.as_ref().map(|(v, lo, hi)| (v.as_slice(), *lo, *hi)), d.as_ref().map(|(v, lo, hi)| (v.as_slice(), *lo, *hi)), floor);
+    Ok(w.into_pyarray(py))
+}
+
 #[pyfunction]
 fn voxel_centroids<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, voxel_size: f64) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let c = PointCloud::new(xyz_from_py(xyz)?);
@@ -1475,9 +1515,9 @@ fn fit_circle_ransac<'py>(py: Python<'py>, xy: PyReadonlyArray2<f64>, threshold:
 }
 
 #[pyfunction]
-#[pyo3(signature = (xyz, heights, slice_min=1.0, slice_max=5.0, slice_thickness=0.3, slice_step=0.25, reference_height=1.3, min_radius=0.015, max_radius=0.75, cluster_cell=0.06, min_cluster_points=12, max_cluster_extent=2.0, ransac_iterations=120, ransac_tolerance=0.02, max_circles_per_cluster=3, min_circle_inliers=10, min_coverage=0.12, min_arc_deg=0.0, max_circle_rmse=0.02, link_radius=0.2, link_radius_ratio=0.45, min_slices=3, max_lean_deg=25.0, link_radius_abs=0.02, prefilter=true, prefilter_k=16, prefilter_max_nz=0.6, prefilter_max_variation=0.15, seed=0, ransac_block=0, ransac_presample=false, recluster_wide=true, cluster_grid_at_slice_min=false, band_top_inclusive=false, shared_rng=false, taper_weight_power=1.0, min_total_points=0, cluster_seeds=false))]
+#[pyo3(signature = (xyz, heights, slice_min=1.0, slice_max=5.0, slice_thickness=0.3, slice_step=0.25, reference_height=1.3, min_radius=0.015, max_radius=0.75, cluster_cell=0.06, min_cluster_points=12, max_cluster_extent=2.0, ransac_iterations=120, ransac_tolerance=0.02, max_circles_per_cluster=3, min_circle_inliers=10, min_coverage=0.12, min_arc_deg=0.0, max_circle_rmse=0.02, link_radius=0.2, link_radius_ratio=0.45, min_slices=3, max_lean_deg=25.0, link_radius_abs=0.02, prefilter=true, prefilter_k=16, prefilter_max_nz=0.6, prefilter_max_variation=0.15, seed=0, ransac_block=0, ransac_presample=false, recluster_wide=true, cluster_grid_at_slice_min=false, band_top_inclusive=false, shared_rng=false, taper_weight_power=1.0, min_total_points=0, cluster_seeds=false, max_interior=1.0))]
 #[allow(clippy::too_many_arguments)]
-fn detect_stems<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReadonlyArray1<f64>, slice_min: f64, slice_max: f64, slice_thickness: f64, slice_step: f64, reference_height: f64, min_radius: f64, max_radius: f64, cluster_cell: f64, min_cluster_points: usize, max_cluster_extent: f64, ransac_iterations: usize, ransac_tolerance: f64, max_circles_per_cluster: usize, min_circle_inliers: usize, min_coverage: f64, min_arc_deg: f64, max_circle_rmse: f64, link_radius: f64, link_radius_ratio: f64, min_slices: usize, max_lean_deg: f64, link_radius_abs: f64, prefilter: bool, prefilter_k: usize, prefilter_max_nz: f64, prefilter_max_variation: f64, seed: u64, ransac_block: usize, ransac_presample: bool, recluster_wide: bool, cluster_grid_at_slice_min: bool, band_top_inclusive: bool, shared_rng: bool, taper_weight_power: f64, min_total_points: usize, cluster_seeds: bool) -> PyResult<Bound<'py, PyList>> {
+fn detect_stems<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReadonlyArray1<f64>, slice_min: f64, slice_max: f64, slice_thickness: f64, slice_step: f64, reference_height: f64, min_radius: f64, max_radius: f64, cluster_cell: f64, min_cluster_points: usize, max_cluster_extent: f64, ransac_iterations: usize, ransac_tolerance: f64, max_circles_per_cluster: usize, min_circle_inliers: usize, min_coverage: f64, min_arc_deg: f64, max_circle_rmse: f64, link_radius: f64, link_radius_ratio: f64, min_slices: usize, max_lean_deg: f64, link_radius_abs: f64, prefilter: bool, prefilter_k: usize, prefilter_max_nz: f64, prefilter_max_variation: f64, seed: u64, ransac_block: usize, ransac_presample: bool, recluster_wide: bool, cluster_grid_at_slice_min: bool, band_top_inclusive: bool, shared_rng: bool, taper_weight_power: f64, min_total_points: usize, cluster_seeds: bool, max_interior: f64) -> PyResult<Bound<'py, PyList>> {
     let p = xyz_ref_from_py(&xyz)?;
     let h = slice_from_py(&heights);
     if h.len() != p.len() {
@@ -1487,7 +1527,10 @@ fn detect_stems<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyRea
     positive("slice_step", slice_step)?;
     positive("slice_thickness", slice_thickness)?;
     positive("cluster_cell", cluster_cell)?;
-    let params = sylva_rs::trees::stems::StemParams { slice_min, slice_max, slice_thickness, slice_step, reference_height, min_radius, max_radius, cluster_cell, min_cluster_points, max_cluster_extent, ransac_iterations, ransac_tolerance, max_circles_per_cluster, min_circle_inliers, min_coverage, min_arc_deg, max_circle_rmse, link_radius, link_radius_ratio, min_slices, max_lean_deg, link_radius_abs, prefilter, prefilter_k, prefilter_max_nz, prefilter_max_variation, seed, ransac_block, ransac_presample, recluster_wide, cluster_grid_at_slice_min, band_top_inclusive, shared_rng, taper_weight_power, min_total_points, cluster_seeds };
+    if !(0.0..=1.0).contains(&max_interior) {
+        return Err(PyValueError::new_err("max_interior is a share between 0 and 1"));
+    }
+    let params = sylva_rs::trees::stems::StemParams { slice_min, slice_max, slice_thickness, slice_step, reference_height, min_radius, max_radius, cluster_cell, min_cluster_points, max_cluster_extent, ransac_iterations, ransac_tolerance, max_circles_per_cluster, min_circle_inliers, min_coverage, min_arc_deg, max_circle_rmse, link_radius, link_radius_ratio, min_slices, max_lean_deg, link_radius_abs, prefilter, prefilter_k, prefilter_max_nz, prefilter_max_variation, seed, ransac_block, ransac_presample, recluster_wide, cluster_grid_at_slice_min, band_top_inclusive, shared_rng, taper_weight_power, min_total_points, cluster_seeds, max_interior };
     let found = py.detach(|| sylva_rs::trees::stems::detect_stems_full(p, h, &params));
     let list = PyList::empty(py);
     for s in &found {
@@ -1496,6 +1539,8 @@ fn detect_stems<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyRea
         d.set_item("z_ref", s.z)?;
         d.set_item("axis", s.axis.to_vec())?;
         d.set_item("coverage", s.coverage)?;
+        // Median share of the layer's points inside the stem's circles (NaN when not counted).
+        d.set_item("interior", s.interior)?;
         list.append(d)?;
     }
     Ok(list)
@@ -1824,6 +1869,25 @@ fn qsm_metrics<'py>(py: Python<'py>, cylinders: PyReadonlyArray2<f64>, crown_bra
     Ok(d)
 }
 
+/// Wood volume and length down to a small-end diameter (`qsm::metrics::merchantable_volume`).
+#[pyfunction]
+#[pyo3(signature = (cylinders, min_diameter, min_length=0.0, stump_height=0.0))]
+fn qsm_merchantable<'py>(py: Python<'py>, cylinders: PyReadonlyArray2<f64>, min_diameter: f64, min_length: f64, stump_height: f64) -> PyResult<Bound<'py, PyDict>> {
+    let q = qsm_from_rows(cylinders)?;
+    q.check().map_err(err)?;
+    if !(min_diameter >= 0.0 && min_length >= 0.0 && stump_height >= 0.0) {
+        return Err(PyValueError::new_err("min_diameter, min_length and stump_height must be zero or more"));
+    }
+    let m = qsm::metrics::merchantable_volume(&q, min_diameter, min_length, stump_height);
+    let d = PyDict::new(py);
+    d.set_item("total_volume", m.total_volume)?;
+    d.set_item("stem_volume", m.stem_volume)?;
+    d.set_item("branch_volume", m.branch_volume)?;
+    d.set_item("total_length", m.total_length)?;
+    d.set_item("stem_length", m.stem_length)?;
+    Ok(d)
+}
+
 #[pyfunction]
 fn qsm_branches<'py>(py: Python<'py>, cylinders: PyReadonlyArray2<f64>) -> PyResult<Bound<'py, PyDict>> {
     let q = qsm_from_rows(cylinders)?;
@@ -2085,6 +2149,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(shots_transform, m)?,
         wrap_pyfunction!(voxel_downsample_indices, m)?,
         wrap_pyfunction!(voxel_centroids, m)?,
+        wrap_pyfunction!(voxel_downsample_indices_by, m)?,
+        wrap_pyfunction!(radiometric_weights, m)?,
         wrap_pyfunction!(random_indices, m)?,
         wrap_pyfunction!(min_distance_indices, m)?,
         wrap_pyfunction!(statistical_outlier_mask, m)?,
@@ -2095,6 +2161,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(crown_shape, m)?,
         wrap_pyfunction!(qsm_metrics, m)?,
         wrap_pyfunction!(qsm_branches, m)?,
+        wrap_pyfunction!(qsm_merchantable, m)?,
         wrap_pyfunction!(pgap_histogram, m)?,
         wrap_pyfunction!(stem_noise, m)?,
         wrap_pyfunction!(euclidean_clusters, m)?,

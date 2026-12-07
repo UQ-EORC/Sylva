@@ -36,7 +36,7 @@ from . import _core
 from .pointcloud import PointCloud
 from .qsm import QSM
 
-__all__ = ["classify_leaf_wood", "LeafAngleDistribution", "leaf_angle_distribution",
+__all__ = ["classify_leaf_wood", "radiometric_weights", "LeafAngleDistribution", "leaf_angle_distribution",
            "LeafAreaGrid", "leaf_area_density", "LeafMesh", "LeafShape", "add_leaves", "write_tree_obj",
            "single_leaf_area", "default_leaf", "set_default_leaf"]
 
@@ -129,6 +129,89 @@ def classify_leaf_wood(cloud: PointCloud, voxel_size: float = 0.02, method: str 
         mask, confidence, _, _ = _core.classify_leaf_wood_scores(_xyz(cloud), float(voxel_size), **wood_params)
         return mask, confidence
     return _core.classify_leaf_wood(_xyz(cloud), float(voxel_size), **wood_params)
+
+
+def radiometric_weights(cloud: PointCloud, reflectance: tuple[float, float] | None = None,
+                        deviation: tuple[float, float] | None = None, floor: float = 0.0,
+                        reflectance_attr: str = "reflectance", deviation_attr: str = "deviation") -> np.ndarray:
+    """Point weights from the reflectance and the pulse deviation of the returns.
+
+    A confidence in ``[0, 1]`` that a return came from a solid surface, to
+    give :func:`sylva.qsm.build_qsm` as ``weights`` (or
+    :func:`sylva.qsm.build_plot` as ``wood``), alone or multiplied into the
+    scores of :func:`classify_leaf_wood`. At the wavelength of a
+    near-infrared scanner bark returns more than foliage, and an echo from
+    several small surfaces at once is misshapen where one from a single
+    surface is not.
+
+    Parameters
+    ----------
+    cloud
+        Points with the attributes named below.
+    reflectance
+        ``(low, high)`` in the unit of the attribute (dB for RIEGL): the
+        weight is 0 at or below ``low``, 1 at or above ``high`` and linear
+        between. ``None`` leaves the reflectance out.
+    deviation
+        ``(low, high)`` of the pulse shape deviation: the weight is 1 at or
+        below ``low``, 0 at or above ``high`` and linear between. ``None``
+        leaves it out.
+    floor
+        Smallest weight given (0-1): the result is ``floor + (1 - floor)``
+        times the product of the two factors, so that with a floor of 0.2 a
+        dark point still counts a fifth.
+    reflectance_attr, deviation_attr
+        Names of the attributes.
+
+    Returns
+    -------
+    numpy.ndarray
+        One weight per point. A NaN attribute value counts as 1 for its
+        factor.
+
+    Raises
+    ------
+    ValueError
+        If neither range is given, an attribute named by a given range is
+        missing, a range does not run from low to high, or ``floor`` is
+        outside 0-1.
+
+    Notes
+    -----
+    The ranges have no default, because they belong to the instrument, the
+    export and the stand: on two TERN plots the stems' median reflectance
+    was -17 dB (Litchfield, fire-scarred savanna, RIEGL VZ-2000i) and -2.5 dB
+    (Wombat, wet eucalypt forest, VZ-400i). Read them off the
+    plot: the reflectance of the points on stems below the crown gives
+    ``high`` (their lower quartile, say) and that of the foliage gives
+    ``low``. On those plots the reflectance told stem points from points
+    labelled leaf with an AUC of 0.78 and 0.87; the deviation, already cut at
+    12 in the export, told almost nothing (0.52 and 0.57). The use of the two
+    attributes follows the LIS Pro 3D forestry workflow, which filters and
+    weights points by them. A QSM takes a radius from a circle only when its
+    inliers have a mean weight of at least 0.5 (``min_mean_weight``), so a
+    range set too high leaves real stems unmeasured.
+
+    Examples
+    --------
+    >>> w = leaves.radiometric_weights(tree, reflectance=(-9.0, -4.5), floor=0.2)
+    >>> model = qsm.build_qsm(tree, weights=w)
+    """
+    if reflectance is None and deviation is None:
+        raise ValueError("give a reflectance range, a deviation range or both")
+
+    def values(name, given):
+        if given is None:
+            return None
+        if name not in cloud.attrs:
+            raise ValueError(f"the cloud has no attribute {name!r}")
+        return np.ascontiguousarray(cloud.attrs[name], dtype=float)
+
+    def pair(given):
+        return None if given is None else (float(given[0]), float(given[1]))
+
+    return _core.radiometric_weights(len(cloud), values(reflectance_attr, reflectance), pair(reflectance),
+                                     values(deviation_attr, deviation), pair(deviation), float(floor))
 
 
 @dataclass

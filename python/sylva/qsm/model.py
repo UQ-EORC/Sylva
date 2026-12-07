@@ -309,6 +309,56 @@ class QSM:
         """
         return _core.qsm_volume_above(self.cylinders, float(z))
 
+    def merchantable_volume(self, min_diameter: float = 0.07, min_length: float = 0.0,
+                            stump_height: float = 0.0) -> dict:
+        """Wood volume down to a small-end diameter (merchantable or coarse wood).
+
+        The wood is followed along every path from the base to the last
+        cylinder whose diameter still reaches ``min_diameter``, so a thin
+        section between two thick ones does not end a log. What lies below
+        ``stump_height`` is left out, and so is any branch (one ``branch_id``
+        chain) with less than ``min_length`` of wood counted.
+
+        Parameters
+        ----------
+        min_diameter
+            Small-end diameter (m): 0.07 is the usual limit of coarse wood
+            (Derbholz), 0.09 that of the merchantable volumes of
+            Vandendaele et al. (2026).
+        min_length
+            Shortest piece counted (m); 0 counts every piece.
+        stump_height
+            Height above the model's base (m) below which nothing is counted;
+            a cylinder across it counts by the share of its axis above it. The
+            base is the start of the lowest root cylinder, so for a cloud cut
+            above the ground take the height of the cut off the stump height.
+
+        Returns
+        -------
+        dict
+            ``total_volume``, ``stem_volume`` (branch order 0) and
+            ``branch_volume`` (m³); ``total_length`` and ``stem_length`` (m),
+            the last being the stem from the stump to the diameter limit.
+
+        Notes
+        -----
+        The diameter and length rules are those by which the merchantable
+        volumes of the destructive data set of Vandendaele et al. (2026) were
+        taken from cylinder models (``qsm_merchantable`` of the R package
+        arbor, with a 9 cm small end and pieces of at least 1 m), so a model
+        can be compared with volumes measured to that definition. Radii that
+        were not measured are filled in from the taper and the load a section
+        carries; where that puts a branch either side of the limit, the
+        volume to the limit depends on the fill and not on the points.
+
+        Examples
+        --------
+        >>> m = model.merchantable_volume(0.09, min_length=1.0, stump_height=0.3)
+        >>> m["total_volume"], m["stem_volume"], m["branch_volume"]
+        """
+        return _core.qsm_merchantable(np.ascontiguousarray(self.cylinders, dtype=float), float(min_diameter),
+                                      float(min_length), float(stump_height))
+
     def above(self, z: float) -> QSM:
         """The model above a horizontal plane, cutting cylinders that cross it.
 

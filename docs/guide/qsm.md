@@ -298,6 +298,36 @@ b["order"], b["length"], b["base_radius"], b["insertion_angle"], b["zenith"]
   radius was fitted to points; the rest comes from the taper and pipe-model
   priors. It is a quality flag for the model itself.
 
+`QSM.merchantable_volume(min_diameter)` gives the wood down to a small-end
+diameter: the merchantable volume of an inventory, or the coarse wood of a
+tree.
+
+```python
+m = model.merchantable_volume(0.09, min_length=1.0, stump_height=0.3)
+m["total_volume"], m["stem_volume"], m["branch_volume"]   # m³
+m["total_length"], m["stem_length"]                        # m; the stem from stump to limit
+```
+
+- The wood is followed along every path from the base to the last cylinder
+  whose diameter still reaches the limit. A thin section with thick wood
+  beyond it (a radius filled in low, a hollow) does not end a log.
+- `stump_height` leaves out what lies below that height above the model's
+  base; a cylinder across it counts by the share of its axis above. For a
+  cloud that starts above the ground, take that off the stump height.
+- `min_length` leaves out any branch with less than that length of wood
+  counted, a piece too short to be a log.
+- The diameter and length rules are those by which the merchantable volumes
+  of the destructive set of [Vandendaele et al. (2026)](../references.md)
+  were taken from cylinder models (9 cm, 1 m; `qsm_merchantable` of the R
+  package arbor). On Sylva's models of that set's 98 trees the two
+  implementations agree to 10⁻¹⁴ m³ without a stump. They differ at the
+  stump, which the data set's script cuts by whole cylinders: there the
+  volume comes out 1.5 % lower than with the cut at the stump height.
+- Radii that were not measured come from the taper and from the length a
+  section carries. Where a branch is near the limit and was not measured,
+  the volume to the limit rests on that fill; `measured_volume_fraction`
+  says how much of the model that is.
+
 Against the 20 synthetic trees with exact wood meshes (simulated leaf-off
 scans, eight positions; measured with version 1.1.0, before the cylinder
 stage was rewritten):
@@ -447,6 +477,63 @@ weighted model is within 10 % of the true volume where the unweighted one
 is over 30 % above it. Binary labels are the way to bring in a better
 classification than Sylva's, manual labels for instance; the graph-based
 labels, though more accurate as labels, drop wood the QSM needs.
+
+### Weights from reflectance and pulse deviation
+
+A scanner records more than a position. At the wavelength of a
+near-infrared instrument bark returns more than foliage, and an echo from
+several small surfaces at once is misshapen (RIEGL's `deviation`) where one
+from a single surface is not. `leaves.radiometric_weights` turns the two
+attributes into a weight per point, to use as above:
+
+```python
+w = leaves.radiometric_weights(tree, reflectance=(-9.0, -4.5), floor=0.2)
+model = qsm.build_qsm(tree, weights=w)
+
+# Or beside the geometry: the classifier's confidence times the radiometric weight.
+_, confidence = leaves.classify_leaf_wood(tree, method="paths", scale_radius=0.0, return_scores=True)
+model = qsm.build_qsm(tree, weights=confidence * w)
+```
+
+The weight is 0 at or below the low end of the reflectance range, 1 at or
+above the high end and linear between (for `deviation=(low, high)` the
+other way round), and `floor` keeps the darkest point counting a little.
+The use of the two attributes follows the forestry workflow of LIS Pro 3D
+([references](../references.md)), which filters and weights by them.
+
+The ranges have no default, because they belong to the instrument, the
+export and the stand, and a range read off another plot can leave a model
+with no measured stem (a circle needs a mean weight of 0.5,
+`min_mean_weight`). On two TERN plots, joining each scan's attributes to
+the geometric leaf/wood labels of the plot's trees:
+
+| | Litchfield (savanna, fire-scarred stems; RIEGL VZ-2000i) | Wombat (wet eucalypt forest; VZ-400i) |
+|---|---|---|
+| reflectance of stem points, 0.5–3 m: lower quartile, median | −20.0, −16.7 dB | −4.6, −2.5 dB |
+| reflectance of points labelled leaf: median | −20.6 dB | −8.8 dB |
+| stem points against leaf-labelled points, AUC of the reflectance | 0.78 | 0.87 |
+| the same for the deviation | 0.52 | 0.57 |
+| kept at the stems' lower quartile: stem points, leaf-labelled points | 75 %, 39 % | 75 %, 8 % |
+
+(Three scans at Litchfield and one at Wombat, 4.4 and 2.2 million tree
+points. The labels are Sylva's own geometric ones and not a ground truth;
+the stem points, below the crown, are close to one. The exports had already
+been cut at a deviation of 12.) The threshold of −7 dB that suits one
+published example would remove every tree point of the Litchfield scans,
+and the two plots' stems are 14 dB apart. So:
+
+- read the range off the plot: the reflectance of the points on the stems
+  below the crown gives the high end (their lower quartile, say), that of
+  the foliage the low end;
+- expect the reflectance to help where bark is bright against the foliage
+  (Wombat) and little where it is not (Litchfield);
+- do not expect the deviation to add much to an export already filtered by
+  it.
+
+No destructive data set at hand carries these attributes, so what the
+weights do to volume is not measured. The table above on weighting applies:
+weights act where a radius is measured, and a QSM is hurt more by missing
+wood than by stray leaves.
 
 ## How fine does the cloud have to be?
 

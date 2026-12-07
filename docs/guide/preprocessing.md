@@ -9,11 +9,36 @@ dominate anything that counts points. Thin before processing:
 |---|---|---|
 | `filters.voxel_downsample(c, 0.01)` | first point per voxel, attributes kept | general thinning, fastest |
 | `filters.voxel_downsample(c, 0.01, "centroid")` | voxel centroids, no attributes | smoothing noise |
+| `filters.voxel_downsample(c, 0.01, "max", attr="reflectance")` | the strongest return of each voxel (`"min"`: the lowest value), attributes kept | preferring full-footprint returns (below) |
 | `filters.min_distance_subsample(c, 0.01)` | points at least `d` apart, no grid pattern | normals, segmentation |
 | `filters.random_subsample(c, fraction=0.1, seed=0)` | random share, reproducible | quick looks, tests |
 
 Typical spacings: 1 cm for stems and QSMs, 2–5 cm for ground filtering and
 ICP, and 5–10 cm for plot overviews.
+
+`method="max"` and `"min"` keep, in each voxel, the point with the highest
+or lowest value of an attribute instead of the first in file order. A
+return from the whole footprint on a solid surface is stronger than one
+from the edge of a stem or from a twig that fills part of the beam, so the
+strongest return of a voxel should be the one most likely to lie on a
+surface; LIS Pro 3D's forestry workflow thins this way
+([references](../references.md)). Measured on three TERN plots (sixteen
+scans of each merged over a 30 m square, 39 to 151 million points, RIEGL
+VZ-2000i and VZ-400i), it changes little. Stems detected on the cloud
+thinned each way, paired by position, well-supported stems only:
+
+| Plot | scatter about the stem circles, first point (median) | change with the strongest return, at 1 cm and at 2 cm | DBH change |
+|---|---|---|---|
+| Litchfield | 7.0 mm | +0.07, +0.26 mm | −0.5, −1.1 mm |
+| Wombat | 8.1 mm | −0.01, −0.01 mm | −0.5, −1.2 mm |
+| Tumbarumba | 8.0 mm | +0.05, −0.12 mm | −0.7, −0.1 mm |
+
+The lowest pulse deviation (`"min"`, `attr="deviation"`) does the same
+within 0.15 mm. At 1 to 2 cm a voxel holds few returns to choose between
+(the mean reflectance of the thinned cloud rises by 0.3 to 0.7 dB), and the
+first point in file order comes from one scan where the strongest may come
+from any, which mixes the scans' registration errors. Use it where the
+choice is wider: coarser voxels, or scans with many partial returns.
 
 ## Cropping and noise
 

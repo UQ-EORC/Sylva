@@ -654,3 +654,29 @@ def test_foliage_on_a_branch_is_not_measured():
     labels = np.zeros(len(cloud), int)
     plot = qsm.build_plot(cloud, labels, wood=False, voxel_size=0.0, spacing_scale=0.0, min_snr=0.0, noise_ratio=0.0)
     assert np.isclose(plot.models[0].total_volume, loose.total_volume)
+
+
+def test_merchantable_volume_runs_to_the_small_end_diameter():
+    # A 10 m stem in 1 m cylinders, 40 cm at the base to 22 cm at the top,
+    # and a branch of two 1 m cylinders (10 cm, then 8 cm) from 6 m up.
+    rows = [[0, 0, k, 0, 0, 1, 1.0, 0.2 - 0.01 * k, k - 1, 0, 0, 10] for k in range(10)]
+    rows += [[0, 0, 6, 1, 0, 0, 1.0, 0.05, 5, 1, 1, 10], [1, 0, 6, 1, 0, 0, 1.0, 0.04, 10, 1, 1, 10]]
+    model = qsm.QSM(np.array(rows, dtype=float))
+    stem = sum(np.pi * (0.2 - 0.01 * k) ** 2 for k in range(10))
+    m = model.merchantable_volume(0.09)
+    assert m["stem_volume"] == pytest.approx(stem) and m["branch_volume"] == pytest.approx(np.pi * 0.05**2)
+    assert m["total_volume"] == pytest.approx(m["stem_volume"] + m["branch_volume"])
+    assert (m["total_length"], m["stem_length"]) == pytest.approx((11.0, 10.0))
+    # A piece under 1.5 m is not a log; a 0.5 m stump takes half a cylinder.
+    assert model.merchantable_volume(0.09, min_length=1.5)["branch_volume"] == pytest.approx(0.0)
+    assert model.merchantable_volume(0.09, stump_height=0.5)["stem_volume"] == pytest.approx(stem - 0.5 * np.pi * 0.2**2)
+    # To 25 cm the stem ends 8 m up, and a thin section lower down does not end it sooner.
+    assert model.merchantable_volume(0.25)["stem_length"] == pytest.approx(8.0)
+    thin = np.array(rows, dtype=float)
+    thin[3, 7] = 0.05
+    assert qsm.QSM(thin).merchantable_volume(0.25)["stem_length"] == pytest.approx(8.0)
+    # No limit: the whole model. A limit nothing reaches: nothing.
+    assert model.merchantable_volume(0.0)["total_volume"] == pytest.approx(model.total_volume)
+    assert model.merchantable_volume(1.0)["total_volume"] == 0.0
+    with pytest.raises(ValueError, match="zero or more"):
+        model.merchantable_volume(-0.1)

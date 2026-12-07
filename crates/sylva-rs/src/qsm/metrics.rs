@@ -426,6 +426,100 @@ pub fn tree_metrics(qsm: &Qsm, crown_branch_length: f64, crown_slice: f64) -> Tr
     }
 }
 
+/// The wood of a model down to a small-end diameter ([`merchantable_volume`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Merchantable {
+    /// Volume of all the wood counted (m3).
+    pub total_volume: f64,
+    /// The part of it in the stem, branch order 0 (m3).
+    pub stem_volume: f64,
+    /// The part of it in the branches, order 1 and above (m3).
+    pub branch_volume: f64,
+    /// Length of all the wood counted (m).
+    pub total_length: f64,
+    /// Length of the stem counted (m): the stem from the stump to where it
+    /// falls below the diameter limit.
+    pub stem_length: f64,
+}
+
+/// Wood volume down to a small-end diameter: the merchantable volume of
+/// forest mensuration, or the coarse wood of a tree.
+///
+/// 1. A cylinder counts when its diameter is at least `min_diameter` (m), or
+///    when a cylinder further out on any path through it is: the wood is
+///    followed along each path to the last place it still reaches the limit,
+///    so a thin section between two thick ones (a radius filled in low, a
+///    hollow) does not end the log.
+/// 2. With `stump_height` above zero, what lies lower than that height above
+///    the base (the lowest root cylinder's start) is left out; a cylinder
+///    crossing the height counts by the share of its axis above it.
+/// 3. With `min_length` above zero, a branch (one `branch_id` chain) whose
+///    counted length is shorter than that many metres is left out: a piece
+///    too short to be a log.
+///
+/// Rules 1 and 3 are those by which the merchantable volumes of the
+/// destructive data set of Vandendaele et al. (2026) were taken from cylinder
+/// models (`qsm_merchantable` of the R package arbor, a 9 cm small end and
+/// pieces of at least 1 m), so that a model can be compared with volumes
+/// measured to that definition. The stump is cut here by height above the
+/// base and a cylinder across it divided; there it is cut by distance along
+/// the stem, whole cylinders at a time.
+pub fn merchantable_volume(qsm: &Qsm, min_diameter: f64, min_length: f64, stump_height: f64) -> Merchantable {
+    let cyl = &qsm.cylinders;
+    let none = Merchantable { total_volume: 0.0, stem_volume: 0.0, branch_volume: 0.0, total_length: 0.0, stem_length: 0.0 };
+    if cyl.is_empty() {
+        return none;
+    }
+    // 1. Thick cylinders and everything between them and the base.
+    let mut keep = vec![false; cyl.len()];
+    for i in 0..cyl.len() {
+        if 2.0 * cyl[i].radius >= min_diameter {
+            let mut j = i as i64;
+            while j >= 0 && !keep[j as usize] {
+                keep[j as usize] = true;
+                j = cyl[j as usize].parent;
+            }
+        }
+    }
+    // 2. Share of each cylinder above the stump.
+    let base_z = cyl.iter().filter(|c| c.parent < 0).map(|c| c.start[2]).fold(f64::INFINITY, f64::min);
+    let cut = base_z + stump_height;
+    let share = |c: &Cylinder| -> f64 {
+        if stump_height <= 0.0 {
+            return 1.0;
+        }
+        let (z0, z1) = (c.start[2], c.end()[2]);
+        let (lo, hi) = (z0.min(z1), z0.max(z1));
+        if hi <= cut {
+            0.0
+        } else if lo >= cut {
+            1.0
+        } else {
+            (hi - cut) / (hi - lo)
+        }
+    };
+    // 3. Length counted on each branch.
+    let mut counted: HashMap<u32, f64> = HashMap::new();
+    for (c, _) in cyl.iter().zip(&keep).filter(|(_, &k)| k) {
+        *counted.entry(c.branch_id).or_default() += c.length * share(c);
+    }
+    let mut out = none;
+    for (c, _) in cyl.iter().zip(&keep).filter(|(_, &k)| k) {
+        if counted[&c.branch_id] < min_length {
+            continue;
+        }
+        let f = share(c);
+        out.total_volume += c.volume() * f;
+        out.total_length += c.length * f;
+        if c.branch_order == 0 {
+            out.stem_volume += c.volume() * f;
+            out.stem_length += c.length * f;
+        }
+    }
+    out.branch_volume = out.total_volume - out.stem_volume;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,5 +550,38 @@ mod tests {
         assert_eq!(m.n_tips, 2);
         assert!((m.measured_volume_fraction - 1.0).abs() < 1e-12);
         assert_eq!(m.taper_radii.len(), 10);
+    }
+
+    #[test]
+    fn merchantable_wood_runs_to_the_last_thick_cylinder() {
+        use std::f64::consts::PI;
+        // A 10 m stem, 40 cm at the base to 22 cm; a branch of two 1 m
+        // cylinders, 10 cm then 8 cm, from 6 m.
+        let mut c: Vec<Cylinder> = (0..10).map(|k| cyl([0.0, 0.0, k as f64], [0.0, 0.0, 1.0], 1.0, 0.2 - 0.01 * k as f64, k as i64 - 1, 0, 0)).collect();
+        c.push(cyl([0.0, 0.0, 6.0], [1.0, 0.0, 0.0], 1.0, 0.05, 5, 1, 1));
+        c.push(cyl([1.0, 0.0, 6.0], [1.0, 0.0, 0.0], 1.0, 0.04, 10, 1, 1));
+        let stem: f64 = (0..10).map(|k| PI * (0.2 - 0.01 * k as f64).powi(2)).sum();
+        let q = Qsm { cylinders: c.clone() };
+        // To 9 cm: the stem and the first metre of the branch.
+        let m = merchantable_volume(&q, 0.09, 0.0, 0.0);
+        assert!((m.stem_volume - stem).abs() < 1e-12 && (m.branch_volume - PI * 0.05 * 0.05).abs() < 1e-12);
+        assert!((m.total_length - 11.0).abs() < 1e-12 && (m.stem_length - 10.0).abs() < 1e-12);
+        // Pieces under 1.5 m are not logs: the metre of branch goes.
+        let m = merchantable_volume(&q, 0.09, 1.5, 0.0);
+        assert!(m.branch_volume.abs() < 1e-12 && (m.total_volume - stem).abs() < 1e-12);
+        // A 0.5 m stump takes half of the first stem cylinder.
+        let m = merchantable_volume(&q, 0.09, 0.0, 0.5);
+        assert!((m.stem_volume - (stem - 0.5 * PI * 0.04)).abs() < 1e-12 && (m.stem_length - 9.5).abs() < 1e-12);
+        // To 25 cm the stem ends after the cylinder of 26 cm (radius 0.13), 8 m up.
+        let m = merchantable_volume(&q, 0.25, 0.0, 0.0);
+        assert!((m.stem_length - 8.0).abs() < 1e-12 && m.branch_volume == 0.0);
+        // A thin section below thick wood does not end the log: with the
+        // stem's fourth cylinder at 10 cm the answer to 25 cm is still 8 m.
+        c[3].radius = 0.05;
+        let m = merchantable_volume(&Qsm { cylinders: c }, 0.25, 0.0, 0.0);
+        assert!((m.stem_length - 8.0).abs() < 1e-12);
+        // Nothing reaches a metre, and an empty model has no wood.
+        assert_eq!(merchantable_volume(&q, 1.0, 0.0, 0.0).total_volume, 0.0);
+        assert_eq!(merchantable_volume(&Qsm { cylinders: Vec::new() }, 0.07, 0.0, 0.0).total_length, 0.0);
     }
 }

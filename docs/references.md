@@ -596,6 +596,16 @@ Photogrammetry and Remote Sensing*, *227*, 366–382.
 In Sylva: the manually labelled trees of the leaf/wood benchmark; data set at
 <https://doi.org/10.5281/zenodo.13759407>.
 
+Vandendaele, B., Roussel, J.-R., Havreljuk, F., Woods, M. E., Fournier, R. A.,
+Bédard, S., & Côté, J.-F. (2026). *Mobile laser scanning point clouds,
+quantitative structure models and destructive-reference attributes for 98
+hardwood trees in Québec, Canada* [Data set]. Zenodo.
+<https://doi.org/10.5281/zenodo.21515255>
+In Sylva: the definition of merchantable volume that
+`QSM.merchantable_volume` follows (wood to a small-end diameter, pieces of a
+minimum length, above the stump), as the data set's script takes it from
+cylinder models with the R package arbor.
+
 Wielgosz, M., Puliti, S., & Astrup, R. (2026). *SegmentAnyTreeV2: Scaling
 transformer-based tree instance segmentation across sensors, platforms, and
 forests* (arXiv:2606.08206) [Preprint]. arXiv.
@@ -644,6 +654,15 @@ of the attenuation estimators: <https://github.com/umr-amap/AMAPVox>.
 estimators are documented in Vincent, G., Pimont, F., & Verley, P. (2021). *A
 note on PAD/LAD estimators implemented in AMAPVox 1.7*. DataSuds.
 <https://doi.org/10.23708/1AJNMP>
+
+LIS Pro 3D (Laserdata GmbH): commercial software for lidar processing. Its
+documented forestry workflow for terrestrial scans
+(<https://lispro3d.com/tutorials.html>) is the source of three ideas that
+Sylva implements with its own code, from the documentation alone: judging a
+stem circle by the points inside it (`trees.detect_stems(max_interior=...)`),
+thinning to the strongest return of each voxel
+(`filters.voxel_downsample(method="max")`), and filtering and weighting
+points by reflectance and pulse deviation (`leaves.radiometric_weights`).
 
 pylidar-tls-canopy (J. Armston): Jupp gap-probability profiles from RIEGL and
 LEAF instruments, the reference for the [canopy

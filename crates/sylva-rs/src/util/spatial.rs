@@ -122,6 +122,28 @@ pub fn first_in_voxel(points: &[Point], idx: impl IntoIterator<Item = usize>, or
     idx.into_iter().filter(|&i| seen.insert(voxel_key(&points[i], origin, size))).collect()
 }
 
+/// The point with the highest `values` entry in each voxel of a grid with a
+/// corner at `origin`, as sorted indices. Where points tie, and in a voxel
+/// with no finite value, the first in order is kept; a NaN never displaces a
+/// number.
+pub fn best_in_voxel(points: &[Point], values: &[f64], origin: &Point, size: f64) -> Vec<usize> {
+    let mut best: HashMap<VoxelKey, usize> = HashMap::new();
+    for (i, p) in points.iter().enumerate() {
+        best.entry(voxel_key(p, origin, size))
+            .and_modify(|j| {
+                // `>` is false for a NaN on either side, so a NaN held by the
+                // voxel is displaced only by a number.
+                if values[i] > values[*j] || (values[*j].is_nan() && !values[i].is_nan()) {
+                    *j = i;
+                }
+            })
+            .or_insert(i);
+    }
+    let mut out: Vec<usize> = best.into_values().collect();
+    out.sort_unstable();
+    out
+}
+
 /// Minimum corner of the points at `idx`; `[0, 0, 0]` when there are none.
 pub fn min_corner_of(points: &[Point], idx: &[usize]) -> Point {
     let mut lo = [f64::INFINITY; 3];

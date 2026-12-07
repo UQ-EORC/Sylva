@@ -19,7 +19,7 @@ __all__ = [
 
 
 def voxel_downsample(cloud: PointCloud, voxel_size: float, method: str = "first",
-                     origin=None) -> PointCloud:
+                     origin=None, attr: str | None = None) -> PointCloud:
     """Thin a cloud to at most one point per cubic voxel.
 
     Evens out the density falloff with range from each scanner, which
@@ -32,37 +32,72 @@ def voxel_downsample(cloud: PointCloud, voxel_size: float, method: str = "first"
         Input points.
     voxel_size
         Voxel edge length (m).
-    method : {"first", "centroid"}
+    method : {"first", "centroid", "max", "min"}
         ``"first"`` keeps one original point per voxel (the first in file
         order), with its attributes; ``"centroid"`` returns the mean of the
-        points in each voxel and drops attributes.
+        points in each voxel and drops attributes; ``"max"`` and ``"min"``
+        keep the point with the highest or lowest value of ``attr`` in each
+        voxel, with its attributes.
     origin
         ``(x, y, z)`` of a corner of the voxel grid, so that different
         clouds are thinned on one grid (``(0, 0, 0)`` for voxels at
         multiples of ``voxel_size``, as :func:`sylva.als.tiles.from_scans` and
-        :func:`sylva.als.tiles.voxel_downsample` use); ``"first"`` only.
+        :func:`sylva.als.tiles.voxel_downsample` use); not with ``"centroid"``.
+    attr
+        Attribute ranked by ``"max"`` and ``"min"``: ``"reflectance"`` with
+        ``"max"`` keeps the strongest return of each voxel, ``"deviation"``
+        with ``"min"`` the least distorted one.
 
     Returns
     -------
     PointCloud
-        With ``"first"``, points stay in their original order.
+        With every method but ``"centroid"``, points stay in their original
+        order.
 
     Raises
     ------
     ValueError
-        For an unknown ``method``, an ``origin`` with ``"centroid"``, or a
+        For an unknown ``method``, an ``origin`` with ``"centroid"``, an
+        ``attr`` that is missing or given to another method, or a
         ``voxel_size`` that is not a positive, finite number.
+
+    Notes
+    -----
+    A return from the full footprint on a solid surface is stronger than one
+    from the edge of a stem or from a twig filling part of the beam, so
+    keeping the strongest return of each voxel favours the points that lie on
+    a surface (the thinning rule of the LIS Pro 3D forestry workflow). Where
+    points tie, and in a voxel whose values are all NaN, the first point in
+    file order is kept. On three TERN plots thinned to 1 and 2 cm this
+    changed the scatter of the points about stem circles by under 0.3 mm
+    either way (*Guide > Filtering and registration*): at that spacing a
+    voxel holds few returns to choose between.
+
+    Examples
+    --------
+    >>> thin = filters.voxel_downsample(scan, 0.01, method="max", attr="reflectance")
     """
-    if method not in ("first", "centroid"):
+    if method not in ("first", "centroid", "max", "min"):
         raise ValueError(f"unknown method {method!r}")
     if not (np.isfinite(voxel_size) and voxel_size > 0):
         raise ValueError(f"voxel_size must be a positive number, got {voxel_size}")
+    if (attr is not None) != (method in ("max", "min")):
+        raise ValueError("attr names the attribute that method='max' or 'min' ranks; give both or neither")
+    o = None
     if origin is not None:
-        if method != "first":
-            raise ValueError("origin is only supported with method='first'")
+        if method == "centroid":
+            raise ValueError("origin is not supported with method='centroid'")
         o = tuple(float(v) for v in origin)
         if len(o) != 3 or not np.all(np.isfinite(o)):
             raise ValueError(f"origin must be three finite numbers, got {origin!r}")
+    if method in ("max", "min"):
+        if attr not in cloud.attrs:
+            raise ValueError(f"the cloud has no attribute {attr!r}")
+        values = np.ascontiguousarray(cloud.attrs[attr], dtype=float)
+        if method == "min":
+            values = -values
+        return cloud[_core.voxel_downsample_indices_by(cloud.xyz, values, float(voxel_size), o)]
+    if o is not None:
         return cloud[_core.voxel_downsample_indices_at(cloud.xyz, float(voxel_size), o)]
     if method == "first":
         return cloud[_core.voxel_downsample_indices(cloud.xyz, float(voxel_size))]

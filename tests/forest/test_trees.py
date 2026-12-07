@@ -271,3 +271,42 @@ def test_segment_with_classified_ground_labels_the_base(rng):
         trees.segment_trees(pc, tree, ground=np.zeros(3, bool))
     with pytest.raises(ValueError):
         trees.segment_trees(pc.without("classification"), tree, ground="classification")
+
+
+def test_max_interior_drops_a_circle_that_is_full_of_points():
+    from conftest import make_stem, make_terrain
+
+    # Its own generator: the session's stream feeds the tests that follow.
+    rng = np.random.default_rng(12)
+    # A stem seen all round, and beside it a bush: a ring of bark-like points
+    # of the same size with foliage all the way across it.
+    stem = make_stem(rng, 0.0, 0.0, 0.15, 6.0, density=6000)
+    ring = make_stem(rng, 3.0, 0.0, 0.15, 6.0, density=6000)
+    n = 60000
+    r, th, z = 0.11 * np.sqrt(rng.uniform(0, 1, n)), rng.uniform(0, 2 * np.pi, n), rng.uniform(0, 6.0, n)
+    fill = np.column_stack([3.0 + r * np.cos(th), r * np.sin(th), z])
+    pts = np.vstack([make_terrain(rng, n=4000, size=10.0, slope=0.0), stem, ring, fill])
+    cloud = PointCloud(pts, {"height": pts[:, 2].copy()})
+
+    def near(found, x):
+        return [t for t in found if np.hypot(t.x - x, t.y) < 0.1]
+
+    # Off (the default): both are stems, and the share inside is not counted.
+    plain = trees.detect_stems(cloud)
+    assert near(plain, 0.0) and near(plain, 3.0)
+    assert "interior" not in plain[0].extra
+    # A limit just under one counts the share and drops nothing.
+    seen = trees.detect_stems(cloud, max_interior=0.999)
+    assert [(t.x, t.y, t.dbh) for t in seen] == [(t.x, t.y, t.dbh) for t in plain]
+    assert near(seen, 0.0)[0].extra["interior"] < 0.05
+    full = [t for t in near(seen, 3.0) if t.extra["interior"] > 0.5]
+    assert full and "interior" in seen[0].as_dict()
+    # With a limit the circles that are full of points go, the ring of the
+    # bush with them, and the stem stays as it was.
+    kept = trees.detect_stems(cloud, max_interior=0.5)
+    assert len(kept) == len(seen) - len([t for t in seen if t.extra["interior"] > 0.5])
+    assert all(t.extra["interior"] <= 0.5 for t in kept)
+    assert not [t for t in near(kept, 3.0) if abs(t.dbh - 0.30) < 0.03]
+    assert near(kept, 0.0)[0].dbh == near(plain, 0.0)[0].dbh
+    with pytest.raises(ValueError, match="max_interior"):
+        trees.detect_stems(cloud, max_interior=1.5)
