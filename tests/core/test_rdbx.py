@@ -266,7 +266,7 @@ def test_laz_round_trip_keeps_the_las_dimensions_and_the_rest_as_extra_bytes(tmp
     for name in ("return_number", "number_of_returns", "classification"):
         np.testing.assert_array_equal(back.attrs[name], cloud.attrs[name])
     np.testing.assert_allclose(back.attrs["gps_time"], cloud.attrs["gps_time"])
-    for name in ("reflectance", "amplitude", "deviation", "mta_zone", "id"):
+    for name in ("reflectance", "amplitude", "deviation", "id"):
         assert back.attrs[name].dtype == cloud.attrs[name].dtype, name
         np.testing.assert_array_equal(back.attrs[name], cloud.attrs[name])
 
@@ -276,4 +276,4 @@ def test_cli_info_reads_the_index_not_the_points(capsys):
     out = capsys.readouterr().out
     info = io.rdbx_info(DB)
     assert f"{info.point_count:,} points (RDB 2" in out
-    assert "riegl.xyz[3]: float64" in out and "riegl.mta_settings" in out
+    assert "riegl.xyz[3]: float64" in out and "riegl.device" in out

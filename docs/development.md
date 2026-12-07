@@ -3,13 +3,13 @@
 ## Layout
 
 ```
-crates/sylva-rs     Rust library (no Python dependency); rivlib-shim/ builds the RiVLib bridge
+crates/sylva-rs     Rust library (no Python dependency)
 crates/sylva-py     PyO3 bindings -> sylva._core
 crates/sylva-cli    Rust CLI (optional; a subset of the Python CLI's commands)
 python/sylva        Python API and the `sylva` command (cli.py); _core.pyi is its type stub
 tests/              pytest suite on synthetic forests; tests/parity holds golden outputs
 docs/               this documentation, and the example notebooks
-scripts/            the type-stub generator, the MTA model trainer, a plot pipeline
+scripts/            the type-stub generator, a plot pipeline
 .github/workflows   docs, release and container builds
 ```
 

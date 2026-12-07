@@ -32,7 +32,7 @@ accident.
 
 | Directory | What |
 |---|---|
-| `io/`, `riscan.rs` | file formats: LAS/LAZ, PLY, text, meshes, GeoTIFF, shots Parquet, RIEGL `.rxp` / `.rdbx` and MTA, RiSCAN projects |
+| `io/`, `riscan.rs` | file formats: LAS/LAZ, PLY, text, meshes, GeoTIFF, shots Parquet, RIEGL `.rxp` / `.rdbx`, RiSCAN projects |
 | `pointcloud.rs`, `transform.rs`, `error.rs` | the point cloud type, rigid transforms, the error type |
 | `filters.rs`, `cluster.rs`, `geo/` | subsampling, neighbourhoods, crops, masks, coordinates |
 | `ground.rs`, `raster.rs` | ground classification, DTM/CHM rasters |
@@ -137,9 +137,9 @@ once and assume it was repeated; it is not a run-time cost.
 class method. `Default` provides the default settings structs, `Display`
 provides the text form used in error messages.
 
-**`unsafe` appears in three files, all for the same reason**: loading the
-proprietary RIEGL libraries at run time, RiVLib in `io/riegl.rs` and
-`io/rxp_mta.rs` and the RDB SDK in `io/rdb.rs`. Calling into C cannot be
+**`unsafe` appears in two files, both for the same reason**: loading the
+proprietary RIEGL libraries at run time, RiVLib in `io/riegl.rs` and the RDB
+SDK in `io/rdb.rs`. Calling into C cannot be
 checked by the compiler, so each block carries a `SAFETY:` note saying why it
 is sound. Nothing else in the crate uses it.
 

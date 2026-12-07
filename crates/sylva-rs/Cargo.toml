@@ -29,8 +29,3 @@ shapefile.workspace = true
 geojson.workspace = true
 proj4rs.workspace = true
 crs-definitions.workspace = true
-
-[features]
-default = ["mta-model"]
-# Embed the learned MTA decision model (crates/sylva-rs/src/io/mta_model.json).
-mta-model = []

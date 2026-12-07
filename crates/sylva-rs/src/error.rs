@@ -49,7 +49,7 @@ pub enum Error {
     Las(#[from] las::Error),
     #[error("RIEGL RiVLib: {0}")]
     /// A RIEGL RiVLib failure: the RXP library could not be loaded or reported an
-    /// error while reading a scan, or an MTA model file is malformed.
+    /// error while reading a scan.
     Riegl(String),
     #[error("RIEGL RDB: {0}")]
     /// A RIEGL RDB failure: librdb could not be loaded, or an .rdbx file could not

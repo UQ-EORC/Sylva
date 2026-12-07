@@ -455,13 +455,13 @@ def riscan_like_mask(xyz: np.ndarray, amplitude: np.ndarray, mode: str = "curren
     Measured against RiSCAN's own databases on TERN VZ-2000i scans:
 
     ``"current"``
-        The import a current RiSCAN performs (rimta5 with window analysis).
+        The import a current RiSCAN performs (with window analysis).
         It drops 0.02-0.3 % of the echoes RiVLib delivers, nearly all window
         echoes within half a metre of the scanner, so this drops
         ``range < min_range``. Agreement 99.7 %.
     ``"legacy"``
-        The older conversion, which discards echoes the MTA resolution cannot
-        support by their neighbours, 19-30 % of a scan. Reproduced as: drop an
+        The older conversion, which discards echoes that their neighbours do
+        not support, 19-30 % of a scan. Reproduced as: drop an
         echo weaker than ``weak_db`` with fewer than ``min_neighbours`` other
         echoes within ``window_steps`` scan increments and ``window_range`` m
         of range (azimuth wraps at 360 degrees), plus the near-range drop.

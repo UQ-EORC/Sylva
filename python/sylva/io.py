@@ -33,7 +33,7 @@ from .shots import Shots
 
 __all__ = [
     "read", "write", "write_annotated",
-    "read_ascii", "read_rxp", "read_rxp_shots", "find_rivlib", "find_rivlib_shim",
+    "read_ascii", "read_rxp", "read_rxp_shots", "find_rivlib",
     "read_rdbx", "rdbx_info", "find_rdblib", "RdbxInfo", "RdbxAttribute",
     "read_matrix_file",
 ]
@@ -313,27 +313,10 @@ def read_ascii(path: str | Path, columns: list[str] | None = None) -> PointCloud
 
 
 def read_rxp(path: str | Path, **options) -> PointCloud:
-    """Read a RIEGL ``.rxp`` scan as points, converted like RiSCAN PRO.
+    """Read a RIEGL ``.rxp`` scan as points.
 
     Needs RiVLib, which RIEGL does not allow to be redistributed; see
-    :func:`find_rivlib` for where it is looked for. With the small
-    ``libsylva_rivlib`` shim built from the SDK (see
-    :func:`find_rivlib_shim`) the scan is converted the way RiSCAN PRO's
-    import does it: multiple-time-around (MTA) ambiguity is resolved, echoes
-    are placed on the pulse they belong to, the window and weak-echo filters
-    are applied and MTA-uncertain echoes are dropped. Without the shim the
-    plain ``libscanifc`` reading is used (every echo in zone 1, no
-    resolution), which is what earlier versions did.
-
-    .. warning::
-
-       MTA resolution is Sylva's own reimplementation and is a work in
-       progress: it is close to RiSCAN PRO's import (about 99% of the same
-       points, 99.98% of the same zones on the reference scan) but not
-       identical to it, and the disagreements fall in far canopy returns and
-       echoes RIEGL's ``rimta5`` sets aside as uncertain. Where the exact
-       RiSCAN point set matters, import in RiSCAN PRO and read the ``.rdbx``
-       with :func:`read_rdbx`. See the IO guide for the measured figures.
+    :func:`find_rivlib` for where it is looked for.
 
     Parameters
     ----------
@@ -342,18 +325,6 @@ def read_rxp(path: str | Path, **options) -> PointCloud:
     **options
         Keyword options:
 
-        - ``mta`` (``"auto"``): ``"auto"`` resolves MTA when the shim is
-          found, ``"on"`` requires it, ``"off"`` reads plainly.
-        - ``max_zone`` (6): MTA zones considered (1..8).
-        - ``keep_uncertain`` (False): keep MTA-uncertain echoes, flagged in
-          ``mta_uncertain_point``, instead of dropping them as RiSCAN does.
-        - ``mta_model`` (None): how the zone and keep/drop are decided from
-          the evidence. ``None`` or ``"default"`` uses the learned model
-          shipped with Sylva (boosted trees trained on rimta5's output of a
-          VZ-600i scan), ``"rule"`` the hand-written thresholds, a path a
-          model JSON written by ``scripts/train_mta.py``.
-        - ``shim`` (path): ``libsylva_rivlib`` or a directory containing it.
-        - ``max_lines`` (None): stop after this many scan lines (quick looks).
         - ``library`` (path): ``libscanifc`` or a directory containing it.
         - ``drop_pseudo_echoes`` (True): skip echoes RIEGL flags as pseudo.
         - ``min_range`` (0.5): drop echoes closer than this (m); removes the
@@ -376,17 +347,12 @@ def read_rxp(path: str | Path, **options) -> PointCloud:
         coordinates. Attributes: ``amplitude`` and ``reflectance`` (dB),
         ``deviation`` (pulse-shape deviation, higher = more distorted),
         ``echo_type`` (0 single, 1 first, 2 interior, 3 last) and
-        ``gps_time`` (s, scanner clock). With MTA resolution also
-        ``mta_zone``, ``return_number`` and ``number_of_returns`` (recounted
-        over the kept echoes), ``scan_line_index`` (RiSCAN's convention:
-        negative, -1 is the first line), ``shot_index_line`` and
-        ``mirror_facet``.
+        ``gps_time`` (s, scanner clock).
 
     Raises
     ------
     ValueError
-        If RiVLib (or, with ``mta="on"``, the shim) cannot be found or an
-        error is reported reading the file.
+        If RiVLib cannot be found or reports an error reading the file.
     """
     xyz, attrs = _core.read_rxp(str(path), **options)
     return PointCloud(xyz, attrs)
@@ -417,10 +383,9 @@ def read_rxp_shots(path: str | Path, fill_missing: bool | tuple[float, float] | 
         echo or an echo under ``min_range`` (the scanner's own near-range
         echo, which a VZ-2000i writes for every pulse that returned nothing)
         is a miss. For a scanner that keeps several pulses in flight (the
-        VZ-2000i and other VZ-i models) the echoes are first assigned to
-        their pulses by the MTA resolution of :func:`read_rxp` when it is
-        available; on the raw stream, an echo filed under the wrong pulse
-        leaves a false miss, two per cent of a Robson Creek scan. ``True`` takes the zenith limits from
+        VZ-2000i and other VZ-i models) an echo can be filed under a later
+        pulse than its own, which leaves a false miss at its own pulse, two
+        per cent of a Robson Creek scan. ``True`` takes the zenith limits from
         the data (which under-fills the sky end when no pulse of the scan
         returned from there); a ``(first, last)`` pair in degrees, from the
         scan pattern, is better (:meth:`sylva.riscan.ScanPosition.read_shots`
@@ -453,34 +418,6 @@ def read_rxp_shots(path: str | Path, fill_missing: bool | tuple[float, float] | 
     return (shots, report) if return_report else shots
 
 
-def find_rivlib_shim(hint: str | Path | None = None) -> Path:
-    """Locate ``libsylva_rivlib``, Sylva's shim over RiVLib's C++ class.
-
-    The shim is what makes :func:`read_rxp` resolve MTA ambiguity like
-    RiSCAN PRO. It is built once from the RiVLib SDK with
-    ``crates/sylva-rs/rivlib-shim/build.sh`` (RiVLib is linked statically;
-    the result stays on your machine).
-
-    Parameters
-    ----------
-    hint
-        A file, or a directory to search (three levels deep) first.
-
-    Returns
-    -------
-    Path
-        The library found. After ``hint`` the search order is
-        ``$SYLVA_RIVLIB_SHIM``, then the same roots as :func:`find_rivlib`
-        (``$RIVLIB_PATH``, ``~/.local/lib``, ``/opt``, ...).
-
-    Raises
-    ------
-    ValueError
-        If it is not found, with the build instructions.
-    """
-    return Path(_core.find_rivlib_shim(None if hint is None else str(hint)))
-
-
 def find_rivlib(hint: str | Path | None = None) -> Path:
     """Locate RiVLib's ``libscanifc`` shared library.
 
@@ -511,7 +448,7 @@ def read_rdbx(path: str | Path, **options) -> PointCloud:
     """Read a RIEGL ``.rdbx`` database (RDB 2) as points.
 
     RiSCAN PRO writes one when it imports a scan: the echoes of the ``.rxp``
-    after MTA resolution and the import filters, with the processing
+    after the import's processing and filters, with the processing
     settings stored beside them as metadata (see :func:`rdbx_info`). Needs
     RIEGL's ``librdb`` from the RDB SDK, which RIEGL does not allow to be
     redistributed; see :func:`find_rdblib` for where it is looked for.
@@ -551,8 +488,8 @@ def read_rdbx(path: str | Path, **options) -> PointCloud:
         keeps its name without the ``riegl.`` namespace, dots replaced by
         underscores, and a vector attribute of length n gives ``name_0`` ..
         ``name_{n-1}``. The usual scan attributes are therefore
-        ``amplitude``, ``reflectance`` (dB), ``deviation``, ``mta_zone``,
-        ``mta_uncertain_point``, ``dyntrig_uncertain_point`` and so on.
+        ``amplitude``, ``reflectance`` (dB), ``deviation``,
+        ``dyntrig_uncertain_point`` and so on.
 
     Raises
     ------
@@ -605,9 +542,7 @@ class RdbxInfo:
         ----------
         name
             The entry, a key of ``metadata``. For example
-            ``"riegl.mta_settings"`` holds the MTA zone width, modulation
-            depth and zone count the scan was resolved with,
-            ``"riegl.notch_filter"`` the near-range notch and
+            ``"riegl.notch_filter"`` holds the near-range notch and
             ``"riegl.device"`` the scanner type and serial number.
 
         Returns

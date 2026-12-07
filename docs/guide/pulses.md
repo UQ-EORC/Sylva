@@ -120,11 +120,10 @@ r["height"], r["pai_hinge_profile"], r["pavd_hinge"]
     pulses the instrument's own body and mount block leave the same record
     and count as misses too; they point at the tripod, below the horizon
     (for a tilted scan, behind and beneath it).
-    On a VZ-i scanner the echoes are assigned to their pulses by the MTA
-    resolution first, where the shim is built: on the raw stream, an echo
-    filed under the wrong pulse leaves a false miss, two per cent of a
-    Robson Creek scan and not one of them corroborated by the tilted scan
-    on the same tripod.
+    On a VZ-i scanner, which keeps several pulses in flight, an echo can be
+    filed under a later pulse than its own, which leaves a false miss at its
+    own pulse: two per cent of a Robson Creek scan, and not one of them
+    corroborated by the tilted scan on the same tripod.
     `Shots.fill_missing_from_timing` runs the same reconstruction on shots
     already in memory that kept their `gps_time`, e.g. a RiSCAN export
     that kept every echo (one exported with a reflectance or deviation

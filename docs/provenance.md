@@ -111,8 +111,7 @@ pulse-centric `Shots` model comes from the authors' earlier canopy code.
   wood-like points, the weighted cylinder fit, the anchoring of every tree
   of a plot on its measured DBH (`qsm.build_plot`), and the detection and
   meshing of buttresses.
-- **Pulse data:** the Parquet format for pulses with their misses, and the
-  resolution of multiple-time-around echoes in RIEGL scans.
+- **Pulse data:** the Parquet format for pulses with their misses.
 - **Whole plots and surveys:** exact processing of a terrestrial plot in
   tiles, change between epochs, the fusion of terrestrial and airborne
   data, the scan-quality measures and the registration report.

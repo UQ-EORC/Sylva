@@ -5,10 +5,10 @@
 //! RIEGL `.rdbx` (RDB 2) reading through RIEGL's `librdb`, loaded at runtime.
 //!
 //! RDB 2 is the point database RiSCAN PRO writes when it imports a scan: the
-//! echoes of one `.rxp` after MTA resolution and the import filters, stored
+//! echoes of one `.rxp` after the import's processing and filters, stored
 //! as typed columns (`riegl.xyz`, `riegl.reflectance`, `riegl.deviation`,
 //! ...) with the processing settings beside them as JSON metadata
-//! (`riegl.mta_settings`, `riegl.notch_filter`, `riegl.device`, ...).
+//! (`riegl.notch_filter`, `riegl.device`, ...).
 //!
 //! `librdb` is proprietary and cannot be redistributed. It is located from
 //! `RDBLIB_PATH` / `RDBLIB_HOME`, an explicit path, or the usual install
@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(attribute_name("riegl.class", 1, 0), "classification");
         assert_eq!(attribute_name("riegl.id", 1, 0), "id");
         assert_eq!(attribute_name("riegl.reflectance", 1, 0), "reflectance");
-        assert_eq!(attribute_name("riegl.mta_zone", 1, 0), "mta_zone");
+        assert_eq!(attribute_name("riegl.deviation", 1, 0), "deviation");
         assert_eq!(attribute_name("riegl.direction_coarse", 3, 2), "direction_coarse_2");
         assert_eq!(attribute_name("riegl.rgba", 4, 1), "green");
         assert_eq!(attribute_name("riegl.rgba", 4, 3), "alpha");
