@@ -14,6 +14,7 @@ mod layer;
 mod ops;
 mod pulses;
 mod render;
+mod segedit;
 mod survey;
 mod viewer;
 
@@ -89,6 +90,9 @@ struct Args {
     /// Draw the whole interface to this PNG file with no window and exit (a check for development).
     #[arg(long, value_name = "PNG", hide = true)]
     snapshot: Option<PathBuf>,
+    /// Open the segmentation editor on the first layer in the snapshot.
+    #[arg(long, hide = true)]
+    edit: bool,
     /// Results tab to show in the snapshot: trees, models, charts or survey.
     #[arg(long, hide = true)]
     tab: Option<String>,
@@ -327,12 +331,20 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
     };
     let mut output = frame(&mut app);
     let mut settled = 0;
+    let mut edited = !args.edit;
     while settled < 4 {
         if app.busy() {
             settled = 0;
             std::thread::sleep(std::time::Duration::from_millis(5));
         } else {
             settled += 1;
+        }
+        if settled == 2 && !edited {
+            edited = true;
+            if let Some(id) = app.viewer.layers.first().map(|l| l.id) {
+                app.start_editing(id);
+            }
+            settled = 0;
         }
         output = frame(&mut app);
     }

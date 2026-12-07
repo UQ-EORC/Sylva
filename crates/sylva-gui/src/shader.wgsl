@@ -68,7 +68,8 @@ fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @locati
 
 @fragment
 fn fs_point(in: PointOut) -> SceneOut {
-    if u.point_size >= 3.0 && dot(in.corner, in.corner) > 1.0 {
+    // A transparent colour marks a point as hidden.
+    if in.color.a < 0.5 || (u.point_size >= 3.0 && dot(in.corner, in.corner) > 1.0) {
         discard;
     }
     return SceneOut(vec4<f32>(in.color.rgb, 1.0), pack_depth(in.depth));

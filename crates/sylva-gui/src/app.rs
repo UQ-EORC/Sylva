@@ -189,6 +189,16 @@ pub struct App {
     picture_texture: Option<((u64, String, usize), egui::TextureHandle)>,
     /// Show the model change rather than the tree change in the epochs tab.
     epoch_models: bool,
+    /// The layer whose segmentation is being edited by hand.
+    editing: Option<u64>,
+    /// The lasso being drawn, in pixels of the view.
+    lasso: Vec<[f32; 2]>,
+    /// The tree edits assign points to.
+    edit_target: i32,
+    /// The tree a lasso is restricted to, or merged from.
+    edit_from: i32,
+    edit_restrict: u8,
+    edit_isolate: bool,
     /// The scans chosen for coregistration.
     survey_source: Option<Arc<crate::survey::Source>>,
     /// Scene options from the command line, applied once the first clouds are in.
@@ -243,6 +253,12 @@ impl App {
             picture: 0,
             picture_texture: None,
             epoch_models: false,
+            editing: None,
+            lasso: Vec::new(),
+            edit_target: 1,
+            edit_from: 0,
+            edit_restrict: 0,
+            edit_isolate: false,
             survey_source: None,
             start_view: Some(view),
             tree_sort: (TreeColumn::Id, true),
@@ -534,6 +550,14 @@ impl App {
             });
             ui.separator();
             ui.toggle_value(&mut self.measuring, "Measure").on_hover_text("Click two points to measure the distance between them");
+            let mut editing = self.editing.is_some();
+            if ui.add_enabled(self.selected.is_some() && (!self.jobs.busy() || editing), egui::Button::selectable(editing, "Edit segmentation")).on_hover_text("Correct the tree labels of the selected layer by hand").clicked() {
+                editing = !editing;
+                match (editing, self.selected) {
+                    (true, Some(id)) => self.start_editing(id),
+                    _ => self.finish_editing(),
+                }
+            }
             if !self.measuring {
                 self.measure.clear();
             }
@@ -580,6 +604,10 @@ impl App {
             self.viewer.touch_bounds();
         }
         if let Some(id) = remove {
+            if self.editing == Some(id) {
+                self.editing = None;
+                self.lasso.clear();
+            }
             self.viewer.remove_layer(id);
             if self.selected == Some(id) {
                 self.selected = self.viewer.layers.last().map(|l| l.id);
@@ -892,8 +920,10 @@ impl App {
         });
         let selected = layer.selected_tree;
         let crowns = layer.crowns.clone();
-        let basal: f64 = trees.iter().map(|t| std::f64::consts::PI * 0.25 * t.dbh * t.dbh).sum();
-        let mean_dbh = trees.iter().map(|t| t.dbh).sum::<f64>() / trees.len().max(1) as f64;
+        // A tree made by hand may have no diameter.
+        let measured: Vec<f64> = trees.iter().map(|t| t.dbh).filter(|d| d.is_finite()).collect();
+        let basal: f64 = measured.iter().map(|d| std::f64::consts::PI * 0.25 * d * d).sum();
+        let mean_dbh = measured.iter().sum::<f64>() / measured.len().max(1) as f64;
         let mut export = false;
         ui.horizontal(|ui| {
             ui.strong(format!("{} trees", trees.len()));
@@ -944,10 +974,10 @@ impl App {
                         t.tree_id.to_string(),
                         format!("{:.2}", t.x),
                         format!("{:.2}", t.y),
-                        format!("{:.1}", t.dbh * 100.0),
+                        if t.dbh.is_finite() { format!("{:.1}", t.dbh * 100.0) } else { "–".into() },
                         if t.height.is_finite() { format!("{:.1}", t.height) } else { "–".into() },
                         t.n_points.to_string(),
-                        format!("{:.1}", t.lean_deg),
+                        if t.lean_deg.is_finite() { format!("{:.1}", t.lean_deg) } else { "–".into() },
                         format!("{:.2}", t.quality),
                     ];
                     if !crowns.is_empty() {
@@ -1007,7 +1037,15 @@ impl App {
         let cam = &mut self.viewer.camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
-        if response.dragged_by(egui::PointerButton::Primary) && !shift {
+        let editing = self.editing.is_some();
+        if editing {
+            // The left button draws the lasso, so the camera turns on the right one.
+            if response.dragged_by(egui::PointerButton::Secondary) && !shift {
+                cam.orbit(d.x, d.y);
+            } else if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
+                cam.pan(d.x, d.y, size_points[1]);
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) && !shift {
             cam.orbit(d.x, d.y);
         } else if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
             cam.pan(d.x, d.y, size_points[1]);
@@ -1034,7 +1072,9 @@ impl App {
 
         // Picking.
         let at = |pos: Pos2| [pos.x - rect.left(), pos.y - rect.top()];
-        if response.double_clicked() {
+        if editing {
+            self.edit_input(ui, &response, rect);
+        } else if response.double_clicked() {
             if let Some(p) = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0)) {
                 self.viewer.camera.target = self.viewer.local(p.point);
             }
@@ -1100,6 +1140,11 @@ impl App {
             }
         }
         self.overlays(&painter, rect);
+        if self.lasso.len() > 1 {
+            let points: Vec<Pos2> = self.lasso.iter().map(|p| Pos2::new(rect.left() + p[0], rect.top() + p[1])).collect();
+            painter.add(egui::Shape::closed_line(points.clone(), Stroke::new(3.0, Color32::from_black_alpha(160))));
+            painter.add(egui::Shape::closed_line(points, Stroke::new(1.5, Color32::from_rgb(255, 235, 120))));
+        }
     }
 
     /// What is drawn over the scene: marks, labels, the legend and the axes.
@@ -1216,7 +1261,14 @@ impl App {
             egui::ScrollArea::vertical().show(ui, |ui| self.layers_panel(ui));
         });
         egui::Panel::right("tools").resizable(true).default_size(310.0).min_size(260.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.tools_panel(ui));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                // No step runs while the labels are being edited by hand.
+                let editing = self.editing.is_some();
+                if editing {
+                    ui.colored_label(Color32::from_rgb(240, 170, 80), "The tools are off while the segmentation is edited. Finish editing to use them.");
+                }
+                ui.add_enabled_ui(!editing, |ui| self.tools_panel(ui));
+            });
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view(ui));
 
@@ -1237,6 +1289,7 @@ impl App {
         });
         self.show_log = show_log;
         self.coreg_window(&ctx);
+        self.edit_window(&ctx);
         let mut show_about = self.show_about;
         egui::Window::new("About Sylva").open(&mut show_about).collapsible(false).resizable(false).show(&ctx, |ui| {
             ui.label(format!("Sylva {}", env!("CARGO_PKG_VERSION")));
@@ -1341,6 +1394,32 @@ mod tests {
         app.tab = Tab::Pictures;
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         assert!(app.picture_texture.is_some());
+
+        // Editing the segmentation by hand: a lasso over the whole view takes
+        // every point of tree 1, which goes to a new tree; the results that
+        // rested on the old labels are cleared and the tree table follows.
+        app.start_editing(id);
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        let before = app.viewer.layer(id).unwrap().labels().unwrap().iter().filter(|l| **l == 1).count();
+        assert!(before > 1000);
+        app.edit_restrict = 2;
+        app.edit_from = 1;
+        app.select_lasso(&[[-10.0, -10.0], [5000.0, -10.0], [5000.0, 5000.0], [-10.0, 5000.0]], [800.0, 600.0], false);
+        assert_eq!(app.viewer.layer(id).unwrap().selection.len(), before);
+        let new_tree = 1 + app.viewer.layer(id).unwrap().trees.iter().map(|t| t.tree_id as i32).max().unwrap();
+        app.edit_target = new_tree;
+        app.assign_selection(new_tree);
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.selection.is_empty() && l.labels().unwrap().iter().all(|v| *v != 1));
+        app.undo_edit();
+        assert_eq!(app.viewer.layer(id).unwrap().labels().unwrap().iter().filter(|l| **l == 1).count(), before);
+        app.redo_edit();
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        app.finish_editing();
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.trees.iter().all(|t| t.tree_id != 1) && l.trees.iter().any(|t| t.tree_id == new_tree as i64 && t.n_points == before));
+        assert!(l.qsm.is_none() && l.leaves.is_none() && l.crowns.is_empty() && l.epochs.is_none(), "results of the old labels are gone");
+        assert!(app.editing.is_none());
         assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
     }
 }

@@ -93,6 +93,14 @@ pub struct Layer {
     pub leaves_stale: bool,
     /// Change from this layer to a later epoch of it.
     pub epochs: Option<Box<crate::epochs::EpochChange>>,
+    /// Points chosen for a segmentation edit, as indices into the cloud.
+    pub selection: Vec<u32>,
+    /// Trees on display while editing; empty shows everything. 0 stands for the points of no tree.
+    pub isolate: Vec<i32>,
+    /// The segmentation edits made, for undoing them.
+    pub history: crate::segedit::History,
+    /// The labels were edited since the tree records were last brought up to date.
+    pub labels_edited: bool,
 }
 
 /// `budget` of the indices `0..n` in random order (all of them if `n <= budget`).
@@ -149,6 +157,10 @@ impl Layer {
             leaves_gpu: Vec::new(),
             leaves_stale: false,
             epochs: None,
+            selection: Vec::new(),
+            isolate: Vec::new(),
+            history: Default::default(),
+            labels_edited: false,
         };
         layer.style.source = layer.default_source();
         layer
@@ -204,9 +216,62 @@ impl Layer {
             .collect()
     }
 
-    /// Colours of the shown points, in display order. With `auto_range` the
-    /// range of the style is updated to the one used.
+    /// Colours of the shown points, in display order: those of the style,
+    /// with the selected points marked and, while trees are isolated, the
+    /// points of the others made transparent (which hides them). With
+    /// `auto_range` the range of the style is updated to the one used.
     pub fn colours(&mut self) -> Vec<[u8; 4]> {
+        let mut out = self.style_colours();
+        if !self.isolate.is_empty() {
+            if let Some(labels) = self.cloud.attr("tree_id") {
+                let shown = &self.isolate;
+                out.par_iter_mut().zip(self.order.par_iter()).for_each(|(c, &i)| {
+                    if !shown.contains(&(labels.get_f64(i as usize).max(0.0) as i32)) {
+                        c[3] = 0;
+                    }
+                });
+            }
+        }
+        if !self.selection.is_empty() {
+            let mut chosen = vec![false; self.cloud.len()];
+            for &i in &self.selection {
+                chosen[i as usize] = true;
+            }
+            out.par_iter_mut().zip(self.order.par_iter()).for_each(|(c, &i)| {
+                if chosen[i as usize] {
+                    *c = [255, 255, 255, 255];
+                }
+            });
+        }
+        out
+    }
+
+    /// The tree label of every point as the editor holds it: the `tree_id`
+    /// attribute as 32-bit integers, made so (or made, all zero) if it is not.
+    pub fn labels_mut(&mut self) -> &mut Vec<i32> {
+        let cloud = Arc::make_mut(&mut self.cloud);
+        if !matches!(cloud.attrs.get("tree_id"), Some(Attr::I32(_))) {
+            let labels: Vec<i32> = match cloud.attrs.get("tree_id") {
+                Some(a) => (0..a.len()).map(|i| a.get_f64(i).max(0.0) as i32).collect(),
+                None => vec![0; cloud.xyz.len()],
+            };
+            cloud.attrs.insert("tree_id".into(), Attr::I32(labels));
+        }
+        match cloud.attrs.get_mut("tree_id") {
+            Some(Attr::I32(v)) => v,
+            _ => unreachable!("tree_id was just made 32-bit"),
+        }
+    }
+
+    /// The tree labels, if the layer has them as the editor keeps them.
+    pub fn labels(&self) -> Option<&[i32]> {
+        match self.cloud.attr("tree_id") {
+            Some(Attr::I32(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn style_colours(&mut self) -> Vec<[u8; 4]> {
         let cloud = &self.cloud;
         let order = &self.order;
         let rgba = |c: [u8; 3]| [c[0], c[1], c[2], 255];

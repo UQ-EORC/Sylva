@@ -495,10 +495,15 @@ impl Viewer {
         let mut best: Option<(f32, Pick)> = None;
         for layer in self.layers.iter().filter(|l| l.visible && l.show_points) {
             let xyz = &layer.cloud.xyz;
+            // Points hidden while trees are isolated cannot be picked.
+            let hidden = (!layer.isolate.is_empty()).then(|| layer.cloud.attr("tree_id")).flatten();
             let found = layer
                 .order
                 .par_iter()
                 .filter_map(|&i| {
+                    if hidden.is_some_and(|a| !layer.isolate.contains(&(a.get_f64(i as usize).max(0.0) as i32))) {
+                        return None;
+                    }
                     let p = xyz[i as usize];
                     let c = project(&vp, [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32]);
                     if c[3] <= 0.0 || c[2] < 0.0 {

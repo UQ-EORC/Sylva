@@ -63,6 +63,11 @@ at a time, and the interface stays usable meanwhile.
 | Leaf angle distribution | a chart of leaf inclination with its mean, beta parameters and nearest de Wit type |
 | Plant area profile | a chart of plant area density against height, with the plant area index |
 | Crown metrics | crown area, width and base height, added to the tree table |
+| Place leaves on the models | leaves on the structure models, from the leaf points (`wood` = 0) and their angles; drawn, and exported as OBJ |
+| Gap probability and plant area | charts of gap probability by zenith and of plant area volume density, with effective PAI (hinge, linear, weighted, Miller), clumping, cover and canopy height; needs pulse data |
+| Hemispherical image | the image the scanner would have taken, saved as PNG; needs pulse data |
+| Ray-traced voxels | the sampled voxels as a new layer (`pad_fpl`, `transmittance`, `num_beams`, `num_hits`), their mean profile, and the voxel file; needs pulse data |
+| Tree change | survivors, deaths and recruits between this layer and a later epoch, increments with their uncertainty, the plot summary, and the change of the structure models where both layers have them |
 | Align to target (ICP) | a new layer, moved onto the target layer; the two must already be roughly aligned |
 | Apply matrix file, merge visible layers | a new layer; a merged layer carries a `scan_id` attribute |
 | Cloud distance | a `c2c_distance` attribute: distance to the nearest point of another layer |
@@ -85,6 +90,58 @@ A cloud larger than the display budget (20 million points a layer by
 default, set under *Display*) is thinned at random for display only:
 processing always uses every point.
 
+## Editing the segmentation
+
+Everything after the segmentation (heights, crowns, structure models,
+leaves, change) rests on the tree labels, so they can be corrected by hand.
+*Edit segmentation* in the menu bar opens the editor on the selected layer,
+which is then coloured by `tree_id`. A layer with no labels can be
+segmented this way from nothing.
+
+| Action | Control |
+|---|---|
+| Select points | draw round them with the left button; Shift adds to the selection |
+| Turn, slide and zoom the view | right-drag, middle-drag (or Shift and right-drag), scroll |
+| Take a tree as the target | Ctrl-click one of its points, or type its number; *New tree* takes the first free number |
+| Restrict the lasso to one tree | click one of its points, and choose *tree* under *A lasso takes* |
+| Give the selection to the target | Enter, or *Assign* |
+| Give the selection to no tree | Delete, or *Unassign* |
+| Merge one tree into the target | *Merge* |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Clear the selection | Esc |
+
+A lasso takes every point under it whatever its depth, shown or not, so
+the restriction to unassigned points or to one tree, and *Show only the
+target and unassigned points*, are what keep an edit to the points meant.
+The processing tools are off while editing.
+
+*Finish editing* brings the tree table up to date: a tree left without
+points is dropped, a new tree gets a stem position and, where the points
+near breast height allow a circle, a diameter, and heights and point counts
+are taken afresh. Structure models, leaves, crown metrics and tree change
+computed from the old labels are cleared, to be computed again. The `wood`
+attribute is kept but was separated tree by tree, so it should be computed
+again as well. The labels are saved with the layer (*File > Save layer
+as*).
+
+## Pulse data
+
+Gap probability, hemispherical images and ray-traced voxels need the
+pulses, not only the points: where each pulse was fired from and which way
+it went, including those that returned nothing. A shots file (`.parquet`)
+opens as pulses; *File > Open ray cloud as pulses* reads a point file that
+carries the start of every ray. A layer of pulses shows their echoes as
+points, and the *Pulse data* tools appear for it. Heights for the echoes
+come from *Ground and heights* on that layer.
+
+A layer of points alone can be turned into pulses in two ways, both from a
+scanner position (typed, or 1.6 m above a selected point): *Treat as one
+scan* takes every point as an echo of a pulse from there, which suits a
+single scan in its scanner's frame but knows no pulse without a return, so
+gap probabilities are biased low; *Simulate a scan* scans the cloud on an
+angular grid and keeps the pulses that meet nothing, which suits trials
+and teaching rather than measurement.
+
 ## Coregistration
 
 *File > Coregister scans* registers the scan positions of a survey to one
@@ -96,7 +153,9 @@ written to the messages. The registered scans are merged into a new layer
 coloured by scan, with the scanner positions marked and the pairs drawn
 between them (green where accepted, red where rejected). The
 *Coregistration* tab lists the scans and the report, and *Save transforms*
-writes `transforms.json`, `report.txt` and one matrix per scan.
+writes `transforms.json`, `report.txt` and one matrix per scan. *Save HTML
+report* writes a single HTML file with a map of the survey, the scans, and
+the pairs from worst to best, which needs no other file to read.
 
 ## Images without a window
 
@@ -113,8 +172,7 @@ sylva-gui --survey 2024-05-01.PROJ --render survey.png --view top --ortho
 
 ## Scope
 
-The viewer covers the terrestrial tools that work on point clouds. Pulse
-data and what is computed from it (ray-traced voxels, gap fraction and the
-indices derived from it, hemispherical images), tree-by-tree change between
-epochs, leaves placed on a structure model, and the airborne and fusion
-tools are available from Python and the `sylva` command.
+The viewer covers the terrestrial tools. Reading pulses directly from
+RIEGL `.rxp` files with their misses, pooling the gap profiles of several
+scan positions, occlusion change between epochs, and the airborne and
+fusion tools are available from Python and the `sylva` command.

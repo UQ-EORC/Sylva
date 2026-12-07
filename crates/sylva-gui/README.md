@@ -32,9 +32,21 @@ sylva-gui --demo                                   # a small synthetic plot
   and cylinders and meshes exported.
 - **Leaves, wood and canopy**: leaf and wood separation; the leaf
   inclination angle distribution; the plant area density profile.
+- **Editing the segmentation**: tree labels corrected by hand, with a lasso
+  in the view: points given to another tree, to a new tree or to none,
+  whole trees merged, every change undone or redone. The tree table follows
+  and the results computed from the old labels are cleared.
+- **Leaves on the models**: leaves placed on the structure models from the
+  leaf points and their angles, drawn and exported.
+- **Pulse data**: shots files and ray clouds read as pulses, pulses made
+  from a single scan or simulated, saved as shots files; gap probability by
+  zenith and height with effective plant area, clumping and cover;
+  hemispherical images; ray-traced voxels with their profile and voxel file.
 - **Registration and change**: fine registration of one layer on another by
   ICP, matrix files applied, layers merged; cloud-to-cloud distance and
-  M3C2 between two epochs.
+  M3C2 between two epochs; change tree by tree (survivors, deaths and
+  recruits, increments with their uncertainty, the plot summary) and of
+  the structure models; a self-contained HTML report of a coregistration.
 - **Scan quality**: range noise and the offset of each scan, from the stems.
 - **Cleaning**: voxel and random subsampling; outlier removal; cropping to a
   circle; filtering by an attribute expression.
