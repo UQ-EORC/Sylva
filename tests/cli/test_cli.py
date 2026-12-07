@@ -108,6 +108,32 @@ def test_trees_merges_touching_trees_unless_told_not_to(tmp_path, capsys, monkey
     assert capsys.readouterr().out == with_step and with_step.count("\n") == 3
 
 
+def test_trees_leaves_the_understorey_alone_when_asked(tmp_path, capsys):
+    # Two trees with a bed of low vegetation between them. By default the
+    # nearer tree takes it; with --understorey-height it stays unlabelled,
+    # and both trees are still found.
+    plot = _two_tree_plot()
+    rng = np.random.default_rng(3)
+    n = 6000
+    bed = np.column_stack([rng.uniform(0.2, 5.8, n), rng.uniform(-1.0, 1.0, n), rng.uniform(0.12, 1.2, n)])
+    xyz = np.vstack([plot.xyz, bed])
+    src = tmp_path / "plot.laz"
+    io.write(PointCloud(xyz, {"height": xyz[:, 2].copy()}), src)
+
+    def taken(*options):
+        out = tmp_path / "seg.laz"
+        cli.main(["trees", str(src), "-o", "-", "--segment", str(out), *options])
+        rows = capsys.readouterr().out.count("\n") - 1
+        seg = io.read(out)
+        in_bed = (seg.xyz[:, 0] > 1.5) & (seg.xyz[:, 0] < 4.5) & (seg.xyz[:, 2] > 0.6)
+        return rows, int(np.sum(seg.attrs["tree_id"][in_bed] > 0)), int(in_bed.sum())
+
+    rows, by_default, n_bed = taken()
+    assert rows == 2 and by_default > 0.9 * n_bed
+    rows, with_option, _ = taken("--understorey-height", "5")
+    assert rows == 2 and with_option == 0
+
+
 def test_qsm_plot_anchors_on_the_stems_csv(tmp_path, capsys):
     src = tmp_path / "plot.laz"
     io.write(_two_tree_plot(), src)
