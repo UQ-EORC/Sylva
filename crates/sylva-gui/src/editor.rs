@@ -141,7 +141,7 @@ impl App {
     }
 
     /// Turn the camera's pivot and distance to the tree under review.
-    fn focus_current(&mut self) {
+    pub(super) fn focus_current(&mut self) {
         let Some((lo, hi)) = self.review().and_then(|r| r.boxes.get(&r.current).copied()) else { return };
         let (lo, hi) = (self.viewer.local(lo), self.viewer.local(hi));
         self.viewer.camera.fit(lo, hi);
@@ -176,6 +176,7 @@ impl App {
         let n = edit.indices.len();
         layer.history.push(edit);
         layer.labels_edited = true;
+        layer.unsaved = true;
         self.clear_selection();
         let lost = self.with_review(|r, xyz, labels| {
             r.relabelled(xyz, labels);
@@ -296,6 +297,7 @@ impl App {
             return;
         }
         layer.labels_edited = true;
+        layer.unsaved = true;
         self.clear_selection();
         let lost = self.with_review(|r, xyz, labels| {
             let was = r.current;

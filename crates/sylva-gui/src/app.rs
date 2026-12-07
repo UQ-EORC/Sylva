@@ -30,6 +30,9 @@ mod panels;
 #[path = "editor.rs"]
 mod editor;
 
+#[path = "ux.rs"]
+mod ux;
+
 /// Points drawn while the camera moves; the full cloud follows when it rests.
 const MOVING_POINTS: usize = 4_000_000;
 
@@ -176,6 +179,13 @@ pub struct App {
     log: Vec<(bool, String)>,
     show_log: bool,
     show_about: bool,
+    show_controls: bool,
+    /// The last step that failed, shown over the view until dismissed.
+    alert: Option<String>,
+    /// A question waiting for an answer before unsaved work is thrown away.
+    confirm: Option<ux::Confirm>,
+    /// The window is closing with the user's agreement.
+    closing: bool,
     /// Layers on their way through a sequence of steps, with the steps still to come.
     workflow: Vec<(u64, std::collections::VecDeque<Next>)>,
     /// Steps to run on every cloud read at start.
@@ -251,6 +261,10 @@ impl App {
             log: Vec::new(),
             show_log: false,
             show_about: false,
+            show_controls: false,
+            alert: None,
+            confirm: None,
+            closing: false,
             workflow: Vec::new(),
             process_new: match (start.process, start.analyse) {
                 (_, true) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Crowns, Next::LeafWood, Next::LeafAngles, Next::Pad, Next::Quality, Next::Qsm, Next::Leaves],
@@ -336,6 +350,9 @@ impl App {
     }
 
     fn note(&mut self, error: bool, text: String) {
+        if error {
+            self.alert = Some(text.clone());
+        }
         self.log.push((error, text));
     }
 
@@ -496,13 +513,9 @@ impl App {
     fn menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("Open…").clicked() {
+                if ui.add(egui::Button::new("Open…").shortcut_text("Ctrl+O")).clicked() {
                     ui.close();
-                    if let Some(paths) = rfd::FileDialog::new().add_filter("Point clouds", &CLOUD_EXTENSIONS).add_filter("All files", &["*"]).pick_files() {
-                        for p in paths {
-                            self.open(p);
-                        }
-                    }
+                    self.open_dialog();
                 }
                 if ui.button("Read RIEGL scan as pulses…").on_hover_text("An .rxp scan with the pulses that returned nothing, read through RiVLib").clicked() {
                     ui.close();
@@ -525,15 +538,9 @@ impl App {
                     self.show_coreg = true;
                 }
                 ui.separator();
-                let layer = self.selected_layer().map(|l| (l.cloud.clone(), l.name.clone()));
-                if ui.add_enabled(layer.is_some(), egui::Button::new("Save layer as…")).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save layer as…").shortcut_text("Ctrl+S")).on_hover_text("The points with every attribute computed, the tree labels among them").clicked() {
                     ui.close();
-                    if let Some((cloud, name)) = layer {
-                        let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0).to_string();
-                        if let Some(path) = rfd::FileDialog::new().set_file_name(format!("{stem}.laz")).add_filter("LAS/LAZ", &["laz", "las"]).add_filter("PLY", &["ply"]).add_filter("Text", &["xyz", "txt", "csv"]).save_file() {
-                            self.jobs.push("Saving", move || ops::save(&cloud, &path));
-                        }
-                    }
+                    self.save_dialog();
                 }
                 if ui.add_enabled(!self.viewer.layers.is_empty(), egui::Button::new("Export view as image…")).clicked() {
                     ui.close();
@@ -573,6 +580,10 @@ impl App {
                 ui.checkbox(&mut self.show_log, "Messages");
             });
             ui.menu_button("Help", |ui| {
+                if ui.button("Controls and keys").clicked() {
+                    self.show_controls = true;
+                    ui.close();
+                }
                 if ui.button("About Sylva").clicked() {
                     self.show_about = true;
                     ui.close();
@@ -581,7 +592,7 @@ impl App {
             ui.separator();
             ui.toggle_value(&mut self.measuring, "Measure").on_hover_text("Click two points to measure the distance between them");
             let mut editing = self.editing.is_some();
-            if ui.add_enabled(self.selected.is_some() && (!self.jobs.busy() || editing), egui::Button::selectable(editing, "Edit segmentation")).on_hover_text("Correct the tree labels of the selected layer by hand").clicked() {
+            if ui.add_enabled(self.selected.is_some() && (!self.jobs.busy() || editing), egui::Button::selectable(editing, "Edit segmentation")).on_hover_text("Review the trees of the selected layer one at a time and correct their labels by hand").on_disabled_hover_text(if self.selected.is_none() { "Open a point cloud first" } else { "Wait for the running step to finish" }).clicked() {
                 editing = !editing;
                 match (editing, self.selected) {
                     (true, Some(id)) => self.start_editing(id),
@@ -612,16 +623,23 @@ impl App {
     fn layers_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Layers");
         if self.viewer.layers.is_empty() {
-            ui.weak("No point cloud is open.");
+            ui.weak("No point cloud is open. Open one from the File menu (Ctrl+O) or drop files on the window.");
         }
         let mut remove = None;
+        let mut zoom = None;
         let mut touched = false;
         for layer in &mut self.viewer.layers {
             ui.horizontal(|ui| {
                 touched |= ui.checkbox(&mut layer.visible, "").changed();
-                let label = format!("{}  ({})", layer.name, count(layer.cloud.len()));
-                if ui.selectable_label(self.selected == Some(layer.id), label).on_hover_text(layer.path.as_ref().map_or("not saved".to_string(), |p| p.display().to_string())).clicked() {
+                let label = format!("{}{}  ({})", layer.name, if layer.unsaved { " *" } else { "" }, count(layer.cloud.len()));
+                let saved = layer.path.as_ref().map_or("not saved".to_string(), |p| p.display().to_string());
+                let tip = format!("{saved}{}\nDouble-click to fit the view to this layer", if layer.unsaved { "\n* holds results that were not saved (Ctrl+S)" } else { "" });
+                let r = ui.selectable_label(self.selected == Some(layer.id), label).on_hover_text(tip);
+                if r.clicked() {
                     self.selected = Some(layer.id);
+                }
+                if r.double_clicked() {
+                    zoom = layer.bounds;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text("Remove this layer").clicked() {
@@ -633,18 +651,12 @@ impl App {
         if touched {
             self.viewer.touch_bounds();
         }
+        if let Some((lo, hi)) = zoom {
+            let (lo, hi) = (self.viewer.local(lo), self.viewer.local(hi));
+            self.viewer.camera.fit(lo, hi);
+        }
         if let Some(id) = remove {
-            if self.editing == Some(id) {
-                self.editing = None;
-                self.lasso.clear();
-            }
-            self.viewer.remove_layer(id);
-            if self.selected == Some(id) {
-                self.selected = self.viewer.layers.last().map(|l| l.id);
-            }
-            if self.pick.as_ref().is_some_and(|p| p.layer == id) {
-                self.pick = None;
-            }
+            self.ask_remove_layer(id);
         }
 
         ui.add_space(8.0);
@@ -763,7 +775,7 @@ impl App {
 
     fn tools_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tools");
-        let Some((id, name, cloud, has_height, has_trees, has_dtm)) = self.selected_layer().map(|l| (l.id, l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.dtm.is_some())) else {
+        let Some((id, name, cloud, has_height, has_trees, has_dtm, n_trees, segmented)) = self.selected_layer().map(|l| (l.id, l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.dtm.is_some(), l.trees.len(), l.cloud.attr("tree_id").is_some())) else {
             ui.weak("Open a point cloud and select its layer to process it.");
             return;
         };
@@ -776,7 +788,15 @@ impl App {
 
         egui::CollapsingHeader::new("Plot workflow").default_open(true).show(ui, |ui| {
             ui.label("Ground, heights, stems and tree segmentation in one go, with the settings below.");
-            whole = ui.add_enabled(idle, egui::Button::new("Run all steps")).clicked();
+            whole = ui.add_enabled(idle, egui::Button::new("Run all steps")).on_disabled_hover_text("Wait for the running step to finish").clicked();
+            // Where this layer stands in the workflow.
+            ui.horizontal_wrapped(|ui| {
+                let (done, todo) = (Color32::from_rgb(120, 200, 130), ui.visuals().weak_text_color());
+                for (k, (name, state)) in [("Ground and heights", has_height.then(|| "done".to_string())), ("Stems", has_trees.then(|| format!("{n_trees} found"))), ("Trees", segmented.then(|| "segmented".to_string()))].into_iter().enumerate() {
+                    let text = format!("{}. {name}: {}", k + 1, state.as_deref().unwrap_or("not yet"));
+                    ui.label(egui::RichText::new(text).small().color(if state.is_some() { done } else { todo }));
+                }
+            });
         });
 
         egui::CollapsingHeader::new("Ground and heights").default_open(true).show(ui, |ui| {
@@ -1193,12 +1213,22 @@ impl App {
             _ => {
                 let bg = self.viewer.settings.background;
                 painter.rect_filled(rect, 0.0, Color32::from_rgb(bg[0], bg[1], bg[2]));
-                let text = if self.jobs.busy() { "Reading…" } else { "Open a point cloud from the File menu, or drop files here" };
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), Color32::from_gray(150));
+                if self.jobs.busy() {
+                    painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Reading…", egui::FontId::proportional(18.0), Color32::from_gray(150));
+                } else {
+                    self.welcome(ui, rect);
+                }
             }
         }
-        self.overlays(&painter, rect);
-        self.edit_overlays(&painter, rect);
+        if !self.viewer.layers.is_empty() {
+            self.overlays(&painter, rect);
+            self.edit_overlays(&painter, rect);
+            self.scale_bar(&painter, rect);
+            self.view_buttons(ui.ctx(), rect);
+        }
+        self.busy_chip(&painter, rect);
+        self.alert_banner(ui.ctx(), rect);
+        self.drop_hint(ui, rect);
         if self.lasso.len() > 1 {
             let points: Vec<Pos2> = self.lasso.iter().map(|p| Pos2::new(rect.left() + p[0], rect.top() + p[1])).collect();
             painter.add(egui::Shape::closed_line(points.clone(), Stroke::new(3.0, Color32::from_black_alpha(160))));
@@ -1307,6 +1337,8 @@ impl App {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poll_jobs(&ctx);
+        self.shortcuts(&ctx);
+        self.guard_close(&ctx);
         for path in ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()) {
             self.open(path);
         }
@@ -1349,6 +1381,8 @@ impl App {
         self.show_log = show_log;
         self.coreg_window(&ctx);
         self.rxp_window(&ctx);
+        self.controls_window(&ctx);
+        self.confirm_window(&ctx);
         let mut show_about = self.show_about;
         egui::Window::new("About Sylva").open(&mut show_about).collapsible(false).resizable(false).show(&ctx, |ui| {
             ui.label(format!("Sylva {}", env!("CARGO_PKG_VERSION")));
@@ -1516,6 +1550,28 @@ mod tests {
         assert!(l.trees.iter().all(|t| t.tree_id != first as i64 && t.tree_id != dismissed as i64) && l.trees.iter().any(|t| t.tree_id == new_tree as i64 && t.n_points == before));
         assert!(l.qsm.is_none() && l.leaves.is_none() && l.crowns.is_empty() && l.epochs.is_none(), "results of the old labels are gone");
         assert!(l.review.is_none() && l.reviewed.contains(&new_tree), "the trees done are remembered");
+
+        // The layer holds results that are in no file: removing it asks
+        // first, and saving it clears the mark.
+        assert!(app.unsaved_layers().contains(&"synthetic plot".to_string()));
+        app.ask_remove_layer(id);
+        assert_eq!(app.confirm, Some(ux::Confirm::RemoveLayer(id)));
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        assert!(app.viewer.layer(id).is_some(), "nothing is removed until the question is answered");
+        app.confirm = None;
+        let path = std::env::temp_dir().join(format!("sylva_gui_saved_{}.laz", std::process::id()));
+        let cloud = app.viewer.layer(id).unwrap().cloud.clone();
+        app.viewer.apply(ops::save(id, &cloud, &path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(!app.unsaved_layers().contains(&"synthetic plot".to_string()) && app.viewer.layer(id).unwrap().path.as_deref() == Some(path.as_path()));
+        app.ask_remove_layer(id);
+        assert!(app.viewer.layer(id).is_none() && app.confirm.is_none(), "a saved layer goes without a question");
+        // A failed step is held over the view until dismissed.
+        app.note(true, "it broke".into());
+        assert_eq!(app.alert.as_deref(), Some("it broke"));
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        app.alert = None;
+        app.log.pop();
         assert!(app.editing.is_none());
         assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
     }

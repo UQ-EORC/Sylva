@@ -30,7 +30,16 @@ Files can also be opened from the File menu or dropped on the window.
 - **Results** (below): the tree table, structure models, charts and coregistration of the selected layer. A click
   on a row turns the camera to the tree; the headings order the table.
 - **Messages**: the last message is shown in the status bar, and a click on
-  it opens the whole list.
+  it opens the whole list. A step that fails is also said in a banner over
+  the view, which stays until dismissed.
+- **Over the view**: buttons for the usual directions to look from (*Fit*,
+  *Top*, from the south, east, north and west, an oblique *3D* view) and
+  for orthographic projection; a scale bar, which in perspective holds at
+  the pivot; and the name of the step that is running.
+- **Unsaved work**: a layer whose results are in no file (attributes
+  computed, labels edited, a coregistration) carries a `*` after its name.
+  Removing such a layer, or closing the window while one is open, asks
+  first. *File > Save layer as* (`Ctrl+S`) clears the mark.
 - **Processor and memory** (right of the status bar): how busy the machine
   is and how much of its memory is in use, read once a second; the pointer
   held over it shows this program's own share. The memory figure turns amber
@@ -45,7 +54,13 @@ Files can also be opened from the File menu or dropped on the window.
 | Set the pivot | double-click a point |
 | Select a point | click |
 | Fit everything, top view | `F`, `T` |
+| Fit the view to a layer | double-click it in the list |
+| Open, save the selected layer | `Ctrl+O`, `Ctrl+S` |
 | Clear the selection | `Esc` |
+
+*Help > Controls and keys* lists every control, those of the segmentation
+editor among them. Under *Plot workflow* a line says where the selected
+layer stands: ground and heights, stems, trees.
 
 A click on a point lists its coordinates and attributes; with *Measure* on,
 two clicks give the distance between two points (3-D, horizontal and

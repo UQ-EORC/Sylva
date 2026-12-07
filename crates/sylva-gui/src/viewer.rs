@@ -128,6 +128,7 @@ impl Viewer {
             Outcome::Update { layer, attrs, colour_by, trees, dtm, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 if !attrs.is_empty() {
+                    l.unsaved = true;
                     // In place: the step that computed these has let go of the cloud, so nothing is copied.
                     let cloud = Arc::make_mut(&mut l.cloud);
                     for (name, attr) in attrs {
@@ -178,6 +179,8 @@ impl Viewer {
             Outcome::Survey { survey, merged, note } => {
                 let id = self.add_layer(format!("{} (coregistered)", survey.label), None, merged);
                 let l = self.layer_mut(id).expect("the layer was just added");
+                // A coregistration takes long to make again.
+                l.unsaved = true;
                 if l.cloud.attr("scan_id").is_some() {
                     l.set_source(crate::layer::Source::Attr("scan_id".into()));
                 }
@@ -227,6 +230,13 @@ impl Viewer {
                 last
             }
             Outcome::Note(note) => (None, note),
+            Outcome::Saved { layer, path, note } => {
+                if let Some(l) = self.layer_mut(layer) {
+                    l.unsaved = false;
+                    l.path = Some(path);
+                }
+                (None, note)
+            }
         }
     }
 

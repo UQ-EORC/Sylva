@@ -104,6 +104,8 @@ pub struct Layer {
     pub history: crate::segedit::History,
     /// The labels were edited since the tree records were last brought up to date.
     pub labels_edited: bool,
+    /// The layer holds results that are in no file: attributes computed or labels edited since it was read or saved.
+    pub unsaved: bool,
 }
 
 /// `budget` of the indices `0..n` in random order (all of them if `n <= budget`).
@@ -165,6 +167,7 @@ impl Layer {
             reviewed: Default::default(),
             history: Default::default(),
             labels_edited: false,
+            unsaved: false,
         };
         layer.style.source = layer.default_source();
         layer
