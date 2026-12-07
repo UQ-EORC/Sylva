@@ -1,0 +1,306 @@
+// Sylva: LiDAR processing for forest ecology and remote sensing research.
+// Copyright (C) 2026 Tim Devereux, The University of Queensland.
+// Free software under the GNU General Public License v3.0 or later;
+// see the LICENSE file. There is no warranty, to the extent permitted by law.
+//! A layer: one point cloud, how it is coloured, and what has been measured on it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rayon::prelude::*;
+use sylva_rs::trees::Tree;
+use sylva_rs::{Attr, PointCloud, Raster};
+
+use crate::colour::{self, Ramp};
+use crate::render::{GpuCloud, GpuLines};
+
+/// What the colour of a point is taken from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// One colour for the whole layer.
+    Solid,
+    /// The `red`, `green` and `blue` attributes.
+    Rgb,
+    /// The z coordinate.
+    Elevation,
+    /// A named attribute.
+    Attr(String),
+}
+
+/// How a layer is coloured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Style {
+    pub source: Source,
+    pub ramp: Ramp,
+    /// Values mapped to the two ends of the ramp.
+    pub min: f64,
+    pub max: f64,
+    /// Take `min` and `max` from the 2nd and 98th percentiles of the values.
+    pub auto_range: bool,
+    /// Treat the values as labels, each with its own colour.
+    pub labels: bool,
+    pub solid: [u8; 3],
+}
+
+/// Attributes that hold labels rather than measurements.
+pub fn is_label_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "classification" || n == "label" || n == "labels" || n == "cluster" || n == "segment" || n.ends_with("_id") || n == "id" || n.ends_with("_label")
+}
+
+pub struct Layer {
+    pub id: u64,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub cloud: Arc<PointCloud>,
+    pub visible: bool,
+    pub style: Style,
+    /// Corners of the cloud, None if it has no finite point.
+    pub bounds: Option<([f64; 3], [f64; 3])>,
+    /// Indices of the points shown, in the order they are drawn: a random
+    /// order, so that any leading part of it thins the cloud evenly.
+    pub order: Vec<u32>,
+    pub gpu: Option<GpuCloud>,
+    pub colours_stale: bool,
+    /// Stems found on this layer.
+    pub trees: Vec<Tree>,
+    pub selected_tree: Option<i64>,
+    /// Terrain model the heights of this layer were taken from.
+    pub dtm: Option<Raster>,
+    pub overlay: Option<GpuLines>,
+    pub overlay_stale: bool,
+}
+
+/// `budget` of the indices `0..n` in random order (all of them if `n <= budget`).
+pub fn display_order(n: usize, budget: usize, seed: u64) -> Vec<u32> {
+    let n = n.min(u32::MAX as usize);
+    let keep = n.min(budget);
+    let mut idx: Vec<u32> = (0..n as u32).collect();
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    for i in 0..keep.min(n.saturating_sub(1)) {
+        // xorshift64*
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        let r = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let j = i + (r % (n - i) as u64) as usize;
+        idx.swap(i, j);
+    }
+    idx.truncate(keep);
+    idx.shrink_to_fit();
+    idx
+}
+
+impl Layer {
+    pub fn new(id: u64, name: String, path: Option<PathBuf>, cloud: Arc<PointCloud>, budget: usize) -> Layer {
+        let order = display_order(cloud.len(), budget, id);
+        let bounds = finite_bounds(&cloud);
+        let mut layer = Layer {
+            id,
+            name,
+            path,
+            cloud,
+            visible: true,
+            style: Style { source: Source::Elevation, ramp: Ramp::Viridis, min: 0.0, max: 1.0, auto_range: true, labels: false, solid: [200, 200, 200] },
+            bounds,
+            order,
+            gpu: None,
+            colours_stale: true,
+            trees: Vec::new(),
+            selected_tree: None,
+            dtm: None,
+            overlay: None,
+            overlay_stale: true,
+        };
+        layer.style.source = layer.default_source();
+        layer
+    }
+
+    fn default_source(&self) -> Source {
+        if self.has_rgb() {
+            Source::Rgb
+        } else if self.cloud.attr("height").is_some() {
+            Source::Attr("height".into())
+        } else {
+            Source::Elevation
+        }
+    }
+
+    pub fn has_rgb(&self) -> bool {
+        ["red", "green", "blue"].iter().all(|n| self.cloud.attr(n).is_some())
+    }
+
+    /// Colour by `source`, with the range and label setting that suit it.
+    pub fn set_source(&mut self, source: Source) {
+        self.style.labels = matches!(&source, Source::Attr(n) if is_label_name(n));
+        self.style.ramp = match &source {
+            Source::Attr(n) if n == "intensity" || n == "reflectance" => Ramp::Greys,
+            _ => Ramp::Viridis,
+        };
+        self.style.auto_range = true;
+        self.style.source = source;
+        self.colours_stale = true;
+    }
+
+    /// The source still exists after the cloud changed; fall back if not.
+    pub fn check_source(&mut self) {
+        let ok = match &self.style.source {
+            Source::Solid | Source::Elevation => true,
+            Source::Rgb => self.has_rgb(),
+            Source::Attr(n) => self.cloud.attr(n).is_some(),
+        };
+        if !ok {
+            self.set_source(self.default_source());
+        }
+    }
+
+    /// Positions of the shown points relative to `origin`, in display order.
+    pub fn positions(&self, origin: [f64; 3]) -> Vec<[f32; 3]> {
+        let xyz = &self.cloud.xyz;
+        self.order
+            .par_iter()
+            .map(|&i| {
+                let p = xyz[i as usize];
+                [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32]
+            })
+            .collect()
+    }
+
+    /// Colours of the shown points, in display order. With `auto_range` the
+    /// range of the style is updated to the one used.
+    pub fn colours(&mut self) -> Vec<[u8; 4]> {
+        let cloud = &self.cloud;
+        let order = &self.order;
+        let rgba = |c: [u8; 3]| [c[0], c[1], c[2], 255];
+        match &self.style.source {
+            Source::Solid => vec![rgba(self.style.solid); order.len()],
+            Source::Rgb => {
+                let (Some(r), Some(g), Some(b)) = (cloud.attr("red"), cloud.attr("green"), cloud.attr("blue")) else {
+                    return vec![rgba(self.style.solid); order.len()];
+                };
+                // Colour is stored in 16 bits by LAS and in 8 by most else; take whichever the values show.
+                let step = (order.len() / 20_000).max(1);
+                let peak = order.iter().step_by(step).map(|&i| r.get_f64(i as usize).max(g.get_f64(i as usize)).max(b.get_f64(i as usize))).fold(0.0, f64::max);
+                let k = if peak > 255.0 { 255.0 / 65535.0 } else if peak <= 1.0 && peak > 0.0 && !matches!(r, Attr::U8(_) | Attr::U16(_)) { 255.0 } else { 1.0 };
+                let byte = |v: f64| (v * k).round().clamp(0.0, 255.0) as u8;
+                order.par_iter().map(|&i| [byte(r.get_f64(i as usize)), byte(g.get_f64(i as usize)), byte(b.get_f64(i as usize)), 255]).collect()
+            }
+            source => {
+                let value: Box<dyn Fn(usize) -> f64 + Sync> = match source {
+                    Source::Attr(name) => match cloud.attr(name) {
+                        Some(a) => Box::new(move |i| a.get_f64(i)),
+                        None => return vec![rgba(colour::NO_VALUE); order.len()],
+                    },
+                    _ => Box::new(|i| cloud.xyz[i][2]),
+                };
+                if self.style.labels {
+                    return order.par_iter().map(|&i| {
+                        let v = value(i as usize);
+                        rgba(if v.is_finite() { colour::label(v as i64) } else { colour::NO_VALUE })
+                    }).collect();
+                }
+                if self.style.auto_range {
+                    let step = (order.len() / 200_000).max(1);
+                    let mut sample: Vec<f64> = order.iter().step_by(step).map(|&i| value(i as usize)).filter(|v| v.is_finite()).collect();
+                    if !sample.is_empty() {
+                        sample.sort_unstable_by(f64::total_cmp);
+                        let at = |q: f64| sample[((sample.len() - 1) as f64 * q).round() as usize];
+                        (self.style.min, self.style.max) = (at(0.02), at(0.98));
+                    }
+                }
+                let (lo, hi, ramp) = (self.style.min, self.style.max, self.style.ramp);
+                let span = if hi > lo { hi - lo } else { 1.0 };
+                order.par_iter().map(|&i| {
+                    let v = value(i as usize);
+                    rgba(if v.is_finite() { ramp.sample((v - lo) / span) } else { colour::NO_VALUE })
+                }).collect()
+            }
+        }
+    }
+
+    /// Replace the cloud, keeping the style where it still applies.
+    pub fn set_cloud(&mut self, cloud: Arc<PointCloud>, budget: usize) {
+        let same_points = cloud.len() == self.cloud.len();
+        self.cloud = cloud;
+        if !same_points {
+            self.order = display_order(self.cloud.len(), budget, self.id);
+            self.bounds = finite_bounds(&self.cloud);
+            self.gpu = None;
+        }
+        self.check_source();
+        self.colours_stale = true;
+    }
+}
+
+/// Corners of the finite points of a cloud.
+pub fn finite_bounds(cloud: &PointCloud) -> Option<([f64; 3], [f64; 3])> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in cloud.xyz.iter().filter(|p| p.iter().all(|v| v.is_finite())) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo[0] <= hi[0]).then_some((lo, hi))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_order_is_a_permutation_or_a_distinct_subset() {
+        let mut all = display_order(1000, 5000, 3);
+        assert_eq!(all.len(), 1000);
+        assert_ne!(all, (0..1000).collect::<Vec<u32>>());
+        all.sort_unstable();
+        assert_eq!(all, (0..1000).collect::<Vec<u32>>());
+
+        let mut some = display_order(1000, 100, 3);
+        assert_eq!(some.len(), 100);
+        some.sort_unstable();
+        some.dedup();
+        assert_eq!(some.len(), 100);
+        assert!(display_order(0, 10, 1).is_empty());
+        assert_eq!(display_order(1, 10, 1), vec![0]);
+    }
+
+    fn layer(cloud: PointCloud) -> Layer {
+        Layer::new(1, "t".into(), None, Arc::new(cloud), 1_000_000)
+    }
+
+    #[test]
+    fn elevation_spans_the_ramp() {
+        let mut l = layer(PointCloud::new((0..101).map(|i| [0.0, 0.0, i as f64]).collect()));
+        assert_eq!(l.style.source, Source::Elevation);
+        let c = l.colours();
+        assert_eq!(c.len(), 101);
+        assert_eq!((l.style.min, l.style.max), (2.0, 98.0));
+        let lowest = l.order.iter().position(|&i| i == 0).unwrap();
+        let highest = l.order.iter().position(|&i| i == 100).unwrap();
+        assert_eq!(&c[lowest][..3], &Ramp::Viridis.sample(0.0));
+        assert_eq!(&c[highest][..3], &Ramp::Viridis.sample(1.0));
+    }
+
+    #[test]
+    fn sixteen_bit_colour_is_scaled_and_labels_get_label_colours() {
+        let mut cloud = PointCloud::new(vec![[0.0; 3], [1.0; 3]]);
+        cloud.set_attr("red", Attr::U16(vec![65535, 0])).unwrap();
+        cloud.set_attr("green", Attr::U16(vec![0, 32768])).unwrap();
+        cloud.set_attr("blue", Attr::U16(vec![0, 0])).unwrap();
+        cloud.set_attr("tree_id", Attr::I64(vec![0, 7])).unwrap();
+        let mut l = layer(cloud);
+        assert_eq!(l.style.source, Source::Rgb);
+        let c = l.colours();
+        let order = l.order.clone();
+        let at = |c: &[[u8; 4]], i: u32| c[order.iter().position(|&j| j == i).unwrap()];
+        assert_eq!(at(&c, 0), [255, 0, 0, 255]);
+        assert_eq!(at(&c, 1), [0, 128, 0, 255]);
+        l.set_source(Source::Attr("tree_id".into()));
+        assert!(l.style.labels);
+        let c = l.colours();
+        assert_eq!(&at(&c, 0)[..3], &colour::NO_VALUE);
+        assert_eq!(&at(&c, 1)[..3], &colour::label(7));
+    }
+}

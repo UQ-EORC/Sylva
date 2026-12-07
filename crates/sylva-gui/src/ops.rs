@@ -1,0 +1,295 @@
+// Sylva: LiDAR processing for forest ecology and remote sensing research.
+// Copyright (C) 2026 Tim Devereux, The University of Queensland.
+// Free software under the GNU General Public License v3.0 or later;
+// see the LICENSE file. There is no warranty, to the extent permitted by law.
+//! The processing steps the interface offers, each a plain function over
+//! `sylva-rs` that runs on a worker thread and returns an [`Outcome`].
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use sylva_rs::geo::masks::Expr;
+use sylva_rs::ground::{CsfParams, PmfParams};
+use sylva_rs::trees::stems::StemParams;
+use sylva_rs::trees::{SegmentParams, Tree};
+use sylva_rs::{filters, ground, Attr, PointCloud, Raster};
+
+/// What a finished step hands back to the interface.
+pub enum Outcome {
+    /// A cloud to add as a new layer.
+    Layer { name: String, path: Option<PathBuf>, cloud: PointCloud, note: String },
+    /// Results to attach to an existing layer.
+    Update {
+        layer: u64,
+        attrs: Vec<(String, Attr)>,
+        /// Attribute to colour the layer by afterwards.
+        colour_by: Option<String>,
+        trees: Option<Vec<Tree>>,
+        dtm: Option<Raster>,
+        note: String,
+    },
+    /// Nothing but a line for the log (a file was written).
+    Note(String),
+}
+
+pub type OpResult = Result<Outcome, String>;
+
+fn err(e: sylva_rs::Error) -> String {
+    e.to_string()
+}
+
+fn count(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+pub fn load(path: &Path) -> OpResult {
+    let cloud = sylva_rs::io::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let note = format!("Read {} points from {}", count(cloud.len()), path.display());
+    Ok(Outcome::Layer { name: file_name(path), path: Some(path.to_path_buf()), cloud, note })
+}
+
+/// A small synthetic plot: trees of known size on sloping ground.
+pub fn synthetic_plot() -> OpResult {
+    let trees = sylva_rs::synthetic::als::stand(14, 30.0, 4.0, (12.0, 22.0), 7).map_err(err)?;
+    let cloud = sylva_rs::synthetic::forest(&trees, 30.0, 150_000, 3.0, 7);
+    let note = format!("Synthetic plot: {} trees, {} points", trees.len(), count(cloud.len()));
+    Ok(Outcome::Layer { name: "synthetic plot".into(), path: None, cloud, note })
+}
+
+pub fn save(cloud: &PointCloud, path: &Path) -> OpResult {
+    sylva_rs::io::write(cloud, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Outcome::Note(format!("Wrote {} points to {}", count(cloud.len()), path.display())))
+}
+
+fn derived(name: &str, suffix: &str, cloud: PointCloud, before: usize) -> OpResult {
+    let note = format!("{name}: {suffix} kept {} of {} points", count(cloud.len()), count(before));
+    Ok(Outcome::Layer { name: format!("{name} ({suffix})"), path: None, cloud, note })
+}
+
+pub fn voxel_downsample(name: &str, cloud: &PointCloud, size: f64) -> OpResult {
+    if !(size.is_finite() && size > 0.0) {
+        return Err(format!("voxel size must be positive, got {size}"));
+    }
+    derived(name, &format!("voxel {size} m"), filters::voxel_downsample(cloud, size, false), cloud.len())
+}
+
+pub fn random_subsample(name: &str, cloud: &PointCloud, n: usize) -> OpResult {
+    derived(name, "random", filters::random_subsample(cloud, n.min(cloud.len()), 0), cloud.len())
+}
+
+pub fn outlier_removal(name: &str, cloud: &PointCloud, k: usize, std_ratio: f64) -> OpResult {
+    if k == 0 || cloud.len() <= k {
+        return Err(format!("outlier removal needs more than {k} points and at least one neighbour"));
+    }
+    derived(name, "outliers removed", filters::statistical_outlier_removal(cloud, k, std_ratio), cloud.len())
+}
+
+pub fn crop_cylinder(name: &str, cloud: &PointCloud, centre: [f64; 2], radius: f64) -> OpResult {
+    if !(radius.is_finite() && radius > 0.0) {
+        return Err(format!("radius must be positive, got {radius}"));
+    }
+    derived(name, &format!("r {radius} m"), filters::crop_cylinder(cloud, centre[0], centre[1], radius, f64::NEG_INFINITY, f64::INFINITY), cloud.len())
+}
+
+/// Keep the points an attribute expression holds for, e.g. `height > 2 & classification != 2`.
+pub fn filter_expression(name: &str, cloud: &PointCloud, expression: &str) -> OpResult {
+    let expr = Expr::parse(expression).map_err(err)?;
+    let mask = expr.mask(&cloud.xyz, &cloud.attrs).map_err(err)?;
+    derived(name, expression.trim(), cloud.filter(&mask), cloud.len())
+}
+
+/// Ground classification method and its parameters.
+#[derive(Debug, Clone)]
+pub enum GroundMethod {
+    Csf(CsfParams),
+    Pmf(PmfParams),
+}
+
+/// Classify the ground, then take heights above a terrain model of it.
+/// Writes `classification` (2 ground, 1 other) and `height`.
+pub fn ground_and_heights(layer: u64, cloud: &PointCloud, method: &GroundMethod, dtm_resolution: f64) -> OpResult {
+    if !(dtm_resolution.is_finite() && dtm_resolution > 0.0) {
+        return Err(format!("terrain resolution must be positive, got {dtm_resolution}"));
+    }
+    let mask = match method {
+        GroundMethod::Csf(p) => ground::csf_ground_mask(&cloud.xyz, p),
+        GroundMethod::Pmf(p) => ground::pmf_ground_mask(&cloud.xyz, p),
+    }
+    .map_err(err)?;
+    let ground_points: Vec<_> = cloud.xyz.iter().zip(&mask).filter(|(_, g)| **g).map(|(p, _)| *p).collect();
+    let n_ground = ground_points.len();
+    let dtm = ground::make_dtm(&ground_points, dtm_resolution, None).map_err(err)?;
+    let heights = ground::heights_above(&cloud.xyz, &dtm);
+    let note = format!("Ground: {} of {} points; terrain model {} x {} cells at {dtm_resolution} m", count(n_ground), count(cloud.len()), dtm.ncols, dtm.nrows);
+    Ok(Outcome::Update {
+        layer,
+        attrs: vec![("classification".into(), ground::classification_from_mask(&mask)), ("height".into(), Attr::F64(heights))],
+        colour_by: Some("height".into()),
+        trees: None,
+        dtm: Some(dtm),
+        note,
+    })
+}
+
+fn heights(cloud: &PointCloud) -> Result<Vec<f64>, String> {
+    cloud.attr_f64("height").ok_or_else(|| "this layer has no 'height' attribute: run Ground and heights first".to_string())
+}
+
+/// Find stems and their diameters in a height-normalised cloud.
+pub fn detect_stems(layer: u64, cloud: &PointCloud, params: &StemParams) -> OpResult {
+    let h = heights(cloud)?;
+    let trees = sylva_rs::trees::stems::detect_stems(&cloud.xyz, &h, params);
+    let ba: f64 = trees.iter().map(|t| std::f64::consts::PI * 0.25 * t.dbh * t.dbh).sum();
+    let note = format!("Found {} stems, basal area {ba:.3} m²", trees.len());
+    Ok(Outcome::Update { layer, attrs: Vec::new(), colour_by: None, trees: Some(trees), dtm: None, note })
+}
+
+/// Give every point to a tree, from the stems found; writes `tree_id`
+/// (0 for no tree) and fills the trees' heights.
+pub fn segment_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &SegmentParams) -> OpResult {
+    if trees.is_empty() {
+        return Err("no stems on this layer: run Detect stems first".into());
+    }
+    let h = heights(cloud)?;
+    let exclude: Option<Vec<bool>> = cloud.attr("classification").map(|c| (0..cloud.len()).map(|i| c.get_f64(i) == 2.0).collect());
+    let mut params = params.clone();
+    if exclude.is_some() {
+        params.ground_clearance = 0.0;
+    }
+    let labels = sylva_rs::trees::segment_trees_masked(&cloud.xyz, &h, trees, &params, exclude.as_deref());
+    let mut trees = trees.to_vec();
+    sylva_rs::trees::tree_heights(&h, &labels, &mut trees, 100.0);
+    let assigned = labels.iter().filter(|&&l| l > 0).count();
+    let note = format!("Segmented {} trees: {} of {} points assigned", trees.len(), count(assigned), count(cloud.len()));
+    let tree_id = Attr::I32(labels.iter().map(|&l| l.max(0) as i32).collect());
+    Ok(Outcome::Update { layer, attrs: vec![("tree_id".into(), tree_id)], colour_by: Some("tree_id".into()), trees: Some(trees), dtm: None, note })
+}
+
+/// The tree table as CSV text.
+pub fn trees_csv(trees: &[Tree]) -> String {
+    let mut out = String::from("tree_id,x,y,dbh,height,n_points,inlier_fraction,n_slices,rmse,lean_deg,quality\n");
+    for t in trees {
+        out.push_str(&format!("{},{:.4},{:.4},{:.4},{:.3},{},{:.3},{},{:.4},{:.2},{:.3}\n", t.tree_id, t.x, t.y, t.dbh, t.height, t.n_points, t.inlier_fraction, t.n_slices, t.rmse, t.lean_deg, t.quality));
+    }
+    out
+}
+
+pub fn export_trees(trees: &[Tree], path: &Path) -> OpResult {
+    let mut f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(trees_csv(trees).as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Outcome::Note(format!("Wrote {} trees to {}", trees.len(), path.display())))
+}
+
+fn write_raster(r: &Raster, path: &Path) -> Result<(), String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "asc" => r.write_ascii_grid(path, -9999.0),
+        _ => sylva_rs::io::geotiff::write_geotiff(r, path, None),
+    }
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn export_dtm(dtm: &Raster, path: &Path) -> OpResult {
+    write_raster(dtm, path)?;
+    Ok(Outcome::Note(format!("Wrote the terrain model to {}", path.display())))
+}
+
+pub fn export_chm(cloud: &PointCloud, resolution: f64, path: &Path) -> OpResult {
+    let h = heights(cloud)?;
+    let chm = ground::make_chm(&cloud.xyz, &h, resolution, None, 0.0).map_err(err)?;
+    write_raster(&chm, path)?;
+    Ok(Outcome::Note(format!("Wrote the canopy height model ({} x {} cells) to {}", chm.ncols, chm.nrows, path.display())))
+}
+
+/// Write RGBA rows as a PNG.
+pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plot() -> PointCloud {
+        match synthetic_plot().unwrap() {
+            Outcome::Layer { cloud, .. } => cloud,
+            _ => unreachable!(),
+        }
+    }
+
+    fn apply(cloud: &mut PointCloud, outcome: Outcome) -> (Option<Vec<Tree>>, Option<Raster>) {
+        match outcome {
+            Outcome::Update { attrs, trees, dtm, .. } => {
+                for (name, a) in attrs {
+                    cloud.set_attr(name, a).unwrap();
+                }
+                (trees, dtm)
+            }
+            _ => panic!("expected an update"),
+        }
+    }
+
+    #[test]
+    fn the_plot_workflow_finds_the_trees() {
+        let mut cloud = plot();
+        let truth = cloud.attr_f64("tree_id").unwrap().iter().fold(0.0, |a: f64, b| a.max(*b)) as usize;
+        // Start from what a scan gives: coordinates alone.
+        cloud.attrs.clear();
+        assert!(detect_stems(1, &cloud, &StemParams::default()).is_err(), "stems need heights");
+
+        let outcome = ground_and_heights(1, &cloud, &GroundMethod::Csf(CsfParams::default()), 0.5).unwrap();
+        let (_, dtm) = apply(&mut cloud, outcome);
+        assert!(dtm.is_some());
+        let h = cloud.attr_f64("height").unwrap();
+        let top = h.iter().cloned().filter(|v| v.is_finite()).fold(0.0, f64::max);
+        assert!(top > 10.0 && top < 30.0, "tallest point {top} m");
+
+        let outcome = detect_stems(1, &cloud, &StemParams::default()).unwrap();
+        let (trees, _) = apply(&mut cloud, outcome);
+        let trees = trees.unwrap();
+        // The detector's accuracy is tested in sylva-rs; here, that its result arrives.
+        assert!(trees.len() + 2 >= truth && trees.len() <= 2 * truth, "{} stems for {truth} trees", trees.len());
+
+        let outcome = segment_trees(1, &cloud, &trees, &SegmentParams::default()).unwrap();
+        let (trees, _) = apply(&mut cloud, outcome);
+        let trees = trees.unwrap();
+        assert!(trees.iter().filter(|t| t.height > 8.0).count() + 2 >= truth, "{trees:?}");
+        assert!(cloud.attr("tree_id").is_some());
+        assert_eq!(trees_csv(&trees).lines().count(), trees.len() + 1);
+    }
+
+    #[test]
+    fn filters_make_smaller_layers() {
+        let cloud = plot();
+        for outcome in [
+            voxel_downsample("p", &cloud, 0.2).unwrap(),
+            random_subsample("p", &cloud, 1000).unwrap(),
+            crop_cylinder("p", &cloud, [15.0, 15.0], 5.0).unwrap(),
+            filter_expression("p", &cloud, "classification == 2").unwrap(),
+        ] {
+            match outcome {
+                Outcome::Layer { cloud: c, .. } => assert!(!c.is_empty() && c.len() < cloud.len()),
+                _ => panic!("expected a layer"),
+            }
+        }
+        assert!(filter_expression("p", &cloud, "no_such_attribute > 1").is_err());
+        assert!(voxel_downsample("p", &cloud, 0.0).is_err());
+    }
+}

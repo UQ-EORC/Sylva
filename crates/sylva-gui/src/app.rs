@@ -1,0 +1,1069 @@
+// Sylva: LiDAR processing for forest ecology and remote sensing research.
+// Copyright (C) 2026 Tim Devereux, The University of Queensland.
+// Free software under the GNU General Public License v3.0 or later;
+// see the LICENSE file. There is no warranty, to the extent permitted by law.
+//! The interface: layers and appearance on the left, the view in the middle,
+//! processing tools on the right, the tree table and messages below.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
+use eframe::egui::mutex::RwLock;
+use eframe::{egui_wgpu, wgpu};
+use sylva_rs::ground::{CsfParams, PmfParams};
+use sylva_rs::trees::stems::StemParams;
+use sylva_rs::trees::SegmentParams;
+
+use crate::camera::Camera;
+use crate::colour::Ramp;
+use crate::jobs::Jobs;
+use crate::layer::{Layer, Source};
+use crate::ops::{self, GroundMethod, Outcome};
+use crate::render::Renderer;
+use crate::viewer::{Pick, Settings, Viewer};
+use crate::ViewOptions;
+
+/// Points drawn while the camera moves; the full cloud follows when it rests.
+const MOVING_POINTS: usize = 4_000_000;
+
+/// Parameters of the processing tools, as the panels hold them.
+struct Params {
+    voxel_size: f64,
+    random_points: usize,
+    outlier_k: usize,
+    outlier_ratio: f64,
+    crop_centre: [f64; 2],
+    crop_radius: f64,
+    expression: String,
+    use_pmf: bool,
+    csf: CsfParams,
+    pmf: PmfParams,
+    dtm_resolution: f64,
+    chm_resolution: f64,
+    stems: StemParams,
+    segment: SegmentParams,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            voxel_size: 0.05,
+            random_points: 1_000_000,
+            outlier_k: 16,
+            outlier_ratio: 2.0,
+            crop_centre: [0.0, 0.0],
+            crop_radius: 20.0,
+            expression: "height > 2".into(),
+            use_pmf: false,
+            csf: CsfParams::default(),
+            pmf: PmfParams::default(),
+            dtm_resolution: 0.5,
+            chm_resolution: 0.5,
+            stems: StemParams::default(),
+            segment: SegmentParams::default(),
+        }
+    }
+}
+
+/// What follows a finished step in the plot workflow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Ground,
+    Stems,
+    Segment,
+}
+
+/// Columns of the tree table that can order it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreeColumn {
+    Id,
+    Dbh,
+    Height,
+    Points,
+    Quality,
+}
+
+/// What a frame was drawn from: redrawn only when this changes.
+#[derive(Clone, PartialEq)]
+struct Drawn {
+    camera: Camera,
+    settings: Settings,
+    size: [u32; 2],
+    fraction: f32,
+    visible: Vec<u64>,
+}
+
+pub struct App {
+    pub viewer: Viewer,
+    jobs: Jobs,
+    device: wgpu::Device,
+    egui_renderer: Arc<RwLock<egui_wgpu::Renderer>>,
+    texture: Option<(egui::TextureId, [u32; 2])>,
+    drawn: Option<Drawn>,
+    selected: Option<u64>,
+    pick: Option<Pick>,
+    measuring: bool,
+    measure: Vec<[f64; 3]>,
+    params: Params,
+    log: Vec<(bool, String)>,
+    show_log: bool,
+    show_about: bool,
+    /// Layers on their way through the plot workflow, with the step that comes next.
+    workflow: Vec<(u64, Next)>,
+    /// Run the plot workflow on every cloud read at start.
+    process_new: bool,
+    /// Scene options from the command line, applied once the first clouds are in.
+    start_view: Option<ViewOptions>,
+    tree_sort: (TreeColumn, bool),
+}
+
+fn count(n: usize) -> String {
+    if n >= 10_000_000 {
+        format!("{:.1} M", n as f64 / 1e6)
+    } else if n >= 1_000_000 {
+        format!("{:.2} M", n as f64 / 1e6)
+    } else if n >= 10_000 {
+        format!("{:.0} k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+const CLOUD_EXTENSIONS: [&str; 10] = ["las", "laz", "ply", "xyz", "txt", "csv", "asc", "pts", "rxp", "rdbx"];
+
+impl App {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, egui_renderer: Arc<RwLock<egui_wgpu::Renderer>>, files: Vec<PathBuf>, demo: bool, process: bool, view: ViewOptions) -> App {
+        let mut app = App {
+            viewer: Viewer::new(Some(Renderer::new(device.clone(), queue))),
+            jobs: Jobs::default(),
+            device,
+            egui_renderer,
+            texture: None,
+            drawn: None,
+            selected: None,
+            pick: None,
+            measuring: false,
+            measure: Vec::new(),
+            params: Params::default(),
+            log: Vec::new(),
+            show_log: false,
+            show_about: false,
+            workflow: Vec::new(),
+            process_new: process,
+            start_view: Some(view),
+            tree_sort: (TreeColumn::Id, true),
+        };
+        for path in files {
+            app.open(path);
+        }
+        if demo {
+            app.jobs.push("Synthetic plot", ops::synthetic_plot);
+        }
+        app
+    }
+
+    /// Work is queued or running.
+    pub fn busy(&self) -> bool {
+        self.jobs.busy()
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        self.jobs.push(format!("Reading {}", ops::file_name(&path)), move || ops::load(&path));
+    }
+
+    fn note(&mut self, error: bool, text: String) {
+        self.log.push((error, text));
+    }
+
+    fn selected_layer(&self) -> Option<&Layer> {
+        self.selected.and_then(|id| self.viewer.layer(id))
+    }
+
+    /// Queue the workflow step `next` for a layer.
+    fn queue_step(&mut self, id: u64, next: Next) {
+        let Some(layer) = self.viewer.layer(id) else { return };
+        let cloud = layer.cloud.clone();
+        match next {
+            Next::Ground => {
+                let method = if self.params.use_pmf { GroundMethod::Pmf(self.params.pmf.clone()) } else { GroundMethod::Csf(self.params.csf.clone()) };
+                let resolution = self.params.dtm_resolution;
+                self.jobs.push("Ground and heights", move || ops::ground_and_heights(id, &cloud, &method, resolution));
+            }
+            Next::Stems => {
+                let p = self.params.stems.clone();
+                self.jobs.push("Detecting stems", move || ops::detect_stems(id, &cloud, &p));
+            }
+            Next::Segment => {
+                let (p, trees) = (self.params.segment.clone(), layer.trees.clone());
+                self.jobs.push("Segmenting trees", move || ops::segment_trees(id, &cloud, &trees, &p));
+            }
+        }
+    }
+
+    /// Collect finished work and start what is next.
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
+        let wake = ctx.clone();
+        while let Some(done) = self.jobs.poll({
+            let wake = wake.clone();
+            move || wake.request_repaint()
+        }) {
+            let secs = done.took.as_secs_f64();
+            match done.result {
+                Ok(outcome) => {
+                    let new_layer = matches!(outcome, Outcome::Layer { .. });
+                    let (id, note) = self.viewer.apply(outcome);
+                    self.note(false, format!("{note} ({secs:.1} s)"));
+                    if let Some(id) = id {
+                        self.selected = Some(id);
+                        if new_layer {
+                            if let Some((lo, hi)) = self.viewer.layer(id).and_then(|l| l.bounds) {
+                                self.params.crop_centre = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+                            }
+                            if self.process_new {
+                                self.workflow.push((id, Next::Ground));
+                            }
+                        }
+                        if let Some(k) = self.workflow.iter().position(|(l, _)| *l == id) {
+                            let next = self.workflow[k].1;
+                            match next {
+                                Next::Ground => self.workflow[k].1 = Next::Stems,
+                                Next::Stems => self.workflow[k].1 = Next::Segment,
+                                Next::Segment => {
+                                    self.workflow.remove(k);
+                                }
+                            }
+                            self.queue_step(id, next);
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.note(true, format!("{}: {e}", done.name));
+                    // A failed step ends the workflows that were waiting on it.
+                    self.workflow.clear();
+                }
+            }
+        }
+        if !self.jobs.busy() {
+            self.process_new = false;
+            if let Some(view) = self.start_view.take() {
+                if let Err(e) = crate::apply_view(&mut self.viewer, &view) {
+                    self.note(true, e);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ menu
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Open…").clicked() {
+                    ui.close();
+                    if let Some(paths) = rfd::FileDialog::new().add_filter("Point clouds", &CLOUD_EXTENSIONS).add_filter("All files", &["*"]).pick_files() {
+                        for p in paths {
+                            self.open(p);
+                        }
+                    }
+                }
+                if ui.button("Open synthetic plot").clicked() {
+                    ui.close();
+                    self.jobs.push("Synthetic plot", ops::synthetic_plot);
+                }
+                ui.separator();
+                let layer = self.selected_layer().map(|l| (l.cloud.clone(), l.name.clone()));
+                if ui.add_enabled(layer.is_some(), egui::Button::new("Save layer as…")).clicked() {
+                    ui.close();
+                    if let Some((cloud, name)) = layer {
+                        let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0).to_string();
+                        if let Some(path) = rfd::FileDialog::new().set_file_name(format!("{stem}.laz")).add_filter("LAS/LAZ", &["laz", "las"]).add_filter("PLY", &["ply"]).add_filter("Text", &["xyz", "txt", "csv"]).save_file() {
+                            self.jobs.push("Saving", move || ops::save(&cloud, &path));
+                        }
+                    }
+                }
+                if ui.add_enabled(!self.viewer.layers.is_empty(), egui::Button::new("Export view as image…")).clicked() {
+                    ui.close();
+                    self.export_image();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if ui.button("Fit all (F)").clicked() {
+                    self.viewer.fit();
+                    ui.close();
+                }
+                if ui.button("Top (T)").clicked() {
+                    self.viewer.camera.top();
+                    self.viewer.fit();
+                    ui.close();
+                }
+                for (name, yaw) in [("From the south", 270.0), ("From the east", 0.0), ("From the north", 90.0), ("From the west", 180.0)] {
+                    if ui.button(name).clicked() {
+                        self.viewer.camera.side(yaw);
+                        self.viewer.fit();
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.checkbox(&mut self.viewer.camera.ortho, "Orthographic");
+                ui.checkbox(&mut self.viewer.settings.show_bounds, "Bounding boxes");
+                ui.checkbox(&mut self.viewer.settings.show_stems, "Stems");
+                ui.separator();
+                ui.checkbox(&mut self.show_log, "Messages");
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About Sylva").clicked() {
+                    self.show_about = true;
+                    ui.close();
+                }
+            });
+            ui.separator();
+            ui.toggle_value(&mut self.measuring, "Measure").on_hover_text("Click two points to measure the distance between them");
+            if !self.measuring {
+                self.measure.clear();
+            }
+        });
+    }
+
+    fn export_image(&mut self) {
+        let Some(path) = rfd::FileDialog::new().set_file_name("view.png").add_filter("PNG", &["png"]).save_file() else { return };
+        // Twice the size on screen, for print.
+        let size = self.viewer.renderer.as_ref().map_or([1600, 1000], |r| r.size()).map(|v| (v * 2).max(64));
+        let result = self.viewer.image(size).and_then(|(size, px)| ops::write_png(&path, size, &px).map(|()| size));
+        // The export changed the size of the targets: draw the view afresh.
+        self.drawn = None;
+        match result {
+            Ok(size) => self.note(false, format!("Wrote the view, {} x {} pixels, to {}", size[0], size[1], path.display())),
+            Err(e) => self.note(true, e),
+        }
+    }
+
+    // ------------------------------------------------------------ left panel
+
+    fn layers_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Layers");
+        if self.viewer.layers.is_empty() {
+            ui.weak("No point cloud is open.");
+        }
+        let mut remove = None;
+        let mut touched = false;
+        for layer in &mut self.viewer.layers {
+            ui.horizontal(|ui| {
+                touched |= ui.checkbox(&mut layer.visible, "").changed();
+                let label = format!("{}  ({})", layer.name, count(layer.cloud.len()));
+                if ui.selectable_label(self.selected == Some(layer.id), label).on_hover_text(layer.path.as_ref().map_or("not saved".to_string(), |p| p.display().to_string())).clicked() {
+                    self.selected = Some(layer.id);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Remove this layer").clicked() {
+                        remove = Some(layer.id);
+                    }
+                });
+            });
+        }
+        if touched {
+            self.viewer.touch_bounds();
+        }
+        if let Some(id) = remove {
+            self.viewer.remove_layer(id);
+            if self.selected == Some(id) {
+                self.selected = self.viewer.layers.last().map(|l| l.id);
+            }
+            if self.pick.as_ref().is_some_and(|p| p.layer == id) {
+                self.pick = None;
+            }
+        }
+
+        ui.add_space(8.0);
+        ui.heading("Appearance");
+        if let Some(layer) = self.selected.and_then(|id| self.viewer.layer_mut(id)) {
+            let current = match &layer.style.source {
+                Source::Solid => "Single colour".to_string(),
+                Source::Rgb => "Colour (RGB)".to_string(),
+                Source::Elevation => "Elevation (z)".to_string(),
+                Source::Attr(n) => n.clone(),
+            };
+            let mut choice = None;
+            egui::ComboBox::from_label("Colour by").selected_text(current).show_ui(ui, |ui| {
+                let mut option = |ui: &mut egui::Ui, source: Source, text: &str| {
+                    if ui.selectable_label(layer.style.source == source, text).clicked() {
+                        choice = Some(source);
+                    }
+                };
+                option(ui, Source::Elevation, "Elevation (z)");
+                if layer.has_rgb() {
+                    option(ui, Source::Rgb, "Colour (RGB)");
+                }
+                option(ui, Source::Solid, "Single colour");
+                ui.separator();
+                for name in layer.cloud.attrs.keys() {
+                    option(ui, Source::Attr(name.clone()), name);
+                }
+            });
+            if let Some(source) = choice {
+                layer.set_source(source);
+            }
+            let mut stale = false;
+            match layer.style.source {
+                Source::Solid => {
+                    stale |= ui.color_edit_button_srgb(&mut layer.style.solid).changed();
+                }
+                Source::Rgb => {}
+                _ => {
+                    stale |= ui.checkbox(&mut layer.style.labels, "Values are labels").on_hover_text("Give every value its own colour (tree ids, classes)").changed();
+                    if !layer.style.labels {
+                        egui::ComboBox::from_label("Ramp").selected_text(layer.style.ramp.name()).show_ui(ui, |ui| {
+                            for ramp in Ramp::ALL {
+                                stale |= ui.selectable_value(&mut layer.style.ramp, ramp, ramp.name()).changed();
+                            }
+                        });
+                        stale |= ui.checkbox(&mut layer.style.auto_range, "Automatic range").on_hover_text("2nd to 98th percentile of the values").changed();
+                        ui.add_enabled_ui(!layer.style.auto_range, |ui| {
+                            ui.horizontal(|ui| {
+                                let speed = ((layer.style.max - layer.style.min).abs() * 0.005).max(1e-4);
+                                stale |= ui.add(egui::DragValue::new(&mut layer.style.min).speed(speed).prefix("min ")).changed();
+                                stale |= ui.add(egui::DragValue::new(&mut layer.style.max).speed(speed).prefix("max ")).changed();
+                            });
+                        });
+                    }
+                }
+            }
+            layer.colours_stale |= stale;
+        } else {
+            ui.weak("Select a layer.");
+        }
+
+        ui.add_space(8.0);
+        ui.heading("Display");
+        let s = &mut self.viewer.settings;
+        ui.add(egui::Slider::new(&mut s.point_size, 1.0..=10.0).text("Point size"));
+        ui.checkbox(&mut s.edl, "Eye-dome lighting").on_hover_text("Shade points by depth so that shape shows without normals");
+        ui.add_enabled(s.edl, egui::Slider::new(&mut s.edl_strength, 0.1..=4.0).text("Strength"));
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgb(&mut s.background);
+            ui.label("Background");
+        });
+        let mut millions = s.budget as f64 / 1e6;
+        let r = ui.add(egui::DragValue::new(&mut millions).range(0.1..=500.0).speed(0.5).suffix(" M points shown per layer")).on_hover_text("Larger clouds are thinned at random for display; processing always uses every point");
+        if r.changed() {
+            s.budget = (millions * 1e6) as usize;
+        }
+        if r.drag_stopped() || r.lost_focus() {
+            self.viewer.rebuild_display();
+        }
+
+        if let Some(pick) = self.pick.clone() {
+            ui.add_space(8.0);
+            ui.heading("Selected point");
+            if let Some(layer) = self.viewer.layer(pick.layer) {
+                egui::Grid::new("pick").num_columns(2).striped(true).show(ui, |ui| {
+                    for (k, name) in ["x", "y", "z"].iter().enumerate() {
+                        ui.label(*name);
+                        ui.monospace(format!("{:.3}", pick.point[k]));
+                        ui.end_row();
+                    }
+                    for (name, attr) in &layer.cloud.attrs {
+                        if pick.index < attr.len() {
+                            ui.label(name);
+                            let v = attr.get_f64(pick.index);
+                            ui.monospace(if v.fract() == 0.0 && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v:.4}") });
+                            ui.end_row();
+                        }
+                    }
+                });
+                if ui.button("Use as crop centre").clicked() {
+                    self.params.crop_centre = [pick.point[0], pick.point[1]];
+                }
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- right panel
+
+    fn tools_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Tools");
+        let Some((id, name, cloud, has_height, has_trees, has_dtm)) = self.selected_layer().map(|l| (l.id, l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.dtm.is_some())) else {
+            ui.weak("Open a point cloud and select its layer to process it.");
+            return;
+        };
+        ui.weak(format!("Applied to: {name}"));
+        let idle = !self.jobs.busy();
+        let p = &mut self.params;
+        let jobs = &mut self.jobs;
+        let mut step = None;
+        let mut whole = false;
+
+        egui::CollapsingHeader::new("Plot workflow").default_open(true).show(ui, |ui| {
+            ui.label("Ground, heights, stems and tree segmentation in one go, with the settings below.");
+            whole = ui.add_enabled(idle, egui::Button::new("Run all steps")).clicked();
+        });
+
+        egui::CollapsingHeader::new("Ground and heights").default_open(true).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut p.use_pmf, false, "Cloth simulation");
+                ui.selectable_value(&mut p.use_pmf, true, "Morphological");
+            });
+            egui::Grid::new("ground").num_columns(2).show(ui, |ui| {
+                if p.use_pmf {
+                    row(ui, "Cell size (m)", egui::DragValue::new(&mut p.pmf.cell_size).range(0.05..=10.0).speed(0.01));
+                    row(ui, "Largest window (m)", egui::DragValue::new(&mut p.pmf.max_window).range(1.0..=100.0).speed(0.1));
+                    row(ui, "Slope", egui::DragValue::new(&mut p.pmf.slope).range(0.0..=3.0).speed(0.01));
+                    row(ui, "Height threshold (m)", egui::DragValue::new(&mut p.pmf.initial_distance).range(0.0..=5.0).speed(0.01));
+                } else {
+                    row(ui, "Cloth resolution (m)", egui::DragValue::new(&mut p.csf.cloth_resolution).range(0.05..=10.0).speed(0.01));
+                    row(ui, "Rigidness (1 steep to 3 flat)", egui::DragValue::new(&mut p.csf.rigidness).range(1..=3));
+                    row(ui, "Height threshold (m)", egui::DragValue::new(&mut p.csf.class_threshold).range(0.01..=5.0).speed(0.01));
+                }
+                row(ui, "Terrain model cell (m)", egui::DragValue::new(&mut p.dtm_resolution).range(0.05..=20.0).speed(0.01));
+            });
+            if ui.add_enabled(idle, egui::Button::new("Classify ground and take heights")).on_hover_text("Writes the attributes 'classification' and 'height'").clicked() {
+                step = Some(Next::Ground);
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle && has_dtm, egui::Button::new("Export terrain model…")).clicked() {
+                    if let (Some(dtm), Some(path)) = (self.viewer.layer(id).and_then(|l| l.dtm.clone()), raster_dialog("dtm.tif")) {
+                        jobs.push("Exporting terrain model", move || ops::export_dtm(&dtm, &path));
+                    }
+                }
+                if ui.add_enabled(idle && has_height, egui::Button::new("Export canopy height…")).clicked() {
+                    if let Some(path) = raster_dialog("chm.tif") {
+                        let (cloud, resolution) = (cloud.clone(), p.chm_resolution);
+                        jobs.push("Exporting canopy height model", move || ops::export_chm(&cloud, resolution, &path));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Canopy height cell (m)");
+                ui.add(egui::DragValue::new(&mut p.chm_resolution).range(0.05..=20.0).speed(0.01));
+            });
+        });
+
+        egui::CollapsingHeader::new("Trees").default_open(true).show(ui, |ui| {
+            egui::Grid::new("stems").num_columns(2).show(ui, |ui| {
+                row(ui, "Lowest slice (m)", egui::DragValue::new(&mut p.stems.slice_min).range(0.1..=20.0).speed(0.05));
+                row(ui, "Highest slice (m)", egui::DragValue::new(&mut p.stems.slice_max).range(0.5..=40.0).speed(0.05));
+                row(ui, "Smallest radius (m)", egui::DragValue::new(&mut p.stems.min_radius).range(0.005..=1.0).speed(0.001));
+                row(ui, "Largest radius (m)", egui::DragValue::new(&mut p.stems.max_radius).range(0.05..=5.0).speed(0.01));
+                row(ui, "Fewest slices", egui::DragValue::new(&mut p.stems.min_slices).range(2..=40));
+            });
+            if p.stems.slice_max < p.stems.slice_min {
+                p.stems.slice_max = p.stems.slice_min;
+            }
+            if ui.add_enabled(idle && has_height, egui::Button::new("Detect stems")).on_disabled_hover_text("Needs heights: run Ground and heights first").clicked() {
+                step = Some(Next::Stems);
+            }
+            ui.separator();
+            egui::Grid::new("segment").num_columns(2).show(ui, |ui| {
+                row(ui, "Graph voxel (m)", egui::DragValue::new(&mut p.segment.voxel_size).range(0.01..=1.0).speed(0.005));
+                row(ui, "Longest edge (m)", egui::DragValue::new(&mut p.segment.max_edge).range(0.05..=10.0).speed(0.05));
+                row(ui, "Crown reach (m, 0 = no limit)", egui::DragValue::new(&mut p.segment.max_reach).range(0.0..=100.0).speed(0.1));
+            });
+            if ui.add_enabled(idle && has_height && has_trees, egui::Button::new("Segment trees")).on_disabled_hover_text("Needs stems: run Detect stems first").on_hover_text("Writes the attribute 'tree_id' and the tree heights").clicked() {
+                step = Some(Next::Segment);
+            }
+        });
+
+        egui::CollapsingHeader::new("Subsample and clean").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut p.voxel_size).range(0.001..=10.0).speed(0.005).suffix(" m"));
+                if ui.add_enabled(idle, egui::Button::new("Voxel downsample")).clicked() {
+                    let (cloud, name, size) = (cloud.clone(), name.clone(), p.voxel_size);
+                    jobs.push("Voxel downsample", move || ops::voxel_downsample(&name, &cloud, size));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut p.random_points).range(1..=usize::MAX).speed(10_000.0).suffix(" points"));
+                if ui.add_enabled(idle, egui::Button::new("Random subsample")).clicked() {
+                    let (cloud, name, n) = (cloud.clone(), name.clone(), p.random_points);
+                    jobs.push("Random subsample", move || ops::random_subsample(&name, &cloud, n));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut p.outlier_k).range(2..=200).prefix("k "));
+                ui.add(egui::DragValue::new(&mut p.outlier_ratio).range(0.1..=10.0).speed(0.05).prefix("σ "));
+                if ui.add_enabled(idle, egui::Button::new("Remove outliers")).on_hover_text("Drop points whose mean distance to their k neighbours is more than σ standard deviations above the mean").clicked() {
+                    let (cloud, name, k, ratio) = (cloud.clone(), name.clone(), p.outlier_k, p.outlier_ratio);
+                    jobs.push("Removing outliers", move || ops::outlier_removal(&name, &cloud, k, ratio));
+                }
+            });
+        });
+
+        egui::CollapsingHeader::new("Crop and filter").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Centre");
+                ui.add(egui::DragValue::new(&mut p.crop_centre[0]).speed(0.1).prefix("x "));
+                ui.add(egui::DragValue::new(&mut p.crop_centre[1]).speed(0.1).prefix("y "));
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut p.crop_radius).range(0.1..=100_000.0).speed(0.1).prefix("radius ").suffix(" m"));
+                if ui.add_enabled(idle, egui::Button::new("Crop to circle")).on_hover_text("Click a point in the view, then 'Use as crop centre', to place the circle").clicked() {
+                    let (cloud, name, c, r) = (cloud.clone(), name.clone(), p.crop_centre, p.crop_radius);
+                    jobs.push("Cropping", move || ops::crop_cylinder(&name, &cloud, c, r));
+                }
+            });
+            ui.separator();
+            ui.label("Keep the points for which this holds:");
+            ui.add(egui::TextEdit::singleline(&mut p.expression).hint_text("height > 2 & classification != 2").desired_width(f32::INFINITY));
+            if ui.add_enabled(idle, egui::Button::new("Filter")).on_hover_text("Attribute names, x, y, z, comparisons, & | !, arithmetic").clicked() {
+                let (cloud, name, e) = (cloud.clone(), name.clone(), p.expression.clone());
+                jobs.push("Filtering", move || ops::filter_expression(&name, &cloud, &e));
+            }
+        });
+
+        if whole {
+            self.workflow.retain(|(l, _)| *l != id);
+            self.workflow.push((id, Next::Stems));
+            self.queue_step(id, Next::Ground);
+        } else if let Some(next) = step {
+            self.queue_step(id, next);
+        }
+    }
+
+    // ---------------------------------------------------------- bottom panel
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some((name, t)) = self.jobs.current() {
+                ui.spinner();
+                let more = self.jobs.queued();
+                ui.label(format!("{name}… {:.0} s{}", t.as_secs_f64(), if more > 0 { format!("  (+{more} queued)") } else { String::new() }));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            } else if let Some((error, text)) = self.log.last() {
+                let label = egui::Label::new(if *error { egui::RichText::new(text).color(Color32::from_rgb(240, 110, 100)) } else { egui::RichText::new(text) }).truncate();
+                if ui.add(label.sense(Sense::click())).on_hover_text("Show all messages").clicked() {
+                    self.show_log = true;
+                }
+            } else {
+                ui.weak("Drag to turn, right-drag or Shift-drag to pan, scroll to zoom, double-click to set the pivot.");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let shown: usize = self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.order.len()).sum();
+                let total: usize = self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.cloud.len()).sum();
+                if total > 0 {
+                    ui.weak(if shown < total { format!("{} of {} points shown", count(shown), count(total)) } else { format!("{} points", count(total)) });
+                }
+            });
+        });
+    }
+
+    fn tree_table(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.selected else { return };
+        let Some(layer) = self.viewer.layer(id) else { return };
+        let mut trees: Vec<_> = layer.trees.clone();
+        let (column, ascending) = self.tree_sort;
+        trees.sort_by(|a, b| {
+            let o = match column {
+                TreeColumn::Id => a.tree_id.cmp(&b.tree_id),
+                TreeColumn::Dbh => a.dbh.total_cmp(&b.dbh),
+                TreeColumn::Height => a.height.total_cmp(&b.height),
+                TreeColumn::Points => a.n_points.cmp(&b.n_points),
+                TreeColumn::Quality => a.quality.total_cmp(&b.quality),
+            };
+            if ascending {
+                o
+            } else {
+                o.reverse()
+            }
+        });
+        let selected = layer.selected_tree;
+        let basal: f64 = trees.iter().map(|t| std::f64::consts::PI * 0.25 * t.dbh * t.dbh).sum();
+        let mean_dbh = trees.iter().map(|t| t.dbh).sum::<f64>() / trees.len().max(1) as f64;
+        let mut export = false;
+        ui.horizontal(|ui| {
+            ui.strong(format!("{} trees", trees.len()));
+            ui.label(format!("mean DBH {:.1} cm, basal area {basal:.3} m²", mean_dbh * 100.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                export = ui.button("Export CSV…").clicked();
+            });
+        });
+        let mut clicked = None;
+        let mut sort = self.tree_sort;
+        let mut header = |ui: &mut egui::Ui, text: &str, col: TreeColumn| {
+            let mark = if sort.0 == col { if sort.1 { " ^" } else { " v" } } else { "" };
+            if ui.add(egui::Label::new(egui::RichText::new(format!("{text}{mark}")).strong()).sense(Sense::click())).clicked() {
+                sort = if sort.0 == col { (col, !sort.1) } else { (col, true) };
+            }
+        };
+        egui_extras::TableBuilder::new(ui)
+            .striped(true)
+            .sense(Sense::click())
+            .cell_layout(egui::Layout::right_to_left(egui::Align::Center))
+            .columns(egui_extras::Column::auto().at_least(64.0), 8)
+            .header(20.0, |mut h| {
+                h.col(|ui| header(ui, "Tree", TreeColumn::Id));
+                h.col(|ui| {
+                    ui.strong("x (m)");
+                });
+                h.col(|ui| {
+                    ui.strong("y (m)");
+                });
+                h.col(|ui| header(ui, "DBH (cm)", TreeColumn::Dbh));
+                h.col(|ui| header(ui, "Height (m)", TreeColumn::Height));
+                h.col(|ui| header(ui, "Points", TreeColumn::Points));
+                h.col(|ui| {
+                    ui.strong("Lean (°)");
+                });
+                h.col(|ui| header(ui, "Quality", TreeColumn::Quality));
+            })
+            .body(|body| {
+                body.rows(18.0, trees.len(), |mut r| {
+                    let t = &trees[r.index()];
+                    r.set_selected(selected == Some(t.tree_id));
+                    let cells = [
+                        t.tree_id.to_string(),
+                        format!("{:.2}", t.x),
+                        format!("{:.2}", t.y),
+                        format!("{:.1}", t.dbh * 100.0),
+                        if t.height.is_finite() { format!("{:.1}", t.height) } else { "–".into() },
+                        t.n_points.to_string(),
+                        format!("{:.1}", t.lean_deg),
+                        format!("{:.2}", t.quality),
+                    ];
+                    for text in cells {
+                        r.col(|ui| {
+                            ui.monospace(text);
+                        });
+                    }
+                    if r.response().clicked() {
+                        clicked = Some(t.tree_id);
+                    }
+                });
+            });
+        self.tree_sort = sort;
+        if let Some(tree_id) = clicked {
+            self.select_tree(id, tree_id, true);
+        }
+        if export {
+            if let Some(path) = rfd::FileDialog::new().set_file_name("trees.csv").add_filter("CSV", &["csv"]).save_file() {
+                let trees = self.viewer.layer(id).map(|l| l.trees.clone()).unwrap_or_default();
+                self.jobs.push("Exporting trees", move || ops::export_trees(&trees, &path));
+            }
+        }
+    }
+
+    /// Mark a tree as selected and, with `focus`, turn the camera to it.
+    fn select_tree(&mut self, layer: u64, tree_id: i64, focus: bool) {
+        let Some(l) = self.viewer.layer_mut(layer) else { return };
+        let Some(tree) = l.trees.iter().find(|t| t.tree_id == tree_id).cloned() else { return };
+        l.selected_tree = Some(tree_id);
+        l.overlay_stale = true;
+        if focus {
+            let l = self.viewer.layer(layer).unwrap();
+            let mut p = Viewer::tree_position(l, &tree);
+            let h = if tree.height.is_finite() { tree.height } else { 10.0 };
+            p[2] += 0.5 * h - 1.3;
+            self.viewer.camera.target = self.viewer.local(p);
+            self.viewer.camera.distance = (h as f32 * 1.6).max(5.0);
+        }
+    }
+
+    // ------------------------------------------------------------------ view
+
+    fn view(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let ppp = ui.ctx().pixels_per_point();
+        let size_points = [rect.width().max(1.0), rect.height().max(1.0)];
+        let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
+
+        // Camera.
+        let cam = &mut self.viewer.camera;
+        let shift = ui.input(|i| i.modifiers.shift);
+        let d = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Primary) && !shift {
+            cam.orbit(d.x, d.y);
+        } else if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
+            cam.pan(d.x, d.y, size_points[1]);
+        }
+        if response.hovered() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll != 0.0 || pinch != 1.0 {
+                cam.zoom((-scroll * 0.0025).exp() / pinch);
+            }
+            if !ui.ctx().text_edit_focused() {
+                let (fit, top, escape) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::T), i.key_pressed(egui::Key::Escape)));
+                if top {
+                    self.viewer.camera.top();
+                }
+                if fit || top {
+                    self.viewer.fit();
+                }
+                if escape {
+                    self.pick = None;
+                    self.measure.clear();
+                }
+            }
+        }
+
+        // Picking.
+        let at = |pos: Pos2| [pos.x - rect.left(), pos.y - rect.top()];
+        if response.double_clicked() {
+            if let Some(p) = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0)) {
+                self.viewer.camera.target = self.viewer.local(p.point);
+            }
+        } else if response.clicked() {
+            let hit = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0));
+            if self.measuring {
+                if let Some(p) = &hit {
+                    if self.measure.len() >= 2 {
+                        self.measure.clear();
+                    }
+                    self.measure.push(p.point);
+                }
+            } else {
+                if let Some(p) = &hit {
+                    self.selected = Some(p.layer);
+                    let tree = self.viewer.layer(p.layer).and_then(|l| l.cloud.attr("tree_id").map(|a| a.get_f64(p.index) as i64)).filter(|t| *t > 0);
+                    if let Some(tree_id) = tree {
+                        self.select_tree(p.layer, tree_id, false);
+                    }
+                }
+                self.pick = hit;
+            }
+        }
+
+        // Draw the scene if anything it depends on changed.
+        let shown: usize = self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.order.len()).sum();
+        let moving = self.drawn.as_ref().is_some_and(|d| d.camera != self.viewer.camera) || response.dragged();
+        let fraction = if moving && shown > MOVING_POINTS { MOVING_POINTS as f32 / shown as f32 } else { 1.0 };
+        let stale = self.viewer.sync();
+        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), size, fraction, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| l.id).collect() };
+        if stale || self.drawn.as_ref() != Some(&now) {
+            self.viewer.draw(size, fraction);
+            self.drawn = Some(now);
+            if fraction < 1.0 {
+                // Thinned while moving: come back for the whole cloud.
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(renderer) = &self.viewer.renderer {
+            if let Some(output) = renderer.output() {
+                let mut er = self.egui_renderer.write();
+                match &mut self.texture {
+                    Some((id, registered)) => {
+                        if *registered != renderer.size() {
+                            er.update_egui_texture_from_wgpu_texture(&self.device, output, wgpu::FilterMode::Nearest, *id);
+                            *registered = renderer.size();
+                        }
+                    }
+                    None => self.texture = Some((er.register_native_texture(&self.device, output, wgpu::FilterMode::Nearest), renderer.size())),
+                }
+            }
+        }
+        let painter = ui.painter_at(rect);
+        match self.texture {
+            Some((id, _)) if !self.viewer.layers.is_empty() => {
+                painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            _ => {
+                let bg = self.viewer.settings.background;
+                painter.rect_filled(rect, 0.0, Color32::from_rgb(bg[0], bg[1], bg[2]));
+                let text = if self.jobs.busy() { "Reading…" } else { "Open a point cloud from the File menu, or drop files here" };
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), Color32::from_gray(150));
+            }
+        }
+        self.overlays(&painter, rect);
+    }
+
+    /// What is drawn over the scene: marks, labels, the legend and the axes.
+    fn overlays(&self, painter: &egui::Painter, rect: Rect) {
+        let cam = &self.viewer.camera;
+        let size = [rect.width().max(1.0), rect.height().max(1.0)];
+        let screen = |p: [f64; 3]| cam.to_screen(self.viewer.local(p), size).map(|(px, _)| Pos2::new(rect.left() + px[0], rect.top() + px[1]));
+        let outline = Stroke::new(3.0, Color32::from_black_alpha(160));
+        let font = egui::FontId::proportional(13.0);
+        let text = |pos: Pos2, anchor, s: String, color| {
+            for o in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, 1.0), egui::vec2(1.0, -1.0), egui::vec2(-1.0, -1.0)] {
+                painter.text(pos + o, anchor, &s, font.clone(), Color32::from_black_alpha(200));
+            }
+            painter.text(pos, anchor, s, font.clone(), color);
+        };
+
+        if let Some(pos) = self.pick.as_ref().and_then(|p| screen(p.point)) {
+            painter.circle_stroke(pos, 6.0, outline);
+            painter.circle_stroke(pos, 6.0, Stroke::new(1.5, Color32::WHITE));
+        }
+        let pts: Vec<Pos2> = self.measure.iter().filter_map(|p| screen(*p)).collect();
+        for p in &pts {
+            painter.circle_filled(*p, 4.0, Color32::from_rgb(255, 120, 60));
+        }
+        if self.measure.len() == 2 && pts.len() == 2 {
+            painter.line_segment([pts[0], pts[1]], outline);
+            painter.line_segment([pts[0], pts[1]], Stroke::new(1.5, Color32::from_rgb(255, 120, 60)));
+            let (a, b) = (self.measure[0], self.measure[1]);
+            let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            let label = format!("{:.3} m  (horizontal {:.3}, vertical {:.3})", (dx * dx + dy * dy + dz * dz).sqrt(), dx.hypot(dy), dz.abs());
+            text(pts[0].lerp(pts[1], 0.5) + egui::vec2(0.0, -10.0), egui::Align2::CENTER_BOTTOM, label, Color32::WHITE);
+        } else if self.measuring {
+            text(rect.center_top() + egui::vec2(0.0, 10.0), egui::Align2::CENTER_TOP, format!("Measure: click the {} point", if self.measure.is_empty() { "first" } else { "second" }), Color32::WHITE);
+        }
+
+        // Tree numbers, while there are few enough to read.
+        if self.viewer.settings.show_stems {
+            for layer in self.viewer.layers.iter().filter(|l| l.visible && !l.trees.is_empty() && l.trees.len() <= 400) {
+                for t in &layer.trees {
+                    if let Some(pos) = screen(Viewer::tree_position(layer, t)).filter(|p| rect.contains(*p)) {
+                        let chosen = layer.selected_tree == Some(t.tree_id);
+                        text(pos + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, t.tree_id.to_string(), if chosen { Color32::from_rgb(255, 120, 220) } else { Color32::from_rgb(255, 225, 120) });
+                    }
+                }
+            }
+        }
+
+        // Legend of the selected layer's colour ramp.
+        if let Some(layer) = self.selected_layer().filter(|l| l.visible) {
+            let s = &layer.style;
+            let name = match &s.source {
+                Source::Elevation => Some("z (m)".to_string()),
+                Source::Attr(n) => Some(n.clone()),
+                _ => None,
+            };
+            if let (Some(name), false) = (name, s.labels) {
+                let bar = Rect::from_min_size(rect.right_top() + egui::vec2(-34.0, 34.0), egui::vec2(16.0, 180.0));
+                const STEPS: usize = 60;
+                for k in 0..STEPS {
+                    let c = s.ramp.sample(1.0 - (k as f64 + 0.5) / STEPS as f64);
+                    let y0 = bar.top() + bar.height() * k as f32 / STEPS as f32;
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(bar.left(), y0), Pos2::new(bar.right(), y0 + bar.height() / STEPS as f32 + 0.5)), 0.0, Color32::from_rgb(c[0], c[1], c[2]));
+                }
+                painter.rect_stroke(bar, 0.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Outside);
+                text(bar.right_top() + egui::vec2(0.0, -8.0), egui::Align2::RIGHT_BOTTOM, name, Color32::WHITE);
+                text(bar.left_top() + egui::vec2(-6.0, 0.0), egui::Align2::RIGHT_TOP, short(s.max), Color32::WHITE);
+                text(bar.left_bottom() + egui::vec2(-6.0, 0.0), egui::Align2::RIGHT_BOTTOM, short(s.min), Color32::WHITE);
+            }
+        }
+
+        // Axes, bottom left.
+        let (r, u, _) = cam.axes();
+        let centre = rect.left_bottom() + egui::vec2(44.0, -44.0);
+        let mut axes = [([1.0, 0.0, 0.0], "x", Color32::from_rgb(235, 90, 80)), ([0.0, 1.0, 0.0], "y", Color32::from_rgb(110, 200, 90)), ([0.0, 0.0, 1.0], "z", Color32::from_rgb(90, 150, 245))].map(|(a, name, color)| {
+            let v = egui::vec2(crate::camera::dot(a, r), -crate::camera::dot(a, u)) * 30.0;
+            (v, name, color)
+        });
+        axes.sort_by(|a, b| a.0.length().total_cmp(&b.0.length()));
+        for (v, name, color) in axes {
+            painter.line_segment([centre, centre + v], Stroke::new(2.0, color));
+            if v.length() > 6.0 {
+                text(centre + v * 1.25, egui::Align2::CENTER_CENTER, name.to_string(), color);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- the frame
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll_jobs(&ctx);
+        for path in ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()) {
+            self.open(path);
+        }
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.selected_layer().is_some_and(|l| !l.trees.is_empty()) {
+            egui::Panel::bottom("trees").resizable(true).default_size(190.0).min_size(80.0).show(ui, |ui| self.tree_table(ui));
+        }
+        egui::Panel::left("layers").resizable(true).default_size(270.0).min_size(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.layers_panel(ui));
+        });
+        egui::Panel::right("tools").resizable(true).default_size(310.0).min_size(260.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.tools_panel(ui));
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view(ui));
+
+        let mut show_log = self.show_log;
+        egui::Window::new("Messages").open(&mut show_log).default_size([560.0, 260.0]).show(&ctx, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                for (error, text) in &self.log {
+                    if *error {
+                        ui.colored_label(Color32::from_rgb(240, 110, 100), text);
+                    } else {
+                        ui.label(text);
+                    }
+                }
+                if self.log.is_empty() {
+                    ui.weak("Nothing yet.");
+                }
+            });
+        });
+        self.show_log = show_log;
+        let mut show_about = self.show_about;
+        egui::Window::new("About Sylva").open(&mut show_about).collapsible(false).resizable(false).show(&ctx, |ui| {
+            ui.label(format!("Sylva {}", env!("CARGO_PKG_VERSION")));
+            ui.label("Terrestrial and airborne laser scanning processing for forest ecology and remote sensing.");
+            ui.hyperlink("https://github.com/UQ-EORC/Sylva");
+            ui.label("Free software under the GNU General Public License v3.0 or later. There is no warranty, to the extent permitted by law.");
+        });
+        self.show_about = show_about;
+    }
+}
+
+fn row(ui: &mut egui::Ui, label: &str, widget: impl egui::Widget) {
+    ui.label(label);
+    ui.add(widget);
+    ui.end_row();
+}
+
+fn raster_dialog(name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_file_name(name).add_filter("GeoTIFF", &["tif", "tiff"]).add_filter("ESRI ASCII grid", &["asc"]).save_file()
+}
+
+/// A number in few characters, for the legend.
+fn short(v: f64) -> String {
+    let a = v.abs();
+    if a == 0.0 {
+        "0".into()
+    } else if !(0.01..100_000.0).contains(&a) {
+        format!("{v:.2e}")
+    } else if a >= 100.0 {
+        format!("{v:.0}")
+    } else if a >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The interface run as a window would run it, with no window: the
+    /// synthetic plot is read, the workflow runs through, and the view,
+    /// the table and the panels are laid out every frame.
+    #[test]
+    fn the_interface_runs_the_plot_workflow() {
+        let Ok(headless) = Renderer::headless() else {
+            eprintln!("no graphics adapter: skipped");
+            return;
+        };
+        let (device, queue) = (headless.device().clone(), headless.queue().clone());
+        let painter = Arc::new(RwLock::new(egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, egui_wgpu::RendererOptions::default())));
+        let view = crate::ViewOptions::default();
+        let mut app = App::new(device, queue, painter, Vec::new(), true, true, view);
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+        let mut frames = 0;
+        let mut settled = 0;
+        while settled < 3 {
+            let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+            settled = if app.busy() { 0 } else { settled + 1 };
+            frames += 1;
+            assert!(frames < 200_000, "the work never finished");
+            if app.busy() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+        let layer = app.selected_layer().expect("the plot is selected");
+        let measured = layer.trees.iter().filter(|t| t.height.is_finite() && t.height > 8.0).count();
+        assert!(measured >= 12, "{measured} of {} trees have a height", layer.trees.len());
+        assert_eq!(layer.style.source, Source::Attr("tree_id".into()));
+        assert!(layer.gpu.is_some() && app.texture.is_some());
+        assert!(app.workflow.is_empty());
+    }
+}
