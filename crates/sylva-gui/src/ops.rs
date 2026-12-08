@@ -199,6 +199,42 @@ pub fn detect_stems(layer: u64, cloud: &PointCloud, params: &StemParams) -> OpRe
     Ok(Outcome::Update { layer, attrs: Vec::new(), colour_by: None, trees: Some(trees), dtm: None, note })
 }
 
+/// A stem measured where the user points at one: a circle fitted to the
+/// points within `search_radius` of `point` (horizontally, m), at breast
+/// height where the cloud has heights and points there, else at the height of
+/// the point itself. The second value says at which height it was measured.
+pub fn stem_at(cloud: &PointCloud, point: [f64; 3], search_radius: f64, tree_id: i64) -> Result<(Tree, String), String> {
+    use sylva_rs::trees::{fit_circle_ransac, RansacCircleParams};
+    const HALF_BAND: f64 = 0.15;
+    if !(search_radius.is_finite() && search_radius > 0.0) {
+        return Err(format!("the search radius must be positive, got {search_radius}"));
+    }
+    let near: Vec<usize> = (0..cloud.len()).filter(|&i| (cloud.xyz[i][0] - point[0]).hypot(cloud.xyz[i][1] - point[1]) <= search_radius).collect();
+    let xy_of = |keep: &dyn Fn(usize) -> bool| -> Vec<[f64; 2]> { near.iter().filter(|&&i| keep(i)).map(|&i| [cloud.xyz[i][0], cloud.xyz[i][1]]).collect() };
+    let fit = |xy: &[[f64; 2]]| -> Option<(f64, f64, f64, usize, f64)> {
+        if xy.len() < 10 {
+            return None;
+        }
+        let p = RansacCircleParams { threshold: 0.02, iterations: 400, min_radius: 0.01, max_radius: search_radius, seed: 0 };
+        let (cx, cy, r, inliers) = fit_circle_ransac(xy, &p).ok()?;
+        let n = inliers.iter().filter(|i| **i).count();
+        let rmse = (xy.iter().zip(&inliers).filter(|(_, i)| **i).map(|(q, _)| ((q[0] - cx).hypot(q[1] - cy) - r).powi(2)).sum::<f64>() / n.max(1) as f64).sqrt();
+        // The circle must hold the point that was picked, give or take, and enough of the points.
+        let holds = (cx - point[0]).hypot(cy - point[1]) <= r + 0.1;
+        (n >= 10 && holds && r.is_finite()).then_some((cx, cy, r, n, rmse))
+    };
+    let heights = cloud.attr_f64("height");
+    let at_breast = heights.as_ref().and_then(|h| fit(&xy_of(&|i| (h[i] - 1.3).abs() <= HALF_BAND)));
+    let (found, measured_at) = match at_breast {
+        Some(f) => (Some(f), "at breast height".to_string()),
+        None => (fit(&xy_of(&|i| (cloud.xyz[i][2] - point[2]).abs() <= HALF_BAND)), if heights.is_some() { "at the height of the point picked, since no circle fits at breast height".to_string() } else { "at the height of the point picked, since the layer has no heights".to_string() }),
+    };
+    let Some((x, y, r, n, rmse)) = found else {
+        return Err(format!("no stem could be fitted within {search_radius} m of this point: pick a point on the bark of the stem, or change the search radius"));
+    };
+    Ok((Tree { tree_id, x, y, dbh: 2.0 * r, height: f64::NAN, n_points: n, inlier_fraction: f64::NAN, n_slices: 1, rmse, lean_deg: f64::NAN, quality: 0.0 }, measured_at))
+}
+
 /// Give every point to a tree, from the stems found; writes `tree_id`
 /// (0 for no tree) and fills the trees' heights, each the
 /// `height_percentile` (0 to 100) of its points' heights.

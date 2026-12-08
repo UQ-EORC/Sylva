@@ -48,6 +48,8 @@ struct Params {
     clean: ops::CleanSettings,
     crop_radius: f64,
     expression: String,
+    /// A stem added by hand is fitted to the points within this distance of the point picked (m).
+    stem_search: f64,
     use_pmf: bool,
     csf: CsfParams,
     pmf: PmfParams,
@@ -81,7 +83,7 @@ struct Params {
 }
 
 // Where the circle to crop to and the scanner stand belongs to the cloud in hand, not to the next one.
-crate::store_fields!(Params { voxel_size, random_points, outlier_k, outlier_ratio, clean, crop_radius, expression, use_pmf, csf, pmf, dtm_resolution, chm_resolution, stems, segment, height_percentile, prune, qsm, wood, angles, canopy, quality, icp, icp_voxel, distance_limit, m3c2, survey, scan, gap, hemi, voxels, vox_file, leaves, epochs } skip { crop_centre, scan_origin });
+crate::store_fields!(Params { voxel_size, random_points, outlier_k, outlier_ratio, clean, crop_radius, expression, stem_search, use_pmf, csf, pmf, dtm_resolution, chm_resolution, stems, segment, height_percentile, prune, qsm, wood, angles, canopy, quality, icp, icp_voxel, distance_limit, m3c2, survey, scan, gap, hemi, voxels, vox_file, leaves, epochs } skip { crop_centre, scan_origin });
 
 impl Default for Params {
     fn default() -> Self {
@@ -94,6 +96,7 @@ impl Default for Params {
             clean: Default::default(),
             crop_radius: 20.0,
             expression: "height > 2".into(),
+            stem_search: 0.5,
             use_pmf: false,
             csf: CsfParams::default(),
             pmf: PmfParams::default(),
@@ -401,6 +404,30 @@ impl App {
         };
         if let Some(tab) = tab {
             self.tab = tab;
+        }
+    }
+
+    /// Add a stem by hand at a point picked on it.
+    fn add_stem(&mut self, id: u64, point: [f64; 3]) {
+        let Some(layer) = self.viewer.layer(id) else { return };
+        match ops::stem_at(&layer.cloud, point, self.params.stem_search, layer.next_tree_id()) {
+            Ok((tree, measured_at)) => {
+                let segmented = layer.cloud.attr("tree_id").is_some();
+                let text = format!("Added tree {}: diameter {:.1} cm {measured_at}{}", tree.tree_id, tree.dbh * 100.0, if segmented { "; segment the trees again to give it its points" } else { "" });
+                self.viewer.layer_mut(id).expect("the layer was just read").add_tree(tree);
+                self.tab = Tab::Trees;
+                self.note(false, text);
+            }
+            Err(e) => self.note(true, e),
+        }
+    }
+
+    /// Delete a tree of a layer by hand.
+    fn delete_tree(&mut self, id: u64, tree_id: i64) {
+        let Some(layer) = self.viewer.layer_mut(id) else { return };
+        if let Some(freed) = layer.delete_tree(tree_id) {
+            let text = if freed > 0 { format!("Deleted tree {tree_id}: its {} points belong to no tree now", count(freed)) } else { format!("Deleted tree {tree_id}") };
+            self.note(false, text);
         }
     }
 
@@ -941,6 +968,14 @@ impl App {
                         self.params.scan_origin = [pick.point[0], pick.point[1], pick.point[2] + 1.6];
                     }
                 });
+                let mut add = false;
+                ui.horizontal(|ui| {
+                    add = ui.button("Add a stem here").on_hover_text("For a stem the detection missed: a circle is fitted to the points around this one, at breast height where the layer has heights, and the stem joins the trees. Segment the trees again to give it its points").clicked();
+                    ui.add(egui::DragValue::new(&mut self.params.stem_search).range(0.05..=5.0).speed(0.01).prefix("within ").suffix(" m")).on_hover_text("The circle is fitted to the points within this horizontal distance of the point picked, and is no wider. Make it a little more than the radius of the stem; smaller where a neighbour stands close");
+                });
+                if add {
+                    self.add_stem(pick.layer, pick.point);
+                }
             }
         }
     }
@@ -1226,11 +1261,13 @@ impl App {
         let basal: f64 = measured.iter().map(|d| std::f64::consts::PI * 0.25 * d * d).sum();
         let mean_dbh = measured.iter().sum::<f64>() / measured.len().max(1) as f64;
         let mut export = false;
+        let mut delete = false;
         ui.horizontal(|ui| {
             ui.strong(format!("{} trees", trees.len()));
             ui.label(format!("mean DBH {:.1} cm, basal area {basal:.3} m²", mean_dbh * 100.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 export = ui.button("Export CSV…").clicked();
+                delete = ui.add_enabled(selected.is_some() && !self.jobs.busy(), egui::Button::new("Delete tree")).on_disabled_hover_text("Click a tree in the table first").on_hover_text("For a stem that is not a tree: the selected tree goes, with its crown and its structure model, and its points belong to no tree. A stem the detection missed is added from a point picked on it").clicked();
             });
         });
         let mut clicked = None;
@@ -1300,6 +1337,9 @@ impl App {
         self.tree_sort = sort;
         if let Some(tree_id) = clicked {
             self.select_tree(id, tree_id, true);
+        }
+        if let (true, Some(tree_id)) = (delete, selected) {
+            self.delete_tree(id, tree_id);
         }
         if export {
             if let Some(path) = rfd::FileDialog::new().set_file_name("trees.csv").add_filter("CSV", &["csv"]).save_file() {
@@ -1720,6 +1760,37 @@ mod tests {
         app.tab = Tab::Pictures;
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         assert!(app.picture_texture.is_some());
+
+        // Stems by hand. One is deleted, with its points let go and its model; picking a point
+        // on its bark and adding a stem there finds it again, to within a centimetre or two.
+        let gone = app.viewer.layer(id).unwrap().trees[0].clone();
+        let n_trees = app.viewer.layer(id).unwrap().trees.len();
+        let labelled = |app: &App, t: i64| app.viewer.layer(id).unwrap().cloud.attr_f64("tree_id").unwrap().iter().filter(|l| **l as i64 == t).count();
+        let (had_points, had_models) = (labelled(&app, gone.tree_id), app.viewer.layer(id).unwrap().qsm.as_ref().unwrap().table.len());
+        assert!(had_points > 1000);
+        app.delete_tree(id, gone.tree_id);
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.trees.len() == n_trees - 1 && l.trees.iter().all(|t| t.tree_id != gone.tree_id) && l.unsaved);
+        assert_eq!(labelled(&app, gone.tree_id), 0);
+        assert_eq!(l.qsm.as_ref().unwrap().table.len(), had_models - 1);
+        let on_bark = {
+            let h = l.cloud.attr_f64("height").unwrap();
+            let i = (0..l.cloud.len()).find(|&i| (h[i] - 1.3).abs() < 0.1 && ((l.cloud.xyz[i][0] - gone.x).hypot(l.cloud.xyz[i][1] - gone.y) - 0.5 * gone.dbh).abs() < 0.03).expect("a point on the stem");
+            l.cloud.xyz[i]
+        };
+        app.add_stem(id, on_bark);
+        let l = app.viewer.layer(id).unwrap();
+        let added = l.trees.last().unwrap();
+        assert_eq!(l.trees.len(), n_trees);
+        assert!(added.tree_id > gone.tree_id && l.selected_tree == Some(added.tree_id), "a new number, and selected");
+        assert!((added.x - gone.x).hypot(added.y - gone.y) < 0.03 && (added.dbh - gone.dbh).abs() < 0.03, "added {added:?}, was {gone:?}");
+        // Where there is no stem, none is added.
+        let (lo, hi) = l.bounds.unwrap();
+        app.add_stem(id, [lo[0] - 50.0, lo[1] - 50.0, hi[2]]);
+        assert_eq!(app.viewer.layer(id).unwrap().trees.len(), n_trees);
+        assert!(app.alert.take().is_some_and(|a| a.contains("no stem")));
+        app.log.retain(|(error, _)| !error);
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
 
         // What a layer holds is listed under it: chosen there, hidden and removed.
         let kinds = |app: &App| app.viewer.layer(id).unwrap().products().into_iter().map(|(p, _)| p).collect::<Vec<_>>();

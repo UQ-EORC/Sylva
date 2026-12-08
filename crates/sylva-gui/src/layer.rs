@@ -464,6 +464,56 @@ impl Layer {
         }
     }
 
+    /// Add a stem made by hand; it is the selected tree afterwards.
+    pub fn add_tree(&mut self, tree: Tree) {
+        self.selected_tree = Some(tree.tree_id);
+        self.trees.push(tree);
+        self.overlay_stale = true;
+    }
+
+    /// The number a new tree takes: one past the largest in the list or among the labels.
+    pub fn next_tree_id(&self) -> i64 {
+        let listed = self.trees.iter().map(|t| t.tree_id).max().unwrap_or(0);
+        let labelled = self.cloud.attr("tree_id").map_or(0, |a| (0..a.len()).map(|i| a.get_f64(i)).filter(|v| v.is_finite()).fold(0.0, f64::max) as i64);
+        listed.max(labelled).max(0) + 1
+    }
+
+    /// Delete a tree: its record, its crown and its structure model go, and
+    /// the points labelled with it belong to no tree. The number of points
+    /// let go, or None where the layer has no such tree.
+    pub fn delete_tree(&mut self, tree_id: i64) -> Option<usize> {
+        let at = self.trees.iter().position(|t| t.tree_id == tree_id)?;
+        self.trees.remove(at);
+        self.crowns.remove(&tree_id);
+        self.reviewed.remove(&(tree_id as i32));
+        if self.selected_tree == Some(tree_id) {
+            self.selected_tree = None;
+        }
+        let mut freed = 0;
+        if self.cloud.attr("tree_id").is_some() {
+            for label in self.labels_mut().iter_mut().filter(|l| **l as i64 == tree_id) {
+                *label = crate::segedit::UNASSIGNED;
+                freed += 1;
+            }
+        }
+        if freed > 0 {
+            self.unsaved = true;
+            self.colours_stale = true;
+        }
+        if let Some(set) = self.qsm.take() {
+            let mut models = set.models;
+            models.models.retain(|(t, _)| *t != tree_id);
+            models.buttresses.retain(|(t, _)| *t != tree_id);
+            models.skipped.retain(|(t, _)| *t != tree_id);
+            models.points.retain(|(t, _)| *t != tree_id);
+            models.heights.retain(|(t, _)| *t != tree_id);
+            self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
+            self.qsm_stale = true;
+        }
+        self.overlay_stale = true;
+        Some(freed)
+    }
+
     /// Remove a product; what was removed, for the log, or None where the
     /// layer does not hold it. The points are the layer itself and stay, as
     /// do the attributes a step wrote to them (`height`, `tree_id`).
