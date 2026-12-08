@@ -23,6 +23,14 @@ Files can also be opened from the File menu or dropped on the window.
 
 - **Layers** (left): every cloud is a layer that can be hidden, selected or
   removed. The selected layer is the one the tools apply to.
+  What a layer holds beside its points is listed under it: the terrain model,
+  the trees, the structure models, the leaves, a coregistration, a tree
+  change, and each chart and image. The box of a product shows or hides it
+  in the view (the terrain model, drawn as a net of lines, starts hidden); a
+  click on its name selects the layer and turns the results panel to it; its
+  cross removes it. Removing a product leaves the points and the attributes
+  written to them (`height`, `tree_id`, `wood`) as they are, and asks first
+  where the product takes long to make again.
 - **Appearance and display** (left): colour by elevation, RGB or any
   attribute, as a colour ramp with a range or as labels (tree ids, classes);
   point size, eye-dome lighting and background.

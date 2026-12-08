@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use sylva_rs::PointCloud;
 
 use crate::camera::{project, Camera, Vec3};
-use crate::layer::Layer;
+use crate::layer::{Layer, Product};
 use crate::ops::Outcome;
 use crate::render::{GpuLines, LineVertex, Renderer, Scene};
 
@@ -284,6 +284,37 @@ impl Viewer {
             .collect()
     }
 
+    /// The terrain model as a net of lines along its rows and columns, thinned
+    /// to some 150 each way.
+    fn terrain_lines(&self, layer: &Layer) -> Vec<LineVertex> {
+        let Some(dtm) = &layer.dtm else { return Vec::new() };
+        const COLOUR: [u8; 4] = [176, 142, 96, 255];
+        let step = (dtm.nrows.max(dtm.ncols)).div_ceil(150).max(1);
+        let at = |row: usize, col: usize| {
+            let z = dtm.get(row, col);
+            z.is_finite().then(|| LineVertex { pos: self.local([dtm.xmin + (col as f64 + 0.5) * dtm.resolution, dtm.ymin + (row as f64 + 0.5) * dtm.resolution, z]), color: COLOUR })
+        };
+        let mut out = Vec::new();
+        let mut join = |a: Option<LineVertex>, b: Option<LineVertex>| {
+            if let (Some(a), Some(b)) = (a, b) {
+                out.push(a);
+                out.push(b);
+            }
+        };
+        let last = |n: usize, k: usize| (k + step).min(n - 1);
+        for row in (0..dtm.nrows).step_by(step) {
+            for col in (0..dtm.ncols.saturating_sub(1)).step_by(step) {
+                join(at(row, col), at(row, last(dtm.ncols, col)));
+            }
+        }
+        for col in (0..dtm.ncols).step_by(step) {
+            for row in (0..dtm.nrows.saturating_sub(1)).step_by(step) {
+                join(at(row, col), at(last(dtm.nrows, row), col));
+            }
+        }
+        out
+    }
+
     /// Scanner positions and pair links of a coregistered layer, as line segments.
     fn survey_lines(&self, layer: &Layer) -> Vec<LineVertex> {
         let Some(survey) = &layer.survey else { return Vec::new() };
@@ -446,8 +477,17 @@ impl Viewer {
                 changed = true;
             }
             if self.layers[i].overlay_stale {
-                let mut lines = self.stem_lines(&self.layers[i]);
-                lines.extend(self.survey_lines(&self.layers[i]));
+                let layer = &self.layers[i];
+                let mut lines = Vec::new();
+                if layer.shown(Product::Terrain) {
+                    lines.extend(self.terrain_lines(layer));
+                }
+                if layer.shown(Product::Stems) {
+                    lines.extend(self.stem_lines(layer));
+                }
+                if layer.shown(Product::Survey) {
+                    lines.extend(self.survey_lines(layer));
+                }
                 self.layers[i].overlay = renderer.upload_lines(&lines);
                 self.layers[i].overlay_stale = false;
                 changed = true;
@@ -486,7 +526,7 @@ impl Viewer {
             background: [s.background[0] as f32 / 255.0, s.background[1] as f32 / 255.0, s.background[2] as f32 / 255.0],
             clouds: self.layers.iter().filter(|l| l.visible && l.show_points).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction)).collect(),
             lines,
-            meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter().chain(l.leaves_gpu.iter())).collect() } else { Vec::new() },
+            meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter().filter(|_| l.shown(Product::Models)).chain(l.leaves_gpu.iter().filter(|_| l.shown(Product::Leaves)))).collect() } else { Vec::new() },
         });
     }
 

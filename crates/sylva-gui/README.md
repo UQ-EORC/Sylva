@@ -19,6 +19,9 @@ sylva-gui --demo                                   # a small synthetic plot
   layers; colour by elevation, RGB, or any attribute, as a ramp or as labels;
   eye-dome lighting; perspective and orthographic views; point picking with
   the attributes of the point; distance measurement.
+- **Products as layers**: the terrain model, trees, structure models,
+  leaves, charts and images of a cloud are listed under it, to show, hide,
+  select and remove one by one.
 - **Every setting**: each tool shows its common settings and, under *All
   settings*, every setting of the library functions it calls, by the
   library's own names and with the library's explanation of each.

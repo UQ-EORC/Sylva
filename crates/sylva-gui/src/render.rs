@@ -69,6 +69,13 @@ pub struct GpuLines {
     n: u32,
 }
 
+impl GpuLines {
+    /// Vertices held: two a line segment, three a triangle.
+    pub fn len(&self) -> usize {
+        self.n as usize
+    }
+}
+
 struct Targets {
     size: [u32; 2],
     scene_view: wgpu::TextureView,

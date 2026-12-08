@@ -19,7 +19,7 @@ use sylva_rs::trees::SegmentParams;
 use crate::camera::Camera;
 use crate::colour::Ramp;
 use crate::jobs::Jobs;
-use crate::layer::{Layer, Source};
+use crate::layer::{Layer, Product, Source};
 use crate::ops::{self, GroundMethod, Outcome};
 use crate::render::Renderer;
 use crate::settings;
@@ -210,6 +210,8 @@ pub struct App {
     progress: Arc<std::sync::Mutex<Vec<String>>>,
     tab: Tab,
     pinned_tab: Option<Tab>,
+    /// The product chosen in the layer list, with its layer.
+    product: Option<(u64, Product)>,
     chart: usize,
     /// The other layer of a two-layer tool (the target of a registration, the second epoch).
     other: Option<u64>,
@@ -290,6 +292,7 @@ impl App {
             progress: Default::default(),
             tab: Tab::Trees,
             pinned_tab: None,
+            product: None,
             chart: 0,
             other: None,
             show_coreg: false,
@@ -374,6 +377,41 @@ impl App {
         use crate::store::Store;
         self.params.recall(&saved.tools);
         self.rxp.recall(&saved.rxp);
+    }
+
+    /// Choose a product in the layer list: its layer becomes the selected one
+    /// and the results panel turns to it.
+    fn choose_product(&mut self, id: u64, product: Product) {
+        self.selected = Some(id);
+        self.product = Some((id, product));
+        let tab = match product {
+            Product::Stems => Some(Tab::Trees),
+            Product::Models => Some(Tab::Models),
+            Product::Survey => Some(Tab::Survey),
+            Product::Change => Some(Tab::Epochs),
+            Product::Chart(k) => {
+                self.chart = k;
+                Some(Tab::Charts)
+            }
+            Product::Picture(k) => {
+                self.picture = k;
+                Some(Tab::Pictures)
+            }
+            Product::Points | Product::Terrain | Product::Leaves => None,
+        };
+        if let Some(tab) = tab {
+            self.tab = tab;
+        }
+    }
+
+    /// Remove a product from its layer.
+    fn remove_product(&mut self, id: u64, product: Product) {
+        let Some(layer) = self.viewer.layer_mut(id) else { return };
+        let name = layer.name.clone();
+        if let Some(what) = layer.remove_product(product) {
+            self.product = None;
+            self.note(false, format!("Removed {what} from {name}"));
+        }
     }
 
     /// Put the settings of every tool back to what the application starts with.
@@ -718,6 +756,7 @@ impl App {
         let mut remove = None;
         let mut zoom = None;
         let mut touched = false;
+        let (mut choose, mut remove_product) = (None, None);
         for layer in &mut self.viewer.layers {
             ui.horizontal(|ui| {
                 touched |= ui.checkbox(&mut layer.visible, "").changed();
@@ -737,6 +776,54 @@ impl App {
                     }
                 });
             });
+            // What the layer holds beside its points, each to show, choose or remove.
+            let products = layer.products();
+            if products.len() > 1 {
+                for (product, name) in products {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        if product.drawn() {
+                            let mut on = layer.shown(product);
+                            if ui.checkbox(&mut on, "").on_hover_text("Draw this in the view").changed() {
+                                layer.set_shown(product, on);
+                            }
+                        } else {
+                            ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
+                        }
+                        let tip = match product {
+                            Product::Points => "The points of the layer",
+                            Product::Terrain => "The terrain model, drawn as a net of lines; it is exported from Ground and heights",
+                            Product::Stems => "The stems and trees found; click for their table",
+                            Product::Models => "The structure models; click for their table",
+                            Product::Leaves => "The leaves placed on the structure models",
+                            Product::Survey => "The scan positions and pairs of the coregistration; click for its report",
+                            Product::Change => "The change of the trees to a later epoch; click for its table",
+                            Product::Chart(_) => "A chart; click to show it",
+                            Product::Picture(_) => "An image; click to show it",
+                        };
+                        if ui.selectable_label(self.product == Some((layer.id, product)), name).on_hover_text(tip).clicked() {
+                            choose = Some((layer.id, product));
+                        }
+                        if product != Product::Points {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Remove this from the layer; the points and their attributes stay").clicked() {
+                                    remove_product = Some((layer.id, product));
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        if let Some((id, product)) = choose {
+            self.choose_product(id, product);
+        }
+        if let Some((id, product)) = remove_product {
+            if product.costly() {
+                self.confirm = Some(ux::Confirm::RemoveProduct(id, product));
+            } else {
+                self.remove_product(id, product);
+            }
         }
         if touched {
             self.viewer.touch_bounds();
@@ -777,9 +864,6 @@ impl App {
             });
             if let Some(source) = choice {
                 layer.set_source(source);
-            }
-            if layer.qsm.is_some() || layer.leaves.is_some() {
-                ui.checkbox(&mut layer.show_points, "Show the points").on_hover_text("Off to see the structure models alone");
             }
             let mut stale = false;
             match layer.style.source {
@@ -1636,6 +1720,43 @@ mod tests {
         app.tab = Tab::Pictures;
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         assert!(app.picture_texture.is_some());
+
+        // What a layer holds is listed under it: chosen there, hidden and removed.
+        let kinds = |app: &App| app.viewer.layer(id).unwrap().products().into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+        let had = kinds(&app);
+        for product in [Product::Points, Product::Terrain, Product::Stems, Product::Models, Product::Leaves, Product::Change, Product::Chart(0)] {
+            assert!(had.contains(&product), "{product:?} is not listed: {had:?}");
+        }
+        let n_charts = app.viewer.layer(id).unwrap().charts.len();
+        app.choose_product(id, Product::Chart(n_charts - 1));
+        assert!(app.selected == Some(id) && app.tab == Tab::Charts && app.chart == n_charts - 1);
+        app.choose_product(id, Product::Models);
+        assert!(app.tab == Tab::Models);
+        // The terrain is drawn only once switched on; the models stop being drawn when switched off.
+        let lines = |app: &mut App| {
+            app.viewer.sync();
+            app.viewer.layer(id).unwrap().overlay.as_ref().map_or(0, |o| o.len())
+        };
+        let before = lines(&mut app);
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Terrain, true);
+        let with_terrain = lines(&mut app);
+        assert!(with_terrain > before, "{with_terrain} lines with the terrain, {before} without");
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Stems, false);
+        assert!(lines(&mut app) < with_terrain);
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Stems, true);
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Terrain, false);
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        // A chart goes at once; the tree change is asked about first, as the costly ones are.
+        app.remove_product(id, Product::Chart(0));
+        assert_eq!(app.viewer.layer(id).unwrap().charts.len(), n_charts - 1);
+        assert!(Product::Change.costly() && !Product::Chart(0).costly());
+        app.confirm = Some(ux::Confirm::RemoveProduct(id, Product::Change));
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        assert!(app.confirm.is_some() && app.viewer.layer(id).unwrap().epochs.is_some(), "nothing goes before the answer");
+        app.confirm = None;
+        app.remove_product(id, Product::Change);
+        assert!(app.viewer.layer(id).unwrap().epochs.is_none() && !kinds(&app).contains(&Product::Change));
+        assert!(app.viewer.layer_mut(id).unwrap().remove_product(Product::Points).is_none(), "the points are the layer");
 
         // Editing the segmentation by hand. The review opens on a tree with
         // its neighbours; a lasso over the whole view restricted to that tree

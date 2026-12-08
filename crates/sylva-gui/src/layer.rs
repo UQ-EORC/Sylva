@@ -48,6 +48,36 @@ pub fn is_label_name(name: &str) -> bool {
     n == "classification" || n == "wood" || n == "m3c2_significant" || n == "label" || n == "labels" || n == "cluster" || n == "segment" || n.ends_with("_id") || n == "id" || n.ends_with("_label")
 }
 
+/// Something a layer holds: its points, or a result made from them. A product
+/// is listed under its layer, can be shown or hidden where it is drawn, and
+/// can be removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Product {
+    Points,
+    Terrain,
+    Stems,
+    Models,
+    Leaves,
+    Survey,
+    Change,
+    /// A chart, by its place among the layer's charts.
+    Chart(usize),
+    /// An image, by its place among the layer's images.
+    Picture(usize),
+}
+
+impl Product {
+    /// Drawn in the view, and so able to be hidden.
+    pub fn drawn(self) -> bool {
+        matches!(self, Product::Points | Product::Terrain | Product::Stems | Product::Models | Product::Leaves | Product::Survey)
+    }
+
+    /// Slow to make again, so that removing it is worth a question.
+    pub fn costly(self) -> bool {
+        matches!(self, Product::Models | Product::Leaves | Product::Survey | Product::Change)
+    }
+}
+
 pub struct Layer {
     pub id: u64,
     pub name: String,
@@ -71,6 +101,8 @@ pub struct Layer {
     pub overlay_stale: bool,
     /// Draw the points; off to look at the structure models alone.
     pub show_points: bool,
+    /// The drawn products that are switched off. The terrain model starts among them.
+    pub hidden: std::collections::BTreeSet<Product>,
     /// Structure models of the layer's trees, and their meshes on the GPU.
     pub qsm: Option<Box<crate::analysis::QsmSet>>,
     pub qsm_gpu: Vec<GpuLines>,
@@ -149,6 +181,7 @@ impl Layer {
             overlay: None,
             overlay_stale: true,
             show_points: true,
+            hidden: [Product::Terrain].into(),
             qsm: None,
             qsm_gpu: Vec::new(),
             qsm_stale: false,
@@ -379,6 +412,91 @@ pub fn finite_bounds(cloud: &PointCloud) -> Option<([f64; 3], [f64; 3])> {
         }
     }
     (lo[0] <= hi[0]).then_some((lo, hi))
+}
+
+impl Layer {
+    /// The products the layer holds, each with the name it is listed under.
+    pub fn products(&self) -> Vec<(Product, String)> {
+        let mut out = vec![(Product::Points, "Points".to_string())];
+        if self.dtm.is_some() {
+            out.push((Product::Terrain, "Terrain model".to_string()));
+        }
+        if !self.trees.is_empty() {
+            out.push((Product::Stems, format!("Trees ({})", self.trees.len())));
+        }
+        if let Some(set) = &self.qsm {
+            out.push((Product::Models, format!("Structure models ({})", set.models.models.len())));
+        }
+        if let Some(mesh) = &self.leaves {
+            out.push((Product::Leaves, format!("Leaves ({})", mesh.n_leaves())));
+        }
+        if self.survey.is_some() {
+            out.push((Product::Survey, "Coregistration".to_string()));
+        }
+        if self.epochs.is_some() {
+            out.push((Product::Change, "Tree change".to_string()));
+        }
+        out.extend(self.charts.iter().enumerate().map(|(k, c)| (Product::Chart(k), c.title.clone())));
+        out.extend(self.pictures.iter().enumerate().map(|(k, p)| (Product::Picture(k), p.title.clone())));
+        out
+    }
+
+    /// Whether a drawn product is switched on.
+    pub fn shown(&self, product: Product) -> bool {
+        match product {
+            Product::Points => self.show_points,
+            other => !self.hidden.contains(&other),
+        }
+    }
+
+    pub fn set_shown(&mut self, product: Product, on: bool) {
+        match product {
+            Product::Points => self.show_points = on,
+            other => {
+                if on {
+                    self.hidden.remove(&other);
+                } else {
+                    self.hidden.insert(other);
+                }
+                // The lines over the scene are built from what is shown.
+                self.overlay_stale = true;
+            }
+        }
+    }
+
+    /// Remove a product; what was removed, for the log, or None where the
+    /// layer does not hold it. The points are the layer itself and stay, as
+    /// do the attributes a step wrote to them (`height`, `tree_id`).
+    pub fn remove_product(&mut self, product: Product) -> Option<String> {
+        let removed = match product {
+            Product::Points => return None,
+            Product::Terrain => self.dtm.take().map(|_| "the terrain model".to_string()),
+            Product::Stems if !self.trees.is_empty() => {
+                let n = self.trees.len();
+                self.trees.clear();
+                self.crowns.clear();
+                self.selected_tree = None;
+                Some(format!("{n} trees"))
+            }
+            Product::Stems => None,
+            Product::Models => self.qsm.take().map(|set| {
+                self.qsm_gpu.clear();
+                format!("{} structure models", set.models.models.len())
+            }),
+            Product::Leaves => self.leaves.take().map(|mesh| {
+                self.leaves_gpu.clear();
+                format!("{} leaves", mesh.n_leaves())
+            }),
+            Product::Survey => self.survey.take().map(|_| "the coregistration".to_string()),
+            Product::Change => self.epochs.take().map(|_| "the tree change".to_string()),
+            Product::Chart(k) => (k < self.charts.len()).then(|| format!("the chart '{}'", self.charts.remove(k).title)),
+            Product::Picture(k) => (k < self.pictures.len()).then(|| format!("the image '{}'", self.pictures.remove(k).title)),
+        };
+        if removed.is_some() {
+            self.overlay_stale = true;
+        }
+        removed
+    }
 }
 
 #[cfg(test)]
