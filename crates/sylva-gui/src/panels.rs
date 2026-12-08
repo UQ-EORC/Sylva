@@ -43,6 +43,8 @@ impl App {
             egui::Grid::new("qsm").num_columns(2).show(ui, |ui| {
                 row(ui, "Thin each tree to (m)", egui::DragValue::new(&mut p.voxel_size).range(0.0..=0.5).speed(0.001));
                 row(ui, "Fewest points per tree", egui::DragValue::new(&mut p.min_points).range(100.0..=1e7).speed(100.0));
+                row(ui, "Lowest tree modelled (m)", egui::DragValue::new(&mut p.min_height).range(0.0..=50.0).speed(0.1));
+                row(ui, "Widest cylinder (radius / DBH)", egui::DragValue::new(&mut p.max_radius_dbh).range(0.0..=5.0).speed(0.01));
             });
             ui.checkbox(&mut p.wood, "Filter the wood first");
             ui.add_enabled(has_height, egui::Checkbox::new(&mut p.buttress, "Mesh buttresses")).on_disabled_hover_text("Needs heights: run Ground and heights first");

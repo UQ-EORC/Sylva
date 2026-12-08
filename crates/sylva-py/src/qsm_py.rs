@@ -239,9 +239,9 @@ fn qsm_params_from_py(d: &Bound<'_, PyDict>) -> PyResult<QsmParams> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (xyz, labels, heights, stem_ids, stem_xy, stem_dbh, voxel_size, wood, buttress, min_points, params, wood_labels=None, wood_weights=None))]
+#[pyo3(signature = (xyz, labels, heights, stem_ids, stem_xy, stem_dbh, voxel_size, wood, buttress, min_points, params, wood_labels=None, wood_weights=None, max_radius_dbh=0.6))]
 #[allow(clippy::too_many_arguments)]
-fn qsm_build_plot<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, labels: PyReadonlyArray1<i64>, heights: Option<PyReadonlyArray1<f64>>, stem_ids: Vec<i64>, stem_xy: Vec<(f64, f64)>, stem_dbh: Vec<f64>, voxel_size: f64, wood: bool, buttress: bool, min_points: f64, params: &Bound<'_, PyDict>, wood_labels: Option<PyReadonlyArray1<bool>>, wood_weights: Option<PyReadonlyArray1<f64>>) -> PyResult<Bound<'py, PyDict>> {
+fn qsm_build_plot<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, labels: PyReadonlyArray1<i64>, heights: Option<PyReadonlyArray1<f64>>, stem_ids: Vec<i64>, stem_xy: Vec<(f64, f64)>, stem_dbh: Vec<f64>, voxel_size: f64, wood: bool, buttress: bool, min_points: f64, params: &Bound<'_, PyDict>, wood_labels: Option<PyReadonlyArray1<bool>>, wood_weights: Option<PyReadonlyArray1<f64>>, max_radius_dbh: f64) -> PyResult<Bound<'py, PyDict>> {
     let pts = xyz_from_py(xyz)?;
     let labels = labels.as_array().to_vec();
     let h = heights.map(|h| h.as_array().to_vec());
@@ -249,7 +249,7 @@ fn qsm_build_plot<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, labels: PyRe
         return Err(PyValueError::new_err("one stem position and DBH per stem id"));
     }
     let stems: Vec<(i64, [f64; 2], f64)> = stem_ids.into_iter().zip(stem_xy).zip(stem_dbh).map(|((t, (x, y)), d)| (t, [x, y], d)).collect();
-    let p = PlotParams { voxel_size, wood, buttress, min_points, qsm: qsm_params_from_py(params)? };
+    let p = PlotParams { voxel_size, wood, buttress, min_points, max_radius_dbh, qsm: qsm_params_from_py(params)? };
     let wood_labels = wood_labels.map(|w| w.as_array().to_vec());
     let wood_weights = wood_weights.map(|w| w.as_array().to_vec());
     let given = match (&wood_labels, &wood_weights) {

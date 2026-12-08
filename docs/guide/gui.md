@@ -93,7 +93,7 @@ at a time, and the interface stays usable meanwhile.
 | Detect stems | stems with their diameters, drawn in the view and listed in the table |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights |
 | Run all steps | the three above, one after another |
-| Structure models (QSM) | a cylinder model of every segmented tree, or of the whole layer where it has no tree labels; drawn as meshes and listed with their volumes |
+| Structure models (QSM) | a cylinder model of every segmented tree, or of the whole layer where it has no tree labels; drawn as meshes and listed with their volumes. Trees lower than *Lowest tree modelled* (4 m) are left out, since stems found in shrubs fit as short, very wide cylinders, and no cylinder is wider in radius than *Widest cylinder* (0.6) times the stem diameter |
 | Separate leaves and wood | a `wood` attribute (1 for wood), tree by tree |
 | Leaf angle distribution | a chart of leaf inclination with its mean, beta parameters and nearest de Wit type |
 | Plant area profile | a chart of plant area density against height, with the plant area index |

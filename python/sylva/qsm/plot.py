@@ -166,7 +166,7 @@ class PlotQSMs:
 
 def build_plot(cloud: PointCloud, labels, stems=None, voxel_size: float = 0.01,
                wood=True, buttress: bool = False, min_points: int = 2000,
-               height_attr: str = "height", **params) -> PlotQSMs:
+               height_attr: str = "height", max_radius_dbh: float = 0.6, **params) -> PlotQSMs:
     """A QSM for every tree of a segmented plot.
 
     The loop that :func:`build_qsm` needs around it: each tree's points are
@@ -215,6 +215,12 @@ def build_plot(cloud: PointCloud, labels, stems=None, voxel_size: float = 0.01,
         Trees with fewer points than this are skipped.
     height_attr
         Attribute holding height above ground.
+    max_radius_dbh
+        No cylinder of a tree whose stem has a DBH is wider in radius than
+        this times that DBH: ``max_radius`` is lowered to it for that tree.
+        Circles fitted around foliage, or around the low vegetation a false
+        stem was given, otherwise grow to ``max_radius`` (1 m). A tree whose
+        DBH was measured too small is thinned with it. 0 disables.
     **params
         Passed to :func:`build_qsm`.
 
@@ -261,7 +267,8 @@ def build_plot(cloud: PointCloud, labels, stems=None, voxel_size: float = 0.01,
                              [int(s.tree_id) for s in stems], [(float(s.x), float(s.y)) for s in stems],
                              [float(getattr(s, "dbh", np.nan)) for s in stems],
                              float(voxel_size), wood_flag, bool(buttress), float(min_points), qsm_params,
-                             wood_labels=wood_labels, wood_weights=wood_weights)
+                             wood_labels=wood_labels, wood_weights=wood_weights,
+                             max_radius_dbh=float(max_radius_dbh))
     out = PlotQSMs({t: QSM(c) for t, c in d["models"]}, {t: _buttress(b) for t, b in d["buttresses"]},
                    dict(d["skipped"]))
     object.__setattr__(out, "_points", dict(d["points"]))

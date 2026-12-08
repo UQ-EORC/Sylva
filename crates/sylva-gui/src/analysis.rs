@@ -82,12 +82,19 @@ pub struct QsmSettings {
     pub buttress: bool,
     /// Trees with fewer points are skipped.
     pub min_points: f64,
+    /// Segmented trees lower than this are skipped (m); 0 models them all.
+    /// Stems found in low vegetation are given a clump of it for a crown,
+    /// and a model of that is of no use.
+    pub min_height: f64,
+    /// No cylinder is wider in radius than this times the stem's DBH; 0 for
+    /// no such limit.
+    pub max_radius_dbh: f64,
 }
 
 impl Default for QsmSettings {
     fn default() -> Self {
         let p = PlotParams::default();
-        QsmSettings { voxel_size: p.voxel_size, wood: p.wood, buttress: p.buttress, min_points: p.min_points }
+        QsmSettings { voxel_size: p.voxel_size, wood: p.wood, buttress: p.buttress, min_points: p.min_points, min_height: 4.0, max_radius_dbh: p.max_radius_dbh }
     }
 }
 
@@ -134,19 +141,35 @@ pub fn build_qsms(layer: u64, cloud: &PointCloud, trees: &[Tree], s: &QsmSetting
     if s.buttress && h.is_none() {
         return Err("buttresses need heights above ground: run Ground and heights first".into());
     }
-    let (labels, single) = match tree_labels(cloud) {
+    let (mut labels, single) = match tree_labels(cloud) {
         Some(l) => (l, false),
         None => (vec![1i64; cloud.len()], true),
     };
+    // A tree without a height (none was taken) is kept.
+    let low: std::collections::HashSet<i64> = if single || s.min_height <= 0.0 { Default::default() } else { trees.iter().filter(|t| t.height < s.min_height).map(|t| t.tree_id).collect() };
+    if !low.is_empty() {
+        for l in &mut labels {
+            if low.contains(l) {
+                *l = -1;
+            }
+        }
+    }
     let stems: Vec<(i64, [f64; 2], f64)> = if single { Vec::new() } else { trees.iter().map(|t| (t.tree_id, [t.x, t.y], t.dbh)).collect() };
-    let params = PlotParams { voxel_size: s.voxel_size, wood: s.wood, buttress: s.buttress, min_points: s.min_points, ..Default::default() };
+    let params = PlotParams { voxel_size: s.voxel_size, wood: s.wood, buttress: s.buttress, min_points: s.min_points, max_radius_dbh: s.max_radius_dbh, ..Default::default() };
     let models = plot::build_plot(&cloud.xyz, &labels, h.as_deref(), &stems, &params).map_err(err)?;
     if models.models.is_empty() {
-        let why = models.skipped.first().map_or_else(|| "there are no trees with enough points".to_string(), |(id, why)| format!("tree {id}: {why}"));
+        let why = match models.skipped.first() {
+            Some((id, why)) => format!("tree {id}: {why}"),
+            None if !low.is_empty() => format!("all {} trees are lower than {} m", low.len(), s.min_height),
+            None => "there are no trees with enough points".to_string(),
+        };
         return Err(format!("no tree could be modelled ({why})"));
     }
     let set = QsmSet::new(models);
     let mut note = format!("{} structure models, {:.3} m³ of wood", set.models.models.len(), set.volume);
+    if !low.is_empty() {
+        note.push_str(&format!("; {} trees lower than {} m left out", low.len(), s.min_height));
+    }
     if !set.models.skipped.is_empty() {
         let first: Vec<String> = set.models.skipped.iter().take(3).map(|(id, why)| format!("{id}: {why}")).collect();
         note.push_str(&format!("; {} trees skipped ({}{})", set.models.skipped.len(), first.join("; "), if set.models.skipped.len() > 3 { "; ..." } else { "" }));
@@ -504,6 +527,25 @@ mod tests {
             Ok(_) => panic!("expected an update"),
             Err(e) => panic!("{e}"),
         }
+    }
+
+    #[test]
+    fn low_trees_get_no_model() {
+        let (cloud, trees) = plot();
+        let models = |s: &QsmSettings| match build_qsms(1, &cloud, &trees, s) {
+            Ok(Outcome::Qsm { set, note, .. }) => (set.models.models.iter().map(|m| m.0).collect::<Vec<_>>(), note),
+            _ => panic!("no models"),
+        };
+        let (all, _) = models(&QsmSettings { min_height: 0.0, ..Default::default() });
+        let mut heights: Vec<f64> = trees.iter().filter(|t| all.contains(&t.tree_id)).map(|t| t.height).collect();
+        heights.sort_by(|a, b| a.total_cmp(b));
+        let cut = heights[heights.len() / 2];
+        let (kept, note) = models(&QsmSettings { min_height: cut, ..Default::default() });
+        assert!(!kept.is_empty() && kept.len() < all.len(), "{} of {}", kept.len(), all.len());
+        assert!(kept.iter().all(|id| trees.iter().any(|t| t.tree_id == *id && t.height >= cut)));
+        assert!(note.contains("left out"), "{note}");
+        let Err(e) = build_qsms(1, &cloud, &trees, &QsmSettings { min_height: 1000.0, ..Default::default() }) else { panic!("models of nothing") };
+        assert!(e.contains("lower than"), "{e}");
     }
 
     #[test]

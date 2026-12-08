@@ -34,6 +34,8 @@ pub const TIPS: &[(&str, &str)] = &[
     // Structure models.
     ("Thin each tree to (m)", "Each tree is thinned to this spacing before its model is built; 0 keeps every point. Coarser is faster and loses the finest branches."),
     ("Fewest points per tree", "A tree with fewer points than this gets no model."),
+    ("Lowest tree modelled (m)", "A segmented tree lower than this gets no model; 0 models them all. Stems found in shrubs and other low vegetation are given a clump of it, which fits as short, very wide cylinders. Raise it if such models remain; lower it to model small trees."),
+    ("Widest cylinder (radius / DBH)", "No cylinder is wider in radius than this times the stem's diameter; 0 for no such limit. It stops circles fitted around foliage from inflating a model. Raise it for trees that are much wider below breast height, or where the stem diameters were measured too small."),
     // Pulse data.
     ("Canopy starts at (m)", "Echoes below this height above ground are not counted as canopy: it keeps the ground and low vegetation out of the gap probability."),
     ("Height bin (m)", "Thickness of the height layers of the vertical profile."),
