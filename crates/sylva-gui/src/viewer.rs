@@ -724,7 +724,7 @@ impl Viewer {
                 let step = (dtm.nrows.max(dtm.ncols)).div_ceil(150).max(1);
                 let node = |row: usize, col: usize| {
                     let z = dtm.get(row, col);
-                    z.is_finite().then(|| [dtm.xmin + (col as f64 + 0.5) * dtm.resolution, dtm.ymin + (row as f64 + 0.5) * dtm.resolution, z])
+                    z.is_finite().then_some([dtm.xmin + (col as f64 + 0.5) * dtm.resolution, dtm.ymin + (row as f64 + 0.5) * dtm.resolution, z])
                 };
                 let mut line = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| {
                     if let Some((_, depth)) = a.zip(b).and_then(|(a, b)| to_segment(a, b)).filter(|(d, _)| *d <= radius) {
