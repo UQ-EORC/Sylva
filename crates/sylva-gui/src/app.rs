@@ -442,6 +442,34 @@ impl App {
         }
     }
 
+    /// Delete what is selected, as the Delete key does: the selected tree
+    /// where the trees are chosen, its structure model where the models are,
+    /// and otherwise the chosen product itself, after a question. The points
+    /// of a layer are not deleted this way.
+    fn delete_selected(&mut self) {
+        if self.jobs.busy() {
+            return;
+        }
+        let Some((id, product)) = self.product else { return };
+        let Some(layer) = self.viewer.layer(id) else { return };
+        let tree = layer.selected_tree;
+        match (product, tree) {
+            (Product::Points, _) => {}
+            (Product::Stems, Some(tree_id)) if layer.trees.iter().any(|t| t.tree_id == tree_id) => self.delete_tree(id, tree_id),
+            (Product::Models, Some(tree_id)) => {
+                if self.viewer.layer_mut(id).is_some_and(|l| l.delete_model(tree_id)) {
+                    self.note(false, format!("Deleted the structure model of tree {tree_id} (Ctrl+Z puts it back)"));
+                }
+            }
+            // A whole product goes at a key only after a question, costly or not.
+            _ => {
+                if layer.products().iter().any(|(p, _)| *p == product) {
+                    self.confirm = Some(ux::Confirm::RemoveProduct(id, product));
+                }
+            }
+        }
+    }
+
     /// Remove a product from its layer.
     fn remove_product(&mut self, id: u64, product: Product) {
         let Some(layer) = self.viewer.layer_mut(id) else { return };
@@ -1357,6 +1385,7 @@ impl App {
         self.tree_sort = sort;
         if let Some(tree_id) = clicked {
             self.select_tree(id, tree_id, true);
+            self.product = Some((id, Product::Stems));
         }
         if let (true, Some(tree_id)) = (delete, selected) {
             self.delete_tree(id, tree_id);
@@ -1415,6 +1444,18 @@ impl App {
             Some(Target::Product { layer, product }) => {
                 self.pick = None;
                 self.choose_product(layer, product);
+            }
+            Some(Target::Link { layer, link }) => {
+                self.pick = None;
+                self.choose_product(layer, Product::Survey);
+                let text = self.viewer.layer(layer).and_then(|l| l.survey.as_ref()).and_then(|s| {
+                    let l = s.links.get(link)?;
+                    let name = |k: usize| s.scans.get(k).map_or_else(|| format!("scan {k}"), |scan| scan.name.clone());
+                    Some(format!("Pair {} and {}: {}, fitness {:.2}, RMSE {:.1} mm{}", name(l.i), name(l.j), if l.accepted { "accepted" } else { "rejected" }, l.fitness, l.rmse * 1000.0, if l.reason.is_empty() { String::new() } else { format!(" ({})", l.reason) }))
+                });
+                if let Some(text) = text {
+                    self.note(false, text);
+                }
             }
             None => self.pick = None,
         }
@@ -1852,7 +1893,7 @@ mod tests {
         assert!(match &behind {
             None => true,
             Some(Target::Point(p)) => p.layer != id,
-            Some(Target::Tree { layer, .. } | Target::Product { layer, .. }) => *layer != id,
+            Some(Target::Tree { layer, .. } | Target::Product { layer, .. } | Target::Link { layer, .. }) => *layer != id,
         }, "{behind:?}");
         app.pick = Some(crate::viewer::Pick { layer: id, index: 0, point: [0.0; 3] });
         app.click_target(None);
@@ -1877,6 +1918,39 @@ mod tests {
         assert_eq!(app.viewer.layer(id).unwrap().selected_tree, Some(tree.tree_id), "a point of the stem selects its tree");
         app.viewer.fit();
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+
+        // The Delete key takes what is selected. With the models chosen and a tree selected, the
+        // model of that tree alone; with the trees chosen, the tree; both come back with Ctrl+Z.
+        // A whole product goes only after a question, and the points not at all.
+        let n_models = app.viewer.layer(id).unwrap().qsm.as_ref().unwrap().table.len();
+        let n = app.viewer.layer(id).unwrap().trees.len();
+        app.viewer.layer_mut(id).unwrap().selected_tree = Some(tree.tree_id);
+        app.product = Some((id, Product::Models));
+        app.delete_selected();
+        let l = app.viewer.layer(id).unwrap();
+        assert_eq!((l.qsm.as_ref().unwrap().table.len(), l.trees.len()), (n_models - 1, n), "the model goes, the tree stays");
+        app.selected = Some(id);
+        app.stem_history(true);
+        assert_eq!(app.viewer.layer(id).unwrap().qsm.as_ref().unwrap().table.len(), n_models);
+        app.stem_history(false);
+        app.stem_history(true);
+        app.product = Some((id, Product::Stems));
+        app.delete_selected();
+        assert_eq!(app.viewer.layer(id).unwrap().trees.len(), n - 1);
+        app.stem_history(true);
+        assert_eq!((app.viewer.layer(id).unwrap().trees.len(), app.viewer.layer(id).unwrap().qsm.as_ref().unwrap().table.len()), (n, n_models));
+        app.product = Some((id, Product::Points));
+        app.delete_selected();
+        assert!(app.confirm.is_none() && app.viewer.layer(id).unwrap().trees.len() == n);
+        app.product = Some((id, Product::Chart(0)));
+        app.delete_selected();
+        assert_eq!(app.confirm, Some(ux::Confirm::RemoveProduct(id, Product::Chart(0))), "a product is asked about first");
+        app.confirm = None;
+        app.viewer.layer_mut(id).unwrap().selected_tree = None;
+        app.product = Some((id, Product::Stems));
+        app.delete_selected();
+        assert!(app.confirm.is_some() && app.viewer.layer(id).unwrap().trees.len() == n, "all the trees are a product");
+        app.confirm = None;
 
         // Stems by hand. One is deleted, with its points let go and its model; picking a point
         // on its bark and adding a stem there finds it again, to within a centimetre or two.

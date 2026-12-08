@@ -61,6 +61,8 @@ pub enum Target {
     Tree { layer: u64, tree_id: i64, product: Product },
     /// Something a layer holds that is drawn over its points.
     Product { layer: u64, product: Product },
+    /// A pair of scan positions of a coregistration, by its place among the pairs.
+    Link { layer: u64, link: usize },
 }
 
 pub struct Viewer {
@@ -703,25 +705,40 @@ impl Viewer {
                 }
             }
             if let (true, Some(survey)) = (s.show_stems && layer.shown(Product::Survey), &layer.survey) {
+                for (k, l) in survey.links.iter().enumerate() {
+                    if let (Some(a), Some(b)) = (survey.scanners.get(l.i).copied().flatten(), survey.scanners.get(l.j).copied().flatten()) {
+                        if let Some((_, depth)) = to_segment(a, b).filter(|(d, _)| *d <= radius) {
+                            offer(depth, Target::Link { layer: id, link: k });
+                        }
+                    }
+                }
+                // A position is taken before the pairs that meet at it.
                 for p in survey.scanners.iter().flatten() {
                     if let Some((_, depth)) = to_point(*p).filter(|(d, _)| *d <= radius.max(pixels(*p, 0.4))) {
-                        offer(depth, Target::Product { layer: id, product: Product::Survey });
+                        offer(depth - 1e-3 * depth.abs(), Target::Product { layer: id, product: Product::Survey });
                     }
                 }
             }
             if let (true, Some(dtm)) = (s.show_stems && layer.shown(Product::Terrain), &layer.dtm) {
-                // The nodes of the net as it is drawn.
+                // The lines of the net as it is drawn.
                 let step = (dtm.nrows.max(dtm.ncols)).div_ceil(150).max(1);
+                let node = |row: usize, col: usize| {
+                    let z = dtm.get(row, col);
+                    z.is_finite().then(|| [dtm.xmin + (col as f64 + 0.5) * dtm.resolution, dtm.ymin + (row as f64 + 0.5) * dtm.resolution, z])
+                };
+                let mut line = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| {
+                    if let Some((_, depth)) = a.zip(b).and_then(|(a, b)| to_segment(a, b)).filter(|(d, _)| *d <= radius) {
+                        offer(depth, Target::Product { layer: id, product: Product::Terrain });
+                    }
+                };
                 for row in (0..dtm.nrows).step_by(step) {
-                    for col in (0..dtm.ncols).step_by(step) {
-                        let z = dtm.get(row, col);
-                        if !z.is_finite() {
-                            continue;
-                        }
-                        let node = [dtm.xmin + (col as f64 + 0.5) * dtm.resolution, dtm.ymin + (row as f64 + 0.5) * dtm.resolution, z];
-                        if let Some((_, depth)) = to_point(node).filter(|(d, _)| *d <= radius) {
-                            offer(depth, Target::Product { layer: id, product: Product::Terrain });
-                        }
+                    for col in (0..dtm.ncols.saturating_sub(1)).step_by(step) {
+                        line(node(row, col), node(row, (col + step).min(dtm.ncols - 1)));
+                    }
+                }
+                for col in (0..dtm.ncols).step_by(step) {
+                    for row in (0..dtm.nrows.saturating_sub(1)).step_by(step) {
+                        line(node(row, col), node((row + step).min(dtm.nrows - 1), col));
                     }
                 }
             }
@@ -800,6 +817,33 @@ mod tests {
         }
         v.remove_layer(id);
         assert!(v.scene_bounds().is_none());
+    }
+
+    #[test]
+    fn the_terrain_net_is_taken_along_its_lines() {
+        for ortho in [false, true] {
+            let mut v = Viewer::new(None);
+            let id = v.add_layer("a".into(), None, cloud());
+            v.camera.ortho = ortho;
+            let size = [800.0, 600.0];
+            // A flat terrain of 5 m cells under the grid of points, 2 m below them.
+            let l = v.layer_mut(id).unwrap();
+            l.dtm = Some(sylva_rs::Raster::filled(6, 6, 499_997.5, 6_899_997.5, 5.0, 98.0));
+            l.set_shown(Product::Points, false);
+            let at = |v: &Viewer, p: [f64; 3]| v.camera.to_screen(v.local(p), size).unwrap().0;
+            // Half way along a line of the net, between two of its nodes.
+            let on_line = [500_002.5, 6_900_000.0, 98.0];
+            assert_eq!(v.pick_any(at(&v, on_line), size, 6.0), None, "hidden at first");
+            v.layer_mut(id).unwrap().set_shown(Product::Terrain, true);
+            assert_eq!(v.pick_any(at(&v, on_line), size, 6.0), Some(Target::Product { layer: id, product: Product::Terrain }), "ortho {ortho}");
+            // In the middle of a cell of the net there is nothing to take.
+            let in_cell = [500_002.5, 6_900_002.5, 98.0];
+            let far = at(&v, in_cell);
+            let near = at(&v, on_line);
+            if (far[0] - near[0]).hypot(far[1] - near[1]) > 20.0 {
+                assert_eq!(v.pick_any(far, size, 6.0), None, "ortho {ortho}");
+            }
+        }
     }
 
     #[test]

@@ -34,9 +34,15 @@ Files can also be opened from the File menu or dropped on the window.
   A click in the view takes whatever is drawn under it and nearest the eye:
   a point (its coordinates and attributes are shown, and its tree selected),
   a stem or a structure model (its tree is selected, in the view, where its
-  model takes the colour of the selection, and in the table), or a leaf, a
-  scan position or the terrain net (that product of its layer is selected).
+  model takes the colour of the selection, and in the table), a leaf, a scan
+  position or a line of the terrain net (that product of its layer is
+  selected), or the line between two scan positions (the pair is named in
+  the status bar, with its fitness and residual).
   Hide the points of a layer to reach what lies within them.
+  `Delete` deletes what is selected: the tree where the trees are chosen,
+  its structure model alone where the models are (both come back with
+  `Ctrl+Z`), and otherwise the product chosen in the list, after a question.
+  The points of a layer are removed only with the layer.
 - **Appearance and display** (left): colour by elevation, RGB or any
   attribute, as a colour ramp with a range or as labels (tree ids, classes);
   point size, eye-dome lighting and background.
@@ -119,7 +125,7 @@ not carried over.
 |---|---|
 | Ground and heights | `classification` (2 for ground) and `height` attributes; a terrain model, which can be exported |
 | Detect stems | stems with their diameters, drawn in the view and listed in the table. A stem must be found in five slices (*Fewest slices*), where `trees.detect_stems` asks for three: shrubs and foliage seldom give that many, and a tree whose stem is occluded or cut by the edge of the cloud may not either, so lower it where trees are missed |
-| Stems by hand | a stem the detection missed is added from a point clicked on its bark (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
+| Stems by hand | a stem the detection missed is added from a point clicked on its bark (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights. *Understorey height* is 10 m here, where `trees.segment_trees` has it off: low vegetation away from every stem then keeps its own points instead of flowing into the nearest tree, which matters for the structure models; it can cost a small tree its crown, so set it to 0 where the tree list matters more |
 | Prune trees | the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed, as `trees.prune_trees` does; the rest are renumbered from 1 by decreasing diameter, and `tree_id` follows. Models and crown metrics made before are dropped, since the numbers change |
 | Run all steps | the four above, one after another |

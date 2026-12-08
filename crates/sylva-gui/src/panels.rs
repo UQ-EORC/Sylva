@@ -702,6 +702,7 @@ impl App {
         if let Some(tree_id) = clicked {
             // A model's tree may have no stem record (a single-tree layer): select what there is.
             self.select_tree(id, tree_id, true);
+            self.product = Some((id, crate::layer::Product::Models));
         }
     }
 

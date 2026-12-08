@@ -373,6 +373,28 @@ mod tests {
         let ids = merged.attr_f64("scan_id").expect("the merged cloud names its scans");
         assert!(ids.iter().any(|v| *v != ids[0]), "more than one scan is in the merged cloud");
 
+        // In the view a pair is taken along its line, and a scan position where the lines meet.
+        {
+            use crate::layer::Product;
+            use crate::viewer::{Target, Viewer};
+            let mut v = Viewer::new(None);
+            let (id, _) = v.apply(crate::ops::Outcome::Survey { survey: Box::new(survey.clone()), merged: merged.clone(), note: String::new() });
+            let id = id.unwrap();
+            v.layer_mut(id).unwrap().set_shown(Product::Points, false);
+            v.fit();
+            v.camera.pitch = 1.2;
+            let size = [800.0, 600.0];
+            let (k, link) = survey.links.iter().enumerate().find(|(_, l)| survey.scanners[l.i].is_some() && survey.scanners[l.j].is_some()).expect("a pair between placed scans");
+            let (a, b) = (survey.scanners[link.i].unwrap(), survey.scanners[link.j].unwrap());
+            let at = |p: [f64; 3]| v.camera.to_screen(v.local(p), size).unwrap().0;
+            let third = [a[0] + (b[0] - a[0]) / 3.0, a[1] + (b[1] - a[1]) / 3.0, a[2] + (b[2] - a[2]) / 3.0];
+            assert_eq!(v.pick_any(at(third), size, 8.0), Some(Target::Link { layer: id, link: k }));
+            assert_eq!(v.pick_any(at(a), size, 8.0), Some(Target::Product { layer: id, product: Product::Survey }));
+            let on_line = at(third);
+            v.layer_mut(id).unwrap().set_shown(Product::Survey, false);
+            assert_eq!(v.pick_any(on_line, size, 8.0), None, "what is hidden is not taken");
+        }
+
         let dir = std::env::temp_dir().join(format!("sylva_gui_survey_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let note = save(&survey, &dir).unwrap();

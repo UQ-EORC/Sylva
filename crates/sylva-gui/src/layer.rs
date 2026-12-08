@@ -93,7 +93,7 @@ pub struct TakenTree {
 
 /// The entries of a tree in the structure models.
 #[derive(Debug, Clone, Default)]
-struct TakenModel {
+pub struct TakenModel {
     rows: Option<Vec<sylva_rs::qsm::ops::Row>>,
     buttress: Option<sylva_rs::qsm::buttress::Buttress>,
     skipped: Option<String>,
@@ -108,6 +108,10 @@ pub enum StemEdit {
     Deleted(Box<TakenTree>),
     /// In the redo list: the tree to delete again.
     Redelete(i64),
+    /// The structure model of one tree, deleted while the tree stays.
+    ModelDeleted(i64, Box<TakenModel>),
+    /// In the redo list: the tree whose model to delete again.
+    RedeleteModel(i64),
 }
 
 pub struct Layer {
@@ -555,20 +559,65 @@ impl Layer {
             self.unsaved = true;
             self.colours_stale = true;
         }
+        let model = self.take_model(tree_id);
+        self.overlay_stale = true;
+        Some(TakenTree { tree, at, crown, reviewed, points, model })
+    }
+
+    /// Take the entries of a tree out of the structure models.
+    fn take_model(&mut self, tree_id: i64) -> TakenModel {
         let mut model = TakenModel::default();
         if let Some(set) = self.qsm.take() {
             let mut models = set.models;
-            let take = |all: &mut Vec<(i64, usize)>| all.iter().position(|(t, _)| *t == tree_id).map(|k| all.remove(k).1);
             model.rows = models.models.iter().position(|(t, _)| *t == tree_id).map(|k| models.models.remove(k).1);
             model.buttress = models.buttresses.iter().position(|(t, _)| *t == tree_id).map(|k| models.buttresses.remove(k).1);
             model.skipped = models.skipped.iter().position(|(t, _)| *t == tree_id).map(|k| models.skipped.remove(k).1);
-            model.points = take(&mut models.points);
+            model.points = models.points.iter().position(|(t, _)| *t == tree_id).map(|k| models.points.remove(k).1);
             model.height = models.heights.iter().position(|(t, _)| *t == tree_id).map(|k| models.heights.remove(k).1);
             self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
             self.qsm_stale = true;
         }
-        self.overlay_stale = true;
-        Some(TakenTree { tree, at, crown, reviewed, points, model })
+        model
+    }
+
+    /// Put the entries of a tree back among the structure models, in the order of the tree numbers.
+    fn put_model(&mut self, id: i64, model: TakenModel) {
+        let Some(set) = self.qsm.take() else { return };
+        let mut models = set.models;
+        if let Some(rows) = model.rows {
+            models.models.push((id, rows));
+            models.models.sort_by_key(|(t, _)| *t);
+        }
+        if let Some(b) = model.buttress {
+            models.buttresses.push((id, b));
+            models.buttresses.sort_by_key(|(t, _)| *t);
+        }
+        if let Some(why) = model.skipped {
+            models.skipped.push((id, why));
+            models.skipped.sort_by_key(|(t, _)| *t);
+        }
+        if let Some(n) = model.points {
+            models.points.push((id, n));
+            models.points.sort_by_key(|(t, _)| *t);
+        }
+        if let Some(h) = model.height {
+            models.heights.push((id, h));
+            models.heights.sort_by_key(|(t, _)| *t);
+        }
+        self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
+        self.qsm_stale = true;
+    }
+
+    /// Delete the structure model of one tree; the tree and its points stay.
+    /// False where the tree has no model.
+    pub fn delete_model(&mut self, tree_id: i64) -> bool {
+        if !self.qsm.as_ref().is_some_and(|set| set.models.models.iter().any(|(t, _)| *t == tree_id)) {
+            return false;
+        }
+        let model = self.take_model(tree_id);
+        self.stem_undo.push(StemEdit::ModelDeleted(tree_id, Box::new(model)));
+        self.stem_redo.clear();
+        true
     }
 
     /// Put back a tree that was taken out.
@@ -591,31 +640,7 @@ impl Layer {
         if reviewed {
             self.reviewed.insert(id as i32);
         }
-        if let Some(set) = self.qsm.take() {
-            let mut models = set.models;
-            if let Some(rows) = model.rows {
-                models.models.push((id, rows));
-                models.models.sort_by_key(|(t, _)| *t);
-            }
-            if let Some(b) = model.buttress {
-                models.buttresses.push((id, b));
-                models.buttresses.sort_by_key(|(t, _)| *t);
-            }
-            if let Some(why) = model.skipped {
-                models.skipped.push((id, why));
-                models.skipped.sort_by_key(|(t, _)| *t);
-            }
-            if let Some(n) = model.points {
-                models.points.push((id, n));
-                models.points.sort_by_key(|(t, _)| *t);
-            }
-            if let Some(h) = model.height {
-                models.heights.push((id, h));
-                models.heights.sort_by_key(|(t, _)| *t);
-            }
-            self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
-            self.qsm_stale = true;
-        }
+        self.put_model(id, model);
         self.selected_tree = Some(id);
         self.trees.insert(at.min(self.trees.len()), tree);
         self.overlay_stale = true;
@@ -642,7 +667,12 @@ impl Layer {
                 self.stem_redo.push(StemEdit::Redelete(id));
                 Some(format!("Undone: tree {id} is back, with its points"))
             }
-            StemEdit::Redelete(_) => None,
+            StemEdit::ModelDeleted(id, model) => {
+                self.put_model(id, *model);
+                self.stem_redo.push(StemEdit::RedeleteModel(id));
+                Some(format!("Undone: the structure model of tree {id} is back"))
+            }
+            StemEdit::Redelete(_) | StemEdit::RedeleteModel(_) => None,
         }
     }
 
@@ -660,7 +690,12 @@ impl Layer {
                 self.stem_undo.push(StemEdit::Deleted(Box::new(taken)));
                 Some(format!("Redone: tree {id} deleted"))
             }
-            StemEdit::Deleted(_) => None,
+            StemEdit::RedeleteModel(id) => {
+                let model = self.take_model(id);
+                self.stem_undo.push(StemEdit::ModelDeleted(id, Box::new(model)));
+                Some(format!("Redone: the structure model of tree {id} deleted"))
+            }
+            StemEdit::Deleted(_) | StemEdit::ModelDeleted(..) => None,
         }
     }
 

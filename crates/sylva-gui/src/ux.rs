@@ -67,7 +67,8 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
             ("Ctrl+S", "save the selected layer"),
             ("Drop files on the window", "open them"),
             ("Double-click a layer", "fit the view to it"),
-            ("Ctrl+Z", "undo the last stem added or deleted by hand"),
+            ("Delete", "delete what is selected: the tree, its structure model, or the product chosen in the layer list (after a question)"),
+            ("Ctrl+Z", "undo the last tree or structure model added or deleted by hand"),
             ("Ctrl+Shift+Z, Ctrl+Y", "redo it"),
         ],
     ),
@@ -135,6 +136,9 @@ impl App {
         }
         // Stems added and deleted by hand; the segmentation editor has its own undo on the same keys.
         if self.editing.is_none() && !ctx.egui_wants_keyboard_input() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+                self.delete_selected();
+            }
             let redo = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)));
             if redo {
                 self.stem_history(false);
