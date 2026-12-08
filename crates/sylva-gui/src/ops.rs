@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use sylva_rs::geo::masks::Expr;
 use sylva_rs::ground::{CsfParams, PmfParams};
+use sylva_rs::trees::prune::PruneParams;
 use sylva_rs::trees::stems::StemParams;
 use sylva_rs::trees::{SegmentParams, Tree};
 use sylva_rs::{filters, ground, Attr, PointCloud, Raster};
@@ -50,6 +51,9 @@ pub enum Outcome {
     Leaves { layer: u64, mesh: Box<sylva_rs::leaves::LeafMesh>, note: String },
     /// Change between a layer and a later epoch of it.
     Epochs { layer: u64, change: Box<crate::epochs::EpochChange>, note: String },
+    /// The trees that are left after pruning, renumbered: what was computed
+    /// per tree under the old numbers no longer applies.
+    Pruned { layer: u64, tree_id: Attr, trees: Vec<Tree>, note: String },
     /// Several results of one step, applied in order.
     Many(Vec<Outcome>),
     /// Nothing but a line for the log (a file was written).
@@ -204,6 +208,27 @@ pub fn segment_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &Se
     Ok(Outcome::Update { layer, attrs: vec![("tree_id".into(), tree_id)], colour_by: Some("tree_id".into()), trees: Some(trees), dtm: None, note })
 }
 
+/// Drop the trees that are too low, too squat or too weakly supported to be
+/// trees, and merge duplicates: the survivors are renumbered from 1 by
+/// decreasing diameter and `tree_id` follows (0 for the points let go).
+pub fn prune_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &PruneParams) -> OpResult {
+    let Some(a) = cloud.attr("tree_id") else { return Err("this layer is not segmented: run Segment trees first".into()) };
+    if trees.is_empty() {
+        return Err("no trees on this layer: run Detect stems and Segment trees first".into());
+    }
+    let labels: Vec<i64> = (0..cloud.len())
+        .map(|i| {
+            let v = a.get_f64(i);
+            if v.is_finite() && v > 0.0 { v as i64 } else { -1 }
+        })
+        .collect();
+    let (kept, labels) = sylva_rs::trees::prune::prune_trees(trees, &labels, params).map_err(err)?;
+    let kept: Vec<Tree> = kept.into_iter().map(|(_, t)| t).collect();
+    let note = format!("Pruned {} trees to {}: {} removed or merged", trees.len(), kept.len(), trees.len() - kept.len());
+    let tree_id = Attr::I32(labels.iter().map(|&l| l.max(0) as i32).collect());
+    Ok(Outcome::Pruned { layer, tree_id, trees: kept, note })
+}
+
 /// The tree table as CSV text, with the crown columns where crowns were measured.
 pub fn trees_csv(trees: &[Tree], crowns: &std::collections::BTreeMap<i64, [f64; 4]>) -> String {
     let mut out = String::from("tree_id,x,y,dbh,height,n_points,inlier_fraction,n_slices,rmse,lean_deg,quality");
@@ -288,6 +313,39 @@ mod tests {
             }
             _ => panic!("expected an update"),
         }
+    }
+
+    #[test]
+    fn pruning_removes_low_trees_and_renumbers_the_rest() {
+        let mut cloud = plot();
+        cloud.attrs.clear();
+        assert!(prune_trees(1, &cloud, &[], &PruneParams::default()).is_err(), "pruning needs a segmentation");
+        let outcome = ground_and_heights(1, &cloud, &GroundMethod::Csf(CsfParams::default()), 0.5).unwrap();
+        apply(&mut cloud, outcome);
+        let outcome = detect_stems(1, &cloud, &StemParams::default()).unwrap();
+        let (trees, _) = apply(&mut cloud, outcome);
+        let outcome = segment_trees(1, &cloud, &trees.unwrap(), &SegmentParams::default()).unwrap();
+        let (trees, _) = apply(&mut cloud, outcome);
+        let trees = trees.unwrap();
+        let mut heights: Vec<f64> = trees.iter().map(|t| t.height).collect();
+        heights.sort_by(|a, b| a.total_cmp(b));
+        let cut = heights[heights.len() / 2];
+        let expect = trees.iter().filter(|t| t.height >= cut).count();
+        let before = cloud.attr_f64("tree_id").unwrap();
+
+        let params = PruneParams { min_height: cut, merge_radius: 0.0, ..Default::default() };
+        let Outcome::Pruned { tree_id, trees: kept, note, .. } = prune_trees(1, &cloud, &trees, &params).unwrap() else { panic!("expected pruned trees") };
+        assert!(expect < trees.len() && kept.len() == expect, "{} of {} kept, {expect} expected", kept.len(), trees.len());
+        assert_eq!(kept.iter().map(|t| t.tree_id).collect::<Vec<_>>(), (1..=expect as i64).collect::<Vec<_>>());
+        assert!(kept.windows(2).all(|w| w[0].dbh.is_nan() || w[1].dbh.is_nan() || w[0].dbh >= w[1].dbh), "largest diameter first");
+        assert!(note.contains(&format!("to {expect}")), "{note}");
+        // The points of a tree that went are let go; no others are.
+        let gone: Vec<f64> = trees.iter().filter(|t| t.height < cut).map(|t| t.tree_id as f64).collect();
+        for (i, old) in before.iter().enumerate() {
+            let new = tree_id.get_f64(i);
+            assert_eq!(new == 0.0, *old == 0.0 || gone.contains(old), "point {i}: {old} became {new}");
+        }
+        assert_eq!(kept.iter().map(|t| t.n_points).sum::<usize>(), (0..cloud.len()).filter(|&i| tree_id.get_f64(i) > 0.0).count());
     }
 
     #[test]

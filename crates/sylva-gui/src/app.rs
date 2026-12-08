@@ -13,6 +13,7 @@ use eframe::egui::mutex::RwLock;
 use eframe::{egui_wgpu, wgpu};
 use sylva_rs::ground::{CsfParams, PmfParams};
 use sylva_rs::trees::stems::StemParams;
+use sylva_rs::trees::prune::PruneParams;
 use sylva_rs::trees::SegmentParams;
 
 use crate::camera::Camera;
@@ -52,6 +53,9 @@ struct Params {
     chm_resolution: f64,
     stems: StemParams,
     segment: SegmentParams,
+    prune: PruneParams,
+    /// Widest stem kept by pruning (m); 0 for no limit.
+    prune_max_dbh: f64,
     qsm: crate::analysis::QsmSettings,
     leaf_voxel: f64,
     leaf_neighbours: usize,
@@ -75,6 +79,13 @@ struct Params {
     epochs: crate::epochs::Settings,
 }
 
+impl Params {
+    /// The pruning settings as the library takes them.
+    fn prune(&self) -> PruneParams {
+        PruneParams { max_dbh: (self.prune_max_dbh > 0.0).then_some(self.prune_max_dbh), ..self.prune.clone() }
+    }
+}
+
 impl Default for Params {
     fn default() -> Self {
         Params {
@@ -92,6 +103,9 @@ impl Default for Params {
             chm_resolution: 0.5,
             stems: StemParams::default(),
             segment: SegmentParams::default(),
+            // Squat stems are shrubs and stumps: no tree 0.2 m or more across is under ten diameters tall.
+            prune: PruneParams { min_slenderness: 10.0, ..Default::default() },
+            prune_max_dbh: 0.0,
             qsm: Default::default(),
             leaf_voxel: 0.02,
             leaf_neighbours: 12,
@@ -121,6 +135,7 @@ enum Next {
     Ground,
     Stems,
     Segment,
+    Prune,
     Crowns,
     Qsm,
     LeafWood,
@@ -269,8 +284,8 @@ impl App {
             closing: false,
             workflow: Vec::new(),
             process_new: match (start.process, start.analyse) {
-                (_, true) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Crowns, Next::LeafWood, Next::LeafAngles, Next::Pad, Next::Quality, Next::Qsm, Next::Leaves],
-                (true, false) => vec![Next::Ground, Next::Stems, Next::Segment],
+                (_, true) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune, Next::Crowns, Next::LeafWood, Next::LeafAngles, Next::Pad, Next::Quality, Next::Qsm, Next::Leaves],
+                (true, false) => vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune],
                 (false, false) => Vec::new(),
             },
             progress: Default::default(),
@@ -392,6 +407,10 @@ impl App {
             Next::Segment => {
                 let (p, trees) = (self.params.segment.clone(), layer.trees.clone());
                 self.jobs.push("Segmenting trees", move || ops::segment_trees(id, &cloud, &trees, &p));
+            }
+            Next::Prune => {
+                let (p, trees) = (self.params.prune(), layer.trees.clone());
+                self.jobs.push("Pruning trees", move || ops::prune_trees(id, &cloud, &trees, &p));
             }
             Next::Crowns => self.jobs.push("Crown metrics", move || crate::analysis::crown_metrics(id, &cloud)),
             Next::Qsm => {
@@ -830,7 +849,7 @@ impl App {
         let mut whole = false;
 
         egui::CollapsingHeader::new("Plot workflow").default_open(true).show(ui, |ui| {
-            ui.label("Ground, heights, stems and tree segmentation in one go, with the settings below.");
+            ui.label("Ground, heights, stems, tree segmentation and pruning in one go, with the settings below.");
             whole = ui.add_enabled(idle, egui::Button::new("Run all steps")).on_disabled_hover_text("Wait for the running step to finish").clicked();
             // Where this layer stands in the workflow.
             ui.horizontal_wrapped(|ui| {
@@ -905,6 +924,19 @@ impl App {
             if ui.add_enabled(idle && has_height && has_trees, egui::Button::new("Segment trees")).on_disabled_hover_text("Needs stems: run Detect stems first").on_hover_text("Writes the attribute 'tree_id' and the tree heights").clicked() {
                 step = Some(Next::Segment);
             }
+            ui.separator();
+            egui::Grid::new("prune").num_columns(2).show(ui, |ui| {
+                row(ui, "Lowest tree kept (m)", egui::DragValue::new(&mut p.prune.min_height).range(0.0..=50.0).speed(0.1));
+                row(ui, "Least height / diameter", egui::DragValue::new(&mut p.prune.min_slenderness).range(0.0..=200.0).speed(0.5));
+                row(ui, "Applies above diameter (m)", egui::DragValue::new(&mut p.prune.slender_min_dbh).range(0.0..=5.0).speed(0.01));
+                row(ui, "Widest stem kept (m, 0 = no limit)", egui::DragValue::new(&mut p.prune_max_dbh).range(0.0..=10.0).speed(0.01));
+                row(ui, "Merge stems within (m)", egui::DragValue::new(&mut p.prune.merge_radius).range(0.0..=5.0).speed(0.01));
+                row(ui, "Slices of a short stem", egui::DragValue::new(&mut p.prune.short_slices).range(0..=40));
+                row(ui, "Least quality of a short stem", egui::DragValue::new(&mut p.prune.min_quality_short).range(0.0..=1.0).speed(0.01));
+            });
+            if ui.add_enabled(idle && has_trees && segmented, egui::Button::new("Prune trees")).on_disabled_hover_text("Needs segmented trees: run Segment trees first").on_hover_text("Removes what is not a tree and renumbers the rest by diameter; models and crown metrics are to be made again").clicked() {
+                step = Some(Next::Prune);
+            }
         });
 
         egui::CollapsingHeader::new("Subsample and clean").show(ui, |ui| {
@@ -956,7 +988,7 @@ impl App {
 
         if whole {
             self.workflow.retain(|(l, _)| *l != id);
-            self.workflow.push((id, [Next::Stems, Next::Segment].into()));
+            self.workflow.push((id, [Next::Stems, Next::Segment, Next::Prune].into()));
             self.queue_step(id, Next::Ground);
         } else if let Some(next) = step {
             self.queue_step(id, next);

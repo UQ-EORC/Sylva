@@ -54,7 +54,7 @@ struct Args {
     /// Open a small synthetic plot.
     #[arg(long)]
     demo: bool,
-    /// Classify the ground, take heights, detect stems and segment trees on each cloud once it is read.
+    /// Classify the ground, take heights, detect stems, segment trees and prune them on each cloud once it is read.
     #[arg(long)]
     process: bool,
     /// After --process, also measure crowns, separate leaves and wood, take the leaf angles, the plant area profile and the scan quality, and build structure models.

@@ -153,6 +153,20 @@ impl Viewer {
                 }
                 (Some(layer), note)
             }
+            Outcome::Pruned { layer, tree_id, trees, note } => {
+                let (id, stored) = self.apply(Outcome::Update { layer, attrs: vec![("tree_id".into(), tree_id)], colour_by: Some("tree_id".into()), trees: Some(trees), dtm: None, note });
+                if let Some(l) = id.and_then(|id| self.layer_mut(id)) {
+                    // Keyed by the old tree numbers.
+                    l.qsm = None;
+                    l.qsm_stale = true;
+                    l.leaves = None;
+                    l.leaves_stale = true;
+                    l.crowns.clear();
+                    l.epochs = None;
+                    l.reviewed.clear();
+                }
+                (id, stored)
+            }
             Outcome::Qsm { layer, set, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 l.qsm = Some(set);

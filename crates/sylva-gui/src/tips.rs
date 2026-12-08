@@ -31,6 +31,14 @@ pub const TIPS: &[(&str, &str)] = &[
     ("Graph voxel (m)", "The trees are grown over a graph of the cloud thinned to this spacing. Smaller separates finer structure and takes more time and memory."),
     ("Longest edge (m)", "Points farther apart than this are not joined. Raise it where crowns are sparsely sampled and parts of trees stay unassigned; lower it where neighbouring crowns run into one another."),
     ("Crown reach (m, 0 = no limit)", "Farthest a tree may reach sideways from its stem. Set it to the widest crown radius of the stand to stop a tree taking the points of a stem that was not detected."),
+    // Pruning.
+    ("Lowest tree kept (m)", "Trees lower than this are removed, and so are trees with no height. Stems found in shrubs and other low vegetation go with it. Lower it to keep saplings."),
+    ("Least height / diameter", "A stem wider than the diameter below is removed when its height is less than this many diameters: a shrub or a stump fitted as a stem. 0 switches the test off. Raise it if squat false stems remain."),
+    ("Applies above diameter (m)", "Only stems wider than this are tested for their height to diameter ratio; thinner ones are exempt, since a small tree may be squat."),
+    ("Widest stem kept (m, 0 = no limit)", "Stems wider than this are removed. Set it a little above the diameter of the largest tree of the plot to drop circles fitted around vegetation."),
+    ("Merge stems within (m)", "Two stems closer than this are one tree: the one with fewer points is merged into the other."),
+    ("Slices of a short stem", "A stem found in fewer slices than this is short, and must reach the quality below to be kept."),
+    ("Least quality of a short stem", "Quality a short stem must reach to be kept; 0 keeps them all. Raise it to drop weakly supported stems; real trees with occluded stems go with them."),
     // Structure models.
     ("Thin each tree to (m)", "Each tree is thinned to this spacing before its model is built; 0 keeps every point. Coarser is faster and loses the finest branches."),
     ("Fewest points per tree", "A tree with fewer points than this gets no model."),

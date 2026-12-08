@@ -21,7 +21,8 @@ sylva-gui --demo                                   # a small synthetic plot
   the attributes of the point; distance measurement.
 - **Plot workflow**: ground classification (cloth simulation or progressive
   morphological filter) and heights above a terrain model; stem detection
-  with diameters; tree segmentation with tree heights; crown metrics.
+  with diameters; tree segmentation with tree heights; pruning of what is
+  not a tree; crown metrics.
 - **Coregistration**: the scan positions of a RiSCAN PRO project, a scanner
   `.PROJ` folder or a set of scan files registered to one another from their
   stems and terrain, with reflective targets where the project lists them,

@@ -92,7 +92,8 @@ at a time, and the interface stays usable meanwhile.
 | Ground and heights | `classification` (2 for ground) and `height` attributes; a terrain model, which can be exported |
 | Detect stems | stems with their diameters, drawn in the view and listed in the table |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights |
-| Run all steps | the three above, one after another |
+| Prune trees | the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed, as `trees.prune_trees` does; the rest are renumbered from 1 by decreasing diameter, and `tree_id` follows. Models and crown metrics made before are dropped, since the numbers change |
+| Run all steps | the four above, one after another |
 | Structure models (QSM) | a cylinder model of every segmented tree, or of the whole layer where it has no tree labels; drawn as meshes and listed with their volumes. Trees lower than *Lowest tree modelled* (4 m) are left out, since stems found in shrubs fit as short, very wide cylinders, and no cylinder is wider in radius than *Widest cylinder* (0.6) times the stem diameter |
 | Separate leaves and wood | a `wood` attribute (1 for wood), tree by tree |
 | Leaf angle distribution | a chart of leaf inclination with its mean, beta parameters and nearest de Wit type |
