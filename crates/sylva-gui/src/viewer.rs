@@ -162,6 +162,7 @@ impl Viewer {
                     l.overlay_stale = true;
                 }
                 if let Some(dtm) = dtm {
+                    l.forget_removed(Product::Terrain);
                     l.dtm = Some(dtm);
                     l.overlay_stale = true;
                 }
@@ -183,6 +184,7 @@ impl Viewer {
             }
             Outcome::Qsm { layer, set, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.forget_removed(Product::Models);
                 l.qsm = Some(set);
                 l.qsm_stale = true;
                 (Some(layer), note)
@@ -240,12 +242,14 @@ impl Viewer {
             }
             Outcome::Leaves { layer, mesh, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.forget_removed(Product::Leaves);
                 l.leaves = Some(Arc::new(*mesh));
                 l.leaves_stale = true;
                 (Some(layer), note)
             }
             Outcome::Epochs { layer, change, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                l.forget_removed(Product::Change);
                 l.epochs = Some(change);
                 (Some(layer), note)
             }

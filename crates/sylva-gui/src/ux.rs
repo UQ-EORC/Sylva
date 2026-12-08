@@ -16,8 +16,6 @@ use crate::ops;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Confirm {
     RemoveLayer(u64),
-    /// A product that takes long to make again.
-    RemoveProduct(u64, crate::layer::Product),
     Quit,
 }
 
@@ -67,8 +65,8 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
             ("Ctrl+S", "save the selected layer"),
             ("Drop files on the window", "open them"),
             ("Double-click a layer", "fit the view to it"),
-            ("Delete", "delete what is selected: the tree, its structure model, or the product chosen in the layer list (after a question)"),
-            ("Ctrl+Z", "undo the last tree or structure model added or deleted by hand"),
+            ("Delete", "delete what is selected: the tree, its structure model, or the product chosen in the layer list"),
+            ("Ctrl+Z", "undo the last tree, structure model or product added or removed by hand"),
             ("Ctrl+Shift+Z, Ctrl+Y", "redo it"),
         ],
     ),
@@ -197,14 +195,6 @@ impl App {
                 };
                 ("Remove the layer?", format!("{} holds results that were not saved. Removing it discards them.", layer.name), "Remove without saving")
             }
-            Confirm::RemoveProduct(id, product) => {
-                let name = self.viewer.layer(*id).and_then(|l| l.products().into_iter().find(|(p, _)| p == product).map(|(_, name)| (name, l.name.clone())));
-                let Some((product, layer)) = name else {
-                    self.confirm = None;
-                    return;
-                };
-                ("Remove this result?", format!("{product} of {layer} would have to be made again."), "Remove")
-            }
             Confirm::Quit => {
                 let names = self.unsaved_layers();
                 ("Quit Sylva?", format!("These layers hold results that were not saved:\n{}", names.iter().map(|n| format!("  {n}")).collect::<Vec<_>>().join("\n")), "Quit without saving")
@@ -234,7 +224,6 @@ impl App {
                 self.confirm = None;
                 match confirm {
                     Confirm::RemoveLayer(id) => self.remove_layer(id),
-                    Confirm::RemoveProduct(id, product) => self.remove_product(id, product),
                     Confirm::Quit => {
                         self.closing = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

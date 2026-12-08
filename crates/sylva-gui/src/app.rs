@@ -225,6 +225,13 @@ pub struct App {
     usage: crate::usage::Usage,
     /// The window that reads RIEGL scans as pulses, the files chosen in it and how they are read.
     show_rxp: bool,
+    /// The steps that ran, for the debug bundle.
+    history: Vec<crate::bundle::Step>,
+    /// The settings the last recorded step finished under.
+    history_settings: serde_json::Value,
+    /// The debug bundle window, and whether the bundle takes the points.
+    show_bundle: bool,
+    bundle_points: bool,
     rxp_files: Vec<PathBuf>,
     rxp: crate::pulses::RxpSettings,
     /// Simulate a scan of the first cloud read and run the pulse tools on it.
@@ -302,6 +309,10 @@ impl App {
             recent: Vec::new(),
             usage: Default::default(),
             show_rxp: false,
+            history: Vec::new(),
+            history_settings: serde_json::Value::Null,
+            show_bundle: false,
+            bundle_points: true,
             rxp_files: Vec::new(),
             rxp: Default::default(),
             demo_pulses: start.pulses,
@@ -444,8 +455,8 @@ impl App {
 
     /// Delete what is selected, as the Delete key does: the selected tree
     /// where the trees are chosen, its structure model where the models are,
-    /// and otherwise the chosen product itself, after a question. The points
-    /// of a layer are not deleted this way.
+    /// and otherwise the chosen product itself. The points of a layer are
+    /// not deleted this way.
     fn delete_selected(&mut self) {
         if self.jobs.busy() {
             return;
@@ -461,12 +472,7 @@ impl App {
                     self.note(false, format!("Deleted the structure model of tree {tree_id} (Ctrl+Z puts it back)"));
                 }
             }
-            // A whole product goes at a key only after a question, costly or not.
-            _ => {
-                if layer.products().iter().any(|(p, _)| *p == product) {
-                    self.confirm = Some(ux::Confirm::RemoveProduct(id, product));
-                }
-            }
+            _ => self.remove_product(id, product),
         }
     }
 
@@ -476,8 +482,81 @@ impl App {
         let name = layer.name.clone();
         if let Some(what) = layer.remove_product(product) {
             self.product = None;
-            self.note(false, format!("Removed {what} from {name}"));
+            // The layer the removal is undone on.
+            self.selected = Some(id);
+            self.note(false, format!("Removed {what} from {name} (Ctrl+Z puts it back)"));
         }
+    }
+
+    /// The settings of every tool as a document: what is exported, imported
+    /// and written into a debug bundle.
+    fn settings_document(&self) -> serde_json::Value {
+        use crate::store::Store;
+        serde_json::json!({ "sylva_gui_settings": 1, "version": env!("CARGO_PKG_VERSION"), "tools": self.params.store(), "rxp": self.rxp.store() })
+    }
+
+    /// Take up the settings of a document written by [`Self::settings_document`].
+    fn take_settings(&mut self, document: &serde_json::Value) -> Result<(), String> {
+        use crate::store::Store;
+        let tools = document.get("tools").filter(|t| t.is_object()).ok_or("this is not a settings file of sylva-gui: it holds no 'tools'")?;
+        self.params.recall(tools);
+        if let Some(rxp) = document.get("rxp") {
+            self.rxp.recall(rxp);
+        }
+        Ok(())
+    }
+
+    fn export_settings(&mut self) {
+        let Some(path) = rfd::FileDialog::new().set_file_name("sylva-settings.json").add_filter("Settings", &["json"]).save_file() else { return };
+        let text = serde_json::to_string_pretty(&self.settings_document()).unwrap_or_default() + "\n";
+        match std::fs::write(&path, text) {
+            Ok(()) => self.note(false, format!("Wrote the settings of every tool to {}", path.display())),
+            Err(e) => self.note(true, format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn import_settings(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("Settings", &["json"]).pick_file() else { return };
+        let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())).and_then(|document| self.take_settings(&document));
+        match read {
+            Ok(()) => self.note(false, format!("Took the settings of the tools from {}", path.display())),
+            Err(e) => self.note(true, format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Note a step that finished, with the settings of the tools where they
+    /// changed since the step before.
+    fn record_step(&mut self, name: &str, seconds: f64, ok: bool, cancelled: bool, message: String) {
+        let now = self.settings_document();
+        let settings = (now != self.history_settings).then(|| now.clone());
+        self.history_settings = now;
+        self.history.push(crate::bundle::Step { name: name.to_string(), unix_time: crate::bundle::now(), seconds, ok, cancelled, message, settings });
+    }
+
+    /// The session as a debug bundle takes it.
+    fn bundle(&self) -> crate::bundle::Bundle {
+        crate::bundle::Bundle { layers: self.viewer.layers.iter().map(crate::bundle::LayerSnapshot::of).collect(), history: self.history.clone(), messages: self.log.clone(), settings: self.settings_document(), points: self.bundle_points }
+    }
+
+    /// The window that writes a debug bundle.
+    fn bundle_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_bundle;
+        egui::Window::new("Export debug bundle").open(&mut open).default_width(420.0).resizable(false).show(ctx, |ui| {
+            ui.label("Writes a folder that describes this session, to look into a problem or to send with a report: every step that ran with the settings it ran under, the messages, where each layer came from and what it holds, and the products made.");
+            ui.add_space(4.0);
+            let points: usize = self.viewer.layers.iter().map(|l| l.cloud.len()).sum();
+            ui.checkbox(&mut self.bundle_points, format!("Include the points of every layer ({} points) and its pulses", count(points))).on_hover_text("The inputs themselves, with every attribute, so that the session can be repeated without the source files. Large clouds make a large bundle and take a while to write; without them the bundle names the source files with their size and date");
+            ui.label(format!("{} layers, {} steps, {} messages.", self.viewer.layers.len(), self.history.len(), self.log.len()));
+            ui.add_space(4.0);
+            if ui.add_enabled(!self.jobs.busy(), egui::Button::new("Choose a folder and export…")).on_disabled_hover_text("Wait for the running step to finish").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let bundle = self.bundle();
+                    self.jobs.push("Exporting debug bundle", move || crate::bundle::export(&bundle, &dir));
+                    self.show_bundle = false;
+                }
+            }
+        });
+        self.show_bundle = open && self.show_bundle;
     }
 
     /// Put the settings of every tool back to what the application starts with.
@@ -600,6 +679,7 @@ impl App {
             if done.cancelled {
                 self.workflow.clear();
                 self.note(false, format!("{} cancelled after {secs:.1} s", done.name));
+                self.record_step(&done.name, secs, false, true, "cancelled".into());
                 continue;
             }
             match done.result {
@@ -630,6 +710,7 @@ impl App {
                         self.chart = self.viewer.layer(id).map_or(0, |l| l.charts.len().saturating_sub(1));
                     }
                     self.note(false, format!("{note} ({secs:.1} s)"));
+                    self.record_step(&done.name, secs, true, false, note);
                     if let Some(id) = id {
                         self.selected = Some(id);
                         if new_layer {
@@ -665,6 +746,7 @@ impl App {
                 }
                 Err(e) => {
                     self.note(true, format!("{}: {e}", done.name));
+                    self.record_step(&done.name, secs, false, false, e);
                     // A failed step ends the workflows that were waiting on it.
                     self.workflow.clear();
                 }
@@ -737,8 +819,38 @@ impl App {
                     self.export_image();
                 }
                 ui.separator();
+                if ui.button("Export settings…").on_hover_text("The settings of every tool as a JSON file, under the library's own names: a parameter set to keep with the results, to share, or to use on another plot").clicked() {
+                    ui.close();
+                    self.export_settings();
+                }
+                if ui.button("Import settings…").on_hover_text("Take the settings of the tools from a file written by Export settings, or from the settings.json of a debug bundle").clicked() {
+                    ui.close();
+                    self.import_settings();
+                }
+                if ui.button("Export debug bundle…").on_hover_text("A folder with the steps that ran and their settings, the messages, the layers and their products, to look into a problem").clicked() {
+                    ui.close();
+                    self.show_bundle = true;
+                }
+                ui.separator();
                 if ui.button("Quit").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let (can_undo, can_redo) = self.selected_layer().map_or((false, false), |l| l.stem_edits());
+                let idle = !self.jobs.busy() && self.editing.is_none();
+                if ui.add_enabled(can_undo && idle, egui::Button::new("Undo").shortcut_text("Ctrl+Z")).on_hover_text("Take back the last tree, structure model or product added or removed by hand on the selected layer").clicked() {
+                    ui.close();
+                    self.stem_history(true);
+                }
+                if ui.add_enabled(can_redo && idle, egui::Button::new("Redo").shortcut_text("Ctrl+Shift+Z")).clicked() {
+                    ui.close();
+                    self.stem_history(false);
+                }
+                ui.separator();
+                if ui.add_enabled(self.product.is_some() && idle, egui::Button::new("Delete the selection").shortcut_text("Delete")).on_hover_text("The selected tree, its structure model, or the product chosen in the layer list").clicked() {
+                    ui.close();
+                    self.delete_selected();
                 }
             });
             ui.menu_button("View", |ui| {
@@ -872,7 +984,7 @@ impl App {
                         }
                         if product != Product::Points {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").on_hover_text("Remove this from the layer; the points and their attributes stay").clicked() {
+                                if ui.small_button("×").on_hover_text("Remove this from the layer; the points and their attributes stay. Ctrl+Z puts it back").clicked() {
                                     remove_product = Some((layer.id, product));
                                 }
                             });
@@ -885,11 +997,7 @@ impl App {
             self.choose_product(id, product);
         }
         if let Some((id, product)) = remove_product {
-            if product.costly() {
-                self.confirm = Some(ux::Confirm::RemoveProduct(id, product));
-            } else {
-                self.remove_product(id, product);
-            }
+            self.remove_product(id, product);
         }
         if touched {
             self.viewer.touch_bounds();
@@ -1742,6 +1850,7 @@ impl App {
         self.show_log = show_log;
         self.coreg_window(&ctx);
         self.rxp_window(&ctx);
+        self.bundle_window(&ctx);
         self.controls_window(&ctx);
         self.confirm_window(&ctx);
         let mut show_about = self.show_about;
@@ -1982,15 +2091,45 @@ mod tests {
         app.product = Some((id, Product::Points));
         app.delete_selected();
         assert!(app.confirm.is_none() && app.viewer.layer(id).unwrap().trees.len() == n);
-        app.product = Some((id, Product::Chart(0)));
+        // A whole product goes at the key too, and comes back: a chart to its place, and all
+        // the trees, where none is selected, with their crowns.
+        let titles = |app: &App| app.viewer.layer(id).unwrap().charts.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        let charts = titles(&app);
+        app.product = Some((id, Product::Chart(1)));
         app.delete_selected();
-        assert_eq!(app.confirm, Some(ux::Confirm::RemoveProduct(id, Product::Chart(0))), "a product is asked about first");
-        app.confirm = None;
+        assert_eq!(titles(&app).len(), charts.len() - 1);
+        app.stem_history(true);
+        assert_eq!(titles(&app), charts, "the chart is back where it was");
+        let crowns = app.viewer.layer(id).unwrap().crowns.len();
         app.viewer.layer_mut(id).unwrap().selected_tree = None;
         app.product = Some((id, Product::Stems));
         app.delete_selected();
-        assert!(app.confirm.is_some() && app.viewer.layer(id).unwrap().trees.len() == n, "all the trees are a product");
-        app.confirm = None;
+        assert!(app.viewer.layer(id).unwrap().trees.is_empty() && app.viewer.layer(id).unwrap().crowns.is_empty(), "all the trees are a product");
+        app.stem_history(true);
+        assert_eq!((app.viewer.layer(id).unwrap().trees.len(), app.viewer.layer(id).unwrap().crowns.len()), (n, crowns));
+        app.stem_history(false);
+        assert!(app.viewer.layer(id).unwrap().trees.is_empty());
+        app.stem_history(true);
+        // The models and the leaves are drawn again once they are back.
+        for product in [Product::Models, Product::Leaves, Product::Terrain] {
+            app.remove_product(id, product);
+        }
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.qsm.is_none() && l.leaves.is_none() && l.dtm.is_none() && l.qsm_gpu.is_empty() && l.leaves_gpu.is_empty());
+        for _ in 0..3 {
+            app.stem_history(true);
+        }
+        app.viewer.sync();
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.qsm.as_ref().is_some_and(|q| q.table.len() == n_models) && l.leaves.is_some() && l.dtm.is_some() && !l.qsm_gpu.is_empty() && !l.leaves_gpu.is_empty());
+        // A product made anew is not overwritten by one removed before it.
+        let terrain = app.viewer.layer(id).unwrap().dtm.clone();
+        app.remove_product(id, Product::Terrain);
+        let dtm = sylva_rs::Raster::filled(2, 2, 0.0, 0.0, 1.0, 0.0);
+        app.viewer.apply(Outcome::Update { layer: id, attrs: Vec::new(), colour_by: None, trees: None, dtm: Some(dtm), note: String::new() });
+        app.stem_history(true);
+        assert_eq!(app.viewer.layer(id).unwrap().dtm.as_ref().unwrap().nrows, 2, "the new terrain model stays");
+        app.viewer.layer_mut(id).unwrap().dtm = terrain;
 
         // Stems by hand. One is deleted, with its points let go and its model; picking a point
         // on its bark and adding a stem there finds it again, to within a centimetre or two.
@@ -2078,17 +2217,70 @@ mod tests {
         app.viewer.layer_mut(id).unwrap().set_shown(Product::Stems, true);
         app.viewer.layer_mut(id).unwrap().set_shown(Product::Terrain, false);
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
-        // A chart goes at once; the tree change is asked about first, as the costly ones are.
+        // A chart and the tree change go at once.
         app.remove_product(id, Product::Chart(0));
         assert_eq!(app.viewer.layer(id).unwrap().charts.len(), n_charts - 1);
-        assert!(Product::Change.costly() && !Product::Chart(0).costly());
-        app.confirm = Some(ux::Confirm::RemoveProduct(id, Product::Change));
-        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
-        assert!(app.confirm.is_some() && app.viewer.layer(id).unwrap().epochs.is_some(), "nothing goes before the answer");
-        app.confirm = None;
         app.remove_product(id, Product::Change);
         assert!(app.viewer.layer(id).unwrap().epochs.is_none() && !kinds(&app).contains(&Product::Change));
         assert!(app.viewer.layer_mut(id).unwrap().remove_product(Product::Points).is_none(), "the points are the layer");
+
+        // The settings as a parameter set: written out, changed, and taken up again.
+        app.params.segment.max_reach = 7.5;
+        app.params.voxels.params.lad = sylva_rs::voxel::Lad::Planophile;
+        let document = app.settings_document();
+        app.reset_tools();
+        assert_eq!(app.params.segment.max_reach, 0.0);
+        app.take_settings(&serde_json::from_str(&serde_json::to_string_pretty(&document).unwrap()).unwrap()).unwrap();
+        assert!(app.params.segment.max_reach == 7.5 && app.params.voxels.params.lad == sylva_rs::voxel::Lad::Planophile);
+        assert!(app.take_settings(&serde_json::json!({ "something": "else" })).is_err());
+        app.reset_tools();
+
+        // The steps that ran were noted, the first with the settings of every tool, and a
+        // later one with them again only where they had changed.
+        let steps: Vec<&str> = app.history.iter().map(|s| s.name.as_str()).collect();
+        for step in ["Ground and heights", "Detecting stems", "Segmenting trees", "Pruning trees", "Building structure models"] {
+            assert!(steps.contains(&step), "{step} is not in the history: {steps:?}");
+        }
+        assert!(app.history[0].settings.is_some() && app.history.iter().all(|s| s.ok && s.seconds >= 0.0));
+        assert!(app.history.iter().filter(|s| s.settings.is_some()).count() < app.history.len(), "unchanged settings are not repeated");
+
+        // A debug bundle of the session, with the points: every file it promises is there.
+        let dir = std::env::temp_dir().join(format!("sylva_gui_bundle_{}", std::process::id()));
+        app.bundle_points = true;
+        let Ok(Outcome::Note(note)) = crate::bundle::export(&app.bundle(), &dir) else { panic!("no bundle") };
+        assert!(note.contains("debug bundle") && !note.contains("could not"), "{note}");
+        for file in ["README.txt", "environment.json", "settings.json", "history.json", "messages.txt", "layers.json"] {
+            assert!(dir.join(file).is_file(), "{file} is missing");
+        }
+        assert!(!dir.join("problems.txt").exists());
+        let layers: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layers.json")).unwrap()).unwrap();
+        let layers = layers.as_array().unwrap();
+        assert_eq!(layers.len(), app.viewer.layers.len());
+        let plot = &layers[0];
+        let folder = dir.join(plot["folder"].as_str().unwrap());
+        for file in ["points.laz", "trees.csv", "terrain.tif", "models.csv", "leaves.obj"] {
+            assert!(folder.join(file).is_file(), "{file} is missing from the plot's folder");
+        }
+        assert!(folder.join("cylinders").is_dir() && std::fs::read_dir(folder.join("charts")).unwrap().count() >= 2);
+        assert_eq!(plot["points"].as_u64().unwrap() as usize, app.viewer.layers[0].cloud.len());
+        assert!(plot["attributes"].as_array().unwrap().iter().any(|a| a["name"] == "tree_id" && a["type"] == "int32"));
+        assert!(layers.iter().any(|l| l["written"].as_array().unwrap().iter().any(|w| w == "pulses.parquet")), "the pulses of the scan are in it");
+        assert!(layers.iter().any(|l| l["written"].as_array().unwrap().iter().any(|w| w == "images")));
+        let history: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("history.json")).unwrap()).unwrap();
+        assert_eq!(history.as_array().unwrap().len(), app.history.len());
+        assert!(history[0]["settings"]["tools"]["stems"]["min_slices"] == 5 && history[0]["outcome"] == "done");
+        // The settings of the bundle are a parameter set like any other.
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        app.take_settings(&stored).unwrap();
+        // Without the points the bundle names the sources and is small.
+        std::fs::remove_dir_all(&dir).unwrap();
+        app.bundle_points = false;
+        crate::bundle::export(&app.bundle(), &dir).unwrap();
+        assert!(!folder.join("points.laz").exists() && folder.join("trees.csv").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+        app.show_bundle = true;
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+        app.show_bundle = false;
 
         // Editing the segmentation by hand. The review opens on a tree with
         // its neighbours; a lasso over the whole view restricted to that tree

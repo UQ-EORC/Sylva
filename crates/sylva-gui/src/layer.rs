@@ -71,11 +71,6 @@ impl Product {
     pub fn drawn(self) -> bool {
         matches!(self, Product::Points | Product::Terrain | Product::Stems | Product::Models | Product::Leaves | Product::Survey)
     }
-
-    /// Slow to make again, so that removing it is worth a question.
-    pub fn costly(self) -> bool {
-        matches!(self, Product::Models | Product::Leaves | Product::Survey | Product::Change)
-    }
 }
 
 /// A tree taken out of a layer by hand, with what puts it back.
@@ -101,7 +96,37 @@ pub struct TakenModel {
     height: Option<f64>,
 }
 
-/// A stem added or deleted by hand, as the undo and redo lists hold it.
+/// A product removed from a layer, held so that it can be put back.
+#[derive(Debug, Clone)]
+pub enum Taken {
+    Terrain(Raster),
+    Stems { trees: Vec<Tree>, crowns: std::collections::BTreeMap<i64, [f64; 4]>, selected: Option<i64> },
+    Models(Box<crate::analysis::QsmSet>),
+    Leaves(Arc<sylva_rs::leaves::LeafMesh>),
+    Survey(Box<crate::survey::Survey>),
+    Change(Box<crate::epochs::EpochChange>),
+    /// A chart or an image, with its place among the others.
+    Chart(usize, crate::analysis::Chart),
+    Picture(usize, crate::pulses::Picture),
+}
+
+impl Taken {
+    /// The product this was, a chart or an image at the place it will return to.
+    fn product(&self) -> Product {
+        match self {
+            Taken::Terrain(_) => Product::Terrain,
+            Taken::Stems { .. } => Product::Stems,
+            Taken::Models(_) => Product::Models,
+            Taken::Leaves(_) => Product::Leaves,
+            Taken::Survey(_) => Product::Survey,
+            Taken::Change(_) => Product::Change,
+            Taken::Chart(k, _) => Product::Chart(*k),
+            Taken::Picture(k, _) => Product::Picture(*k),
+        }
+    }
+}
+
+/// A stem added or deleted by hand, or a product removed, as the undo and redo lists hold it.
 #[derive(Debug, Clone)]
 pub enum StemEdit {
     Added(Tree),
@@ -112,6 +137,10 @@ pub enum StemEdit {
     ModelDeleted(i64, Box<TakenModel>),
     /// In the redo list: the tree whose model to delete again.
     RedeleteModel(i64),
+    /// A whole product removed from the layer.
+    Removed(Box<Taken>),
+    /// In the redo list: the product to remove again.
+    Reremove(Product),
 }
 
 pub struct Layer {
@@ -690,7 +719,13 @@ impl Layer {
                 self.stem_redo.push(StemEdit::RedeleteModel(id));
                 Some(format!("Undone: the structure model of tree {id} is back"))
             }
-            StemEdit::Redelete(_) | StemEdit::RedeleteModel(_) => None,
+            StemEdit::Removed(taken) => {
+                let product = taken.product();
+                let what = self.put_product(*taken);
+                self.stem_redo.push(StemEdit::Reremove(product));
+                Some(format!("Undone: {what} back on the layer"))
+            }
+            StemEdit::Redelete(_) | StemEdit::RedeleteModel(_) | StemEdit::Reremove(_) => None,
         }
     }
 
@@ -713,50 +748,127 @@ impl Layer {
                 self.stem_undo.push(StemEdit::ModelDeleted(id, Box::new(model)));
                 Some(format!("Redone: the structure model of tree {id} deleted"))
             }
-            StemEdit::Deleted(_) | StemEdit::ModelDeleted(..) => None,
+            StemEdit::Reremove(product) => {
+                let (taken, what) = self.take_product(product)?;
+                self.stem_undo.push(StemEdit::Removed(Box::new(taken)));
+                Some(format!("Redone: {what} removed"))
+            }
+            StemEdit::Deleted(_) | StemEdit::ModelDeleted(..) | StemEdit::Removed(_) => None,
         }
     }
 
-    /// Forget the stem edits: the trees or their labels were made anew, and
-    /// what was recorded no longer fits them.
+    /// Forget the edits of the trees: they or their labels were made anew,
+    /// and what was recorded no longer fits them. Products removed that do
+    /// not rest on the trees can still be put back.
     pub fn forget_stem_edits(&mut self) {
-        self.stem_undo.clear();
+        let rests_on_trees = |e: &StemEdit| !matches!(e, StemEdit::Removed(t) if !matches!(t.product(), Product::Stems | Product::Models | Product::Leaves | Product::Change));
+        self.stem_undo.retain(|e| !rests_on_trees(e));
         self.stem_redo.clear();
     }
 
     /// Remove a product; what was removed, for the log, or None where the
     /// layer does not hold it. The points are the layer itself and stay, as
-    /// do the attributes a step wrote to them (`height`, `tree_id`).
+    /// do the attributes a step wrote to them (`height`, `tree_id`). The
+    /// removal can be undone.
     pub fn remove_product(&mut self, product: Product) -> Option<String> {
-        let removed = match product {
+        let (taken, what) = self.take_product(product)?;
+        self.stem_undo.push(StemEdit::Removed(Box::new(taken)));
+        self.stem_redo.clear();
+        Some(what)
+    }
+
+    /// Take a product out of the layer, with what it was called for the log.
+    fn take_product(&mut self, product: Product) -> Option<(Taken, String)> {
+        let taken = match product {
             Product::Points => return None,
-            Product::Terrain => self.dtm.take().map(|_| "the terrain model".to_string()),
+            Product::Terrain => self.dtm.take().map(|dtm| (Taken::Terrain(dtm), "the terrain model".to_string())),
             Product::Stems if !self.trees.is_empty() => {
-                self.forget_stem_edits();
                 let n = self.trees.len();
-                self.trees.clear();
-                self.crowns.clear();
-                self.selected_tree = None;
-                Some(format!("{n} trees"))
+                let taken = Taken::Stems { trees: std::mem::take(&mut self.trees), crowns: std::mem::take(&mut self.crowns), selected: self.selected_tree.take() };
+                Some((taken, format!("{n} trees")))
             }
             Product::Stems => None,
             Product::Models => self.qsm.take().map(|set| {
                 self.qsm_gpu.clear();
-                format!("{} structure models", set.models.models.len())
+                let what = format!("{} structure models", set.models.models.len());
+                (Taken::Models(set), what)
             }),
             Product::Leaves => self.leaves.take().map(|mesh| {
                 self.leaves_gpu.clear();
-                format!("{} leaves", mesh.n_leaves())
+                let what = format!("{} leaves", mesh.n_leaves());
+                (Taken::Leaves(mesh), what)
             }),
-            Product::Survey => self.survey.take().map(|_| "the coregistration".to_string()),
-            Product::Change => self.epochs.take().map(|_| "the tree change".to_string()),
-            Product::Chart(k) => (k < self.charts.len()).then(|| format!("the chart '{}'", self.charts.remove(k).title)),
-            Product::Picture(k) => (k < self.pictures.len()).then(|| format!("the image '{}'", self.pictures.remove(k).title)),
+            Product::Survey => self.survey.take().map(|survey| (Taken::Survey(survey), "the coregistration".to_string())),
+            Product::Change => self.epochs.take().map(|change| (Taken::Change(change), "the tree change".to_string())),
+            Product::Chart(k) => (k < self.charts.len()).then(|| {
+                let chart = self.charts.remove(k);
+                let what = format!("the chart '{}'", chart.title);
+                (Taken::Chart(k, chart), what)
+            }),
+            Product::Picture(k) => (k < self.pictures.len()).then(|| {
+                let picture = self.pictures.remove(k);
+                let what = format!("the image '{}'", picture.title);
+                (Taken::Picture(k, picture), what)
+            }),
         };
-        if removed.is_some() {
+        if taken.is_some() {
             self.overlay_stale = true;
         }
-        removed
+        taken
+    }
+
+    /// Put back a product that was taken out; what it is called, for the log.
+    fn put_product(&mut self, taken: Taken) -> String {
+        self.overlay_stale = true;
+        match taken {
+            Taken::Terrain(dtm) => {
+                self.dtm = Some(dtm);
+                "the terrain model".into()
+            }
+            Taken::Stems { trees, crowns, selected } => {
+                let n = trees.len();
+                (self.trees, self.crowns, self.selected_tree) = (trees, crowns, selected);
+                format!("{n} trees")
+            }
+            Taken::Models(set) => {
+                let n = set.models.models.len();
+                self.qsm = Some(set);
+                self.qsm_stale = true;
+                format!("{n} structure models")
+            }
+            Taken::Leaves(mesh) => {
+                let n = mesh.n_leaves();
+                self.leaves = Some(mesh);
+                self.leaves_stale = true;
+                format!("{n} leaves")
+            }
+            Taken::Survey(survey) => {
+                self.survey = Some(survey);
+                "the coregistration".into()
+            }
+            Taken::Change(change) => {
+                self.epochs = Some(change);
+                "the tree change".into()
+            }
+            Taken::Chart(k, chart) => {
+                let what = format!("the chart '{}'", chart.title);
+                self.charts.insert(k.min(self.charts.len()), chart);
+                what
+            }
+            Taken::Picture(k, picture) => {
+                let what = format!("the image '{}'", picture.title);
+                self.pictures.insert(k.min(self.pictures.len()), picture);
+                what
+            }
+        }
+    }
+
+    /// A tool made a product anew: one of its kind that was removed before
+    /// is not put back over it, so its removal can no longer be undone.
+    pub fn forget_removed(&mut self, product: Product) {
+        let same = |p: Product| std::mem::discriminant(&p) == std::mem::discriminant(&product);
+        self.stem_undo.retain(|e| !matches!(e, StemEdit::Removed(t) if same(t.product())));
+        self.stem_redo.retain(|e| !matches!(e, StemEdit::Reremove(p) if same(*p)));
     }
 }
 

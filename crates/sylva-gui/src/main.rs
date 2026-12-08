@@ -6,6 +6,7 @@
 
 mod analysis;
 mod app;
+mod bundle;
 mod camera;
 mod colour;
 mod epochs;

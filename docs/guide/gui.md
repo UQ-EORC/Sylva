@@ -29,8 +29,7 @@ Files can also be opened from the File menu or dropped on the window.
   in the view (the terrain model, drawn as a net of lines, starts hidden); a
   click on its name selects the layer and turns the results panel to it; its
   cross removes it. Removing a product leaves the points and the attributes
-  written to them (`height`, `tree_id`, `wood`) as they are, and asks first
-  where the product takes long to make again.
+  written to them (`height`, `tree_id`, `wood`) as they are.
   A click in the view takes whatever is drawn under it and nearest the eye:
   a point (its coordinates and attributes are shown, and its tree selected;
   before the trees are segmented, a point on a stem selects that stem),
@@ -41,9 +40,11 @@ Files can also be opened from the File menu or dropped on the window.
   the status bar, with its fitness and residual).
   Hide the points of a layer to reach what lies within them.
   `Delete` deletes what is selected: the tree where the trees are chosen,
-  its structure model alone where the models are (both come back with
-  `Ctrl+Z`), and otherwise the product chosen in the list, after a question.
-  The points of a layer are removed only with the layer.
+  its structure model alone where the models are, and otherwise the product
+  chosen in the list. Whatever is removed this way or with a cross comes
+  back with `Ctrl+Z` (*Edit > Undo*), on the layer that is selected, until a
+  tool makes that product anew. The points of a layer are removed only with
+  the layer.
 - **Appearance and display** (left): colour by elevation, RGB or any
   attribute, as a colour ramp with a range or as labels (tree ids, classes);
   point size, eye-dome lighting and background.
@@ -118,7 +119,9 @@ Hovering over a name gives what the library says of it. A value the library
 leaves unset reads *not set* and takes a box or a button to give; *Reset*
 puts the settings of that tool back to what the application starts with. The
 settings of the tools are remembered from one run to the next; *View > Reset
-all tool settings* puts them all back. Where a circle is cropped, where a
+all tool settings* puts them all back. *File > Export settings* writes
+them as a JSON file, a parameter set to keep with the results or to use on
+another plot, and *Import settings* reads one back. Where a circle is cropped, where a
 scanner stands and the matrix of a scan belong to the data in hand and are
 not carried over.
 
@@ -161,6 +164,28 @@ models as GeoTIFF or ASCII grids; the view as a PNG.
 A cloud larger than the display budget (20 million points a layer by
 default, set under *Display*) is thinned at random for display only:
 processing always uses every point.
+
+## Debug bundle
+
+*File > Export debug bundle* writes a folder that describes the session, to
+look into a problem or to send with a report:
+
+| File | Holds |
+|---|---|
+| `environment.json` | the program version, the machine and the command line |
+| `settings.json` | the settings of every tool as they stood; *Import settings* reads it |
+| `history.json` | every step that ran, in order: when it finished, how long it took, its message or error, and the settings of the tools where they had changed since the step before |
+| `messages.txt` | the messages of the session; errors begin with `!` |
+| `layers.json` | every layer: its source file with its size and date, its points, bounds and attributes, and what was written for it |
+| `NN_<layer>/` | the products of the layer: `trees.csv`, `terrain.tif`, `models.csv` and `cylinders/`, `leaves.obj`, `charts/`, `images/`, `coregistration/`, `tree_change/`, `voxels.vox` |
+| `problems.txt` | what could not be written, if anything |
+
+With *Include the points* ticked, each layer's folder also holds its points
+with every attribute (`points.laz`) and its pulses (`pulses.parquet`), so
+that the session can be repeated without the source files; large clouds make
+a large bundle. The settings in the history are those in force when a step
+finished, which differ from those it started under only if they were changed
+while it ran.
 
 ## Editing the segmentation
 
