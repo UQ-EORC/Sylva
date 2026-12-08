@@ -1429,6 +1429,13 @@ impl App {
                 let tree = self.viewer.layer(p.layer).and_then(|l| l.cloud.attr("tree_id").map(|a| a.get_f64(p.index) as i64)).filter(|t| *t > 0);
                 if let Some(tree_id) = tree {
                     self.select_tree(p.layer, tree_id, false);
+                } else if let Some(tree_id) = self.viewer.layer(p.layer).and_then(|l| l.stem_at_point(p.point)) {
+                    // No label on the point: before the trees are segmented a stem is taken by
+                    // the points on it, which lie in front of its ring and its line. The stems
+                    // are what is chosen then, so that Delete removes a false one.
+                    self.select_tree(p.layer, tree_id, false);
+                    self.product = Some((p.layer, Product::Stems));
+                    self.tab = Tab::Trees;
                 }
                 self.pick = Some(p);
             }
@@ -1918,6 +1925,39 @@ mod tests {
         assert_eq!(app.viewer.layer(id).unwrap().selected_tree, Some(tree.tree_id), "a point of the stem selects its tree");
         app.viewer.fit();
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+
+        // Before the trees are segmented a stem is taken by a point on it: the same cloud with
+        // its stems and no tree labels. The click selects the stem, and Delete removes it.
+        {
+            let (mut bare, trees) = {
+                let l = app.viewer.layer(id).unwrap();
+                ((*l.cloud).clone(), l.trees.clone())
+            };
+            bare.attrs.remove("tree_id");
+            let unsegmented = app.viewer.add_layer("unsegmented".into(), None, bare);
+            app.viewer.layer_mut(unsegmented).unwrap().trees = trees;
+            app.viewer.layer_mut(id).unwrap().visible = false;
+            aim(&mut app, 1.3);
+            let hit = app.viewer.pick_any(centre, size, 8.0);
+            assert!(matches!(&hit, Some(Target::Point(p)) if p.layer == unsegmented), "{hit:?}");
+            app.click_target(hit);
+            assert_eq!(app.viewer.layer(unsegmented).unwrap().selected_tree, Some(tree.tree_id), "the stem under the point is selected");
+            assert!(app.product == Some((unsegmented, Product::Stems)) && app.tab == Tab::Trees && app.pick.is_some());
+            let n = app.viewer.layer(unsegmented).unwrap().trees.len();
+            app.delete_selected();
+            assert_eq!(app.viewer.layer(unsegmented).unwrap().trees.len(), n - 1);
+            app.selected = Some(unsegmented);
+            app.stem_history(true);
+            assert_eq!(app.viewer.layer(unsegmented).unwrap().trees.len(), n);
+            // A point away from every stem selects none.
+            let l = app.viewer.layer(unsegmented).unwrap();
+            assert_eq!(l.stem_at_point([tree.x + 0.5 * tree.dbh + 0.5, tree.y, 1.3]), None);
+            assert_eq!(l.stem_at_point([tree.x + 0.5 * tree.dbh + 0.05, tree.y, 1.3]), Some(tree.tree_id));
+            app.remove_layer(unsegmented);
+            app.viewer.layer_mut(id).unwrap().visible = true;
+            app.selected = Some(id);
+            app.pick = None;
+        }
 
         // The Delete key takes what is selected. With the models chosen and a tree selected, the
         // model of that tree alone; with the trees chosen, the tree; both come back with Ctrl+Z.

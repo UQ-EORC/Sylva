@@ -508,6 +508,24 @@ impl Layer {
         }
     }
 
+    /// The stem a point lies on, for a point that carries no tree label (the
+    /// trees are not segmented yet, or the point was left unassigned): the
+    /// stem whose circle the point is nearest, if it is within the circle or
+    /// a hand's breadth outside it. A stem's circle is known at breast height
+    /// only, so a point high in a crown that stands over a stem is taken too.
+    pub fn stem_at_point(&self, point: [f64; 3]) -> Option<i64> {
+        const MARGIN: f64 = 0.1;
+        self.trees
+            .iter()
+            .filter_map(|t| {
+                let from_axis = (point[0] - t.x).hypot(point[1] - t.y);
+                let radius = if t.dbh.is_finite() { 0.5 * t.dbh } else { 0.0 };
+                (from_axis <= radius + MARGIN).then_some((from_axis - radius, t.tree_id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
     /// Add a stem made by hand; it is the selected tree afterwards.
     pub fn add_tree(&mut self, tree: Tree) {
         self.stem_undo.push(StemEdit::Added(tree.clone()));

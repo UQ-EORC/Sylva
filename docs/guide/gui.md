@@ -32,7 +32,8 @@ Files can also be opened from the File menu or dropped on the window.
   written to them (`height`, `tree_id`, `wood`) as they are, and asks first
   where the product takes long to make again.
   A click in the view takes whatever is drawn under it and nearest the eye:
-  a point (its coordinates and attributes are shown, and its tree selected),
+  a point (its coordinates and attributes are shown, and its tree selected;
+  before the trees are segmented, a point on a stem selects that stem),
   a stem or a structure model (its tree is selected, in the view, where its
   model takes the colour of the selection, and in the table), a leaf, a scan
   position or a line of the terrain net (that product of its layer is
