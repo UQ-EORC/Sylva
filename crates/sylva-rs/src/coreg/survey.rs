@@ -1105,6 +1105,8 @@ pub fn load_transforms(path: &Path) -> Result<Vec<(String, Vec<Vec<f64>>)>> {
 /// merged cloud are thinned to one point per voxel (the first). The reading
 /// filters of `cfg` apply, but not `max_points_per_scan`: that cap is for
 /// preparing a scan, and the merged cloud holds every point that passes.
+/// An `.rxp` scan is read with the multiple-time-around resolution of
+/// `cfg.reading.merged_mta`, not that of the registration.
 pub fn merge_clouds(inputs: &[ScanInput], poses: &[Mat4], levellings: &[Mat4], registered: &[bool], only_registered: bool, voxel: Option<f64>, cfg: &CoregConfig) -> std::result::Result<PointCloud, PrepareError> {
     let voxel = voxel.filter(|&v| v != 0.0);
     if let Some(v) = voxel {
@@ -1112,7 +1114,8 @@ pub fn merge_clouds(inputs: &[ScanInput], poses: &[Mat4], levellings: &[Mat4], r
             return Err(Error::invalid("voxel size must be positive").into());
         }
     }
-    let uncapped = CoregConfig { max_points_per_scan: 0, ..cfg.clone() };
+    let mut uncapped = CoregConfig { max_points_per_scan: 0, ..cfg.clone() };
+    uncapped.reading.mta = uncapped.reading.merged_mta.clone();
     let cfg = &uncapped;
     let mut xyz: Vec<Point> = Vec::new();
     let mut ids: Vec<i32> = Vec::new();

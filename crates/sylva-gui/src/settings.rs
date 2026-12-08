@@ -986,7 +986,7 @@ pub fn icp_config(ui: &mut egui::Ui, p: &mut sylva_rs::coreg::icp::IcpConfig) {
 
 /// Every setting of [`sylva_rs::coreg::pipeline::ReadingOptions`].
 pub fn reading_options(ui: &mut egui::Ui, p: &mut sylva_rs::coreg::pipeline::ReadingOptions) {
-    let sylva_rs::coreg::pipeline::ReadingOptions { library, drop_pseudo_echoes, echoes, stride, shot_stride, bounds, any } = p;
+    let sylva_rs::coreg::pipeline::ReadingOptions { library, drop_pseudo_echoes, echoes, stride, shot_stride, bounds, any, mta, merged_mta } = p;
     egui::Grid::new("all reading_options").num_columns(2).show(ui, |ui| {
         row(ui, "library", "RiVLib directory or library file to load for .rxp; None finds it the usual way.", library);
         row(ui, "drop_pseudo_echoes", "Drop RiVLib's pseudo echoes (flag bit 4) when reading .rxp.", drop_pseudo_echoes);
@@ -995,6 +995,8 @@ pub fn reading_options(ui: &mut egui::Ui, p: &mut sylva_rs::coreg::pipeline::Rea
         row(ui, "shot_stride", "Keep every shot_stride-th laser pulse with all its echoes (1 = all).", shot_stride);
         row(ui, "bounds", "(min, max) of range (m, from the scanner), deviation, reflectance and amplitude, in that order; None leaves a side open.", bounds);
         row(ui, "any", "Whether any option was given (a reason then says \"after filtering\").", any);
+        row(ui, "mta", "Multiple-time-around resolution of .rxp while the scans are registered. Off by default: late echoes are then placed too near the scanner, as a shell of noise, but the reading is fast and the registration uses stems and terrain, which that noise does not reach.", mta);
+        row(ui, "merged_mta", "The same for the scans read into the merged cloud. Resolved by default where the RiVLib shim is found, so that the cloud that is kept carries no multiple-time-around noise.", merged_mta);
     });
 }
 

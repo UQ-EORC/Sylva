@@ -209,6 +209,16 @@ fn reading(d: &Bound<'_, PyDict>) -> PyResult<cp::ReadingOptions> {
     if let Some(v) = opt::<usize>(d, "shot_stride")? {
         o.shot_stride = v;
     }
+    for (key, mode) in [("mta", &mut o.mta), ("merged_mta", &mut o.merged_mta)] {
+        if let Some(v) = opt::<String>(d, key)? {
+            *mode = match v.as_str() {
+                "auto" => sylva_rs::io::rxp_mta::MtaMode::Auto,
+                "off" => sylva_rs::io::rxp_mta::MtaMode::Off,
+                "on" => sylva_rs::io::rxp_mta::MtaMode::On,
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("{key} must be \"auto\", \"off\" or \"on\", not {other:?}"))),
+            };
+        }
+    }
     for (g, name) in cp::GATES.iter().enumerate() {
         o.bounds[g] = (opt(d, &format!("min_{name}"))?, opt(d, &format!("max_{name}"))?);
     }

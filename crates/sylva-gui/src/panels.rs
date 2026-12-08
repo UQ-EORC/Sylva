@@ -54,9 +54,12 @@ impl App {
             if settings::section(ui, "models", |ui| settings::plot_params(ui, &mut p.plot)) {
                 p.plot = Default::default();
             }
-            if ui.add_enabled(idle, egui::Button::new("Build structure models")).clicked() {
-                step = Some(Next::Qsm);
-            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle, egui::Button::new("Build structure models")).clicked() {
+                    step = Some(Next::Qsm);
+                }
+                super::command_button(ui, &mut self.copy_command, super::commands::Tool::Qsm);
+            });
             ui.separator();
             let (has_models, has_wood, leaves) = self.viewer.layer(id).map_or((false, false, None), |l| (l.qsm.is_some(), l.cloud.attr("wood").is_some(), l.leaves.clone()));
             let p = &mut self.params.leaves;
@@ -138,6 +141,7 @@ impl App {
                         if ui.add_enabled(idle, egui::Button::new("Ray-traced voxels")).on_hover_text("Path lengths and plant area density per voxel; the sampled voxels become a layer").clicked() {
                             step = Some(Next::Voxels);
                         }
+                        super::command_button(ui, &mut self.copy_command, super::commands::Tool::Voxels);
                     });
                     if settings::section(ui, "voxels", |ui| settings::voxel_settings(ui, &mut p.voxels)) {
                         p.voxels = Default::default();
@@ -206,6 +210,7 @@ impl App {
                 if ui.add_enabled(idle && has_height, egui::Button::new("Plant area profile")).on_disabled_hover_text("Needs heights: run Ground and heights first").clicked() {
                     step = Some(Next::Pad);
                 }
+                super::command_button(ui, &mut self.copy_command, super::commands::Tool::Pad);
             });
             if ui.add_enabled(idle && has_height && segmented, egui::Button::new("Crown metrics")).on_disabled_hover_text("Needs segmented trees").on_hover_text("Crown area, width and base height, added to the tree table").clicked() {
                 step = Some(Next::Crowns);
@@ -419,9 +424,14 @@ impl App {
                 p.config = survey::Settings::default().config;
             }
             ui.add_space(4.0);
-            if ui.add_enabled(source.as_ref().is_some_and(|s| s.len() >= 2) && !self.jobs.busy(), egui::Button::new("Coregister")).clicked() {
-                self.run_survey();
-            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(source.as_ref().is_some_and(|s| s.len() >= 2) && !self.jobs.busy(), egui::Button::new("Coregister")).clicked() {
+                    self.run_survey();
+                }
+                if ui.small_button("Command").on_hover_text("Copy the sylva command that coregisters these scans with these settings. Settings the command line cannot carry are listed with it").clicked() {
+                    self.copy_coreg = true;
+                }
+            });
         });
         self.show_coreg = open && self.show_coreg;
     }

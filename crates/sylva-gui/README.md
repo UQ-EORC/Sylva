@@ -62,6 +62,15 @@ sylva-gui --demo                                   # a small synthetic plot
   recruits, increments with their uncertainty, the plot summary) and of
   the structure models; a self-contained HTML report of a coregistration.
 - **Scan quality**: range noise and the offset of each scan, from the stems.
+- **Batch jobs**: the same steps on many files, one after another, each
+  read, processed, written and closed before the next; a batch is saved
+  with its settings as one file, run with `--batch`, or copied as a shell
+  script of `sylva` commands.
+- **Commands**: a *Command* button on each tool that has one copies the
+  `sylva` command that does the same with the settings in use, and says
+  which settings the command line cannot carry.
+- **Cropping to a shape**: a box whose faces are dragged in the view, or a
+  polygon drawn over it, keeping what is inside or what is outside.
 - **Cleaning**: voxel and random subsampling; outlier removal; cropping to a
   circle; filtering by an attribute expression.
 - **Results**: tables that can be ordered and exported as CSV; charts with

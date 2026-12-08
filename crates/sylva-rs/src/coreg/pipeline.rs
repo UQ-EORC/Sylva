@@ -141,11 +141,22 @@ pub struct ReadingOptions {
     pub bounds: [(Option<f64>, Option<f64>); 4],
     /// Whether any option was given (a reason then says "after filtering").
     pub any: bool,
+    /// Multiple-time-around resolution of `.rxp` while the scans are
+    /// registered. Off by default: echoes of a pulse that return after the
+    /// next one has left are then placed too near the scanner, as a shell of
+    /// noise, but the reading is fast and the registration uses stems and
+    /// terrain, which that noise does not reach.
+    pub mta: crate::io::rxp_mta::MtaMode,
+    /// The same for the scans read into the merged cloud
+    /// ([`crate::coreg::survey::merge_clouds`]). Resolved by default where
+    /// the RiVLib shim is found, as a scan read on its own is, so that the
+    /// cloud that is kept carries no multiple-time-around noise.
+    pub merged_mta: crate::io::rxp_mta::MtaMode,
 }
 
 impl Default for ReadingOptions {
     fn default() -> Self {
-        ReadingOptions { library: None, drop_pseudo_echoes: true, echoes: "all".into(), stride: 1, shot_stride: 1, bounds: [(None, None); 4], any: false }
+        ReadingOptions { library: None, drop_pseudo_echoes: true, echoes: "all".into(), stride: 1, shot_stride: 1, bounds: [(None, None); 4], any: false, mta: crate::io::rxp_mta::MtaMode::Off, merged_mta: crate::io::rxp_mta::MtaMode::Auto }
     }
 }
 
@@ -545,8 +556,9 @@ pub fn read_scan(path: &Path, cfg: &CoregConfig) -> std::result::Result<Vec<Poin
     let cloud = if is_rxp {
         let o = &cfg.reading;
         let opts = crate::io::riegl::RxpOptions { library: o.library.clone(), drop_pseudo_echoes: o.drop_pseudo_echoes, min_range: 0.0, max_range: f64::INFINITY, stride: o.stride.max(1), shot_stride: o.shot_stride.max(1), max_points: None, echoes: o.echoes.clone(),
-            // coregistration reads many scans thinned by stride; plain zone-1 reading keeps it fast
-            mta: crate::io::rxp_mta::MtaOptions { mode: crate::io::rxp_mta::MtaMode::Off, ..Default::default() }, ..Default::default() };
+            // Registration reads many scans thinned by stride, and plain zone-1 reading keeps that
+            // fast; the merged cloud asks for resolution (`ReadingOptions::merged_mta`).
+            mta: crate::io::rxp_mta::MtaOptions { mode: o.mta.clone(), ..Default::default() }, ..Default::default() };
         crate::io::riegl::read_rxp(path, &opts)?
     } else {
         crate::io::read(path)?

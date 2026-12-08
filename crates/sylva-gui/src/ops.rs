@@ -146,6 +146,37 @@ pub fn crop_cylinder(name: &str, cloud: &PointCloud, centre: [f64; 2], radius: f
     derived(name, &format!("r {radius} m"), filters::crop_cylinder(cloud, centre[0], centre[1], radius, z.0.unwrap_or(f64::NEG_INFINITY), z.1.unwrap_or(f64::INFINITY)), cloud.len())
 }
 
+/// Keep the points inside the box from `min` to `max`, or with `outside` those not in it.
+pub fn crop_box(name: &str, cloud: &PointCloud, min: [f64; 3], max: [f64; 3], outside: bool) -> OpResult {
+    if (0..3).any(|k| !min[k].is_finite() || !max[k].is_finite() || min[k] > max[k]) {
+        return Err(format!("the box must run from a lower to a higher corner; got {min:?} to {max:?}"));
+    }
+    let mask: Vec<bool> = filters::crop_box_mask(&cloud.xyz, min, max).into_iter().map(|m| m != outside).collect();
+    derived(name, if outside { "outside box" } else { "box" }, cloud.filter(&mask), cloud.len())
+}
+
+/// Keep the points that lie behind a polygon drawn over a view: those whose
+/// place on screen, under `view_proj` in a view `size` wide and high, falls
+/// inside `polygon` (in the units of `size`), whatever their depth. With
+/// `outside`, the points that do not. `origin` is what the view subtracts
+/// from the coordinates.
+pub fn crop_polygon(name: &str, cloud: &PointCloud, origin: [f64; 3], view_proj: &crate::camera::Mat4, size: [f32; 2], polygon: &[[f32; 2]], outside: bool) -> OpResult {
+    use rayon::prelude::*;
+    if polygon.len() < 3 {
+        return Err("a polygon needs at least three corners".into());
+    }
+    let mask: Vec<bool> = cloud
+        .xyz
+        .par_iter()
+        .map(|p| {
+            let c = crate::camera::project(view_proj, [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32]);
+            let inside = c[3] > 0.0 && crate::segedit::point_in_polygon([(c[0] / c[3] * 0.5 + 0.5) * size[0], (0.5 - c[1] / c[3] * 0.5) * size[1]], polygon);
+            inside != outside
+        })
+        .collect();
+    derived(name, if outside { "outside polygon" } else { "polygon" }, cloud.filter(&mask), cloud.len())
+}
+
 /// Keep the points an attribute expression holds for, e.g. `height > 2 & classification != 2`.
 pub fn filter_expression(name: &str, cloud: &PointCloud, expression: &str) -> OpResult {
     let expr = Expr::parse(expression).map_err(err)?;
@@ -344,6 +375,56 @@ pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grid of points a metre apart on the ground, 0..10 in x and y, at heights 0 and 5.
+    fn lattice() -> PointCloud {
+        let mut xyz = Vec::new();
+        for x in 0..10 {
+            for y in 0..10 {
+                for z in [0.0, 5.0] {
+                    xyz.push([x as f64, y as f64, z]);
+                }
+            }
+        }
+        PointCloud::new(xyz)
+    }
+
+    fn points(outcome: OpResult) -> Vec<[f64; 3]> {
+        match outcome.unwrap() {
+            Outcome::Layer { cloud, .. } => cloud.xyz.clone(),
+            _ => panic!("a crop makes a layer"),
+        }
+    }
+
+    #[test]
+    fn a_box_keeps_what_is_inside_or_what_is_outside() {
+        let cloud = lattice();
+        let inside = points(crop_box("plot", &cloud, [1.5, 1.5, -1.0], [4.5, 3.5, 1.0], false));
+        assert_eq!(inside.len(), 3 * 2);
+        assert!(inside.iter().all(|p| p[2] == 0.0 && (2.0..=4.0).contains(&p[0]) && (2.0..=3.0).contains(&p[1])));
+        let outside = points(crop_box("plot", &cloud, [1.5, 1.5, -1.0], [4.5, 3.5, 1.0], true));
+        assert_eq!(outside.len(), 200 - 6);
+        assert!(crop_box("plot", &cloud, [2.0, 0.0, 0.0], [1.0, 1.0, 1.0], false).is_err());
+    }
+
+    #[test]
+    fn a_polygon_keeps_everything_behind_it() {
+        let cloud = lattice();
+        // Seen from straight above, a triangle drawn over the plot is a triangle on the ground.
+        let mut camera = crate::camera::Camera { ortho: true, ..Default::default() };
+        camera.top();
+        camera.fit([0.0, 0.0, 0.0], [9.0, 9.0, 5.0]);
+        let size = [800.0, 800.0];
+        let px = |p: [f32; 3]| camera.to_screen(p, size).unwrap().0;
+        let polygon = [px([-0.5, -0.5, 0.0]), px([4.6, -0.5, 0.0]), px([-0.5, 4.6, 0.0])];
+        let vp = camera.view(1.0).view_proj;
+        let inside = points(crop_polygon("plot", &cloud, [0.0; 3], &vp, size, &polygon, false));
+        assert!(!inside.is_empty() && inside.iter().all(|p| p[0] + p[1] < 4.01), "{inside:?}");
+        assert_eq!(inside.len(), 2 * (5 + 4 + 3 + 2 + 1), "both heights of every point under the triangle");
+        let outside = points(crop_polygon("plot", &cloud, [0.0; 3], &vp, size, &polygon, true));
+        assert_eq!(inside.len() + outside.len(), 200);
+        assert!(crop_polygon("plot", &cloud, [0.0; 3], &vp, size, &polygon[..2], false).is_err());
+    }
 
     fn plot() -> PointCloud {
         match synthetic_plot().unwrap() {

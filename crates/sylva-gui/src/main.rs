@@ -84,6 +84,9 @@ struct Args {
     /// Coregister the scans of this RiSCAN PRO project or scanner .PROJ folder at the start.
     #[arg(long, value_name = "FOLDER")]
     survey: Option<PathBuf>,
+    /// Run the batch of this file (written by Batch jobs, Save batch) at the start, under the settings saved with it. With --snapshot it runs without a window.
+    #[arg(long, value_name = "JSON")]
+    batch: Option<PathBuf>,
     /// Draw the scene to this PNG file and exit, without opening a window.
     #[arg(long, value_name = "PNG")]
     render: Option<PathBuf>,
@@ -111,6 +114,9 @@ struct Args {
     /// Open the segmentation editor on the first layer in the snapshot.
     #[arg(long, hide = true)]
     edit: bool,
+    /// Show a tool in the snapshot: "batch" or "crop-box".
+    #[arg(long, hide = true)]
+    show: Option<String>,
     /// Results tab to show in the snapshot: trees, models, charts or survey.
     #[arg(long, hide = true)]
     tab: Option<String>,
@@ -333,7 +339,7 @@ fn window(args: &Args) -> Result<(), String> {
         ..Default::default()
     };
     let rxp = args.rxp()?;
-    let (files, start, view, survey) = (args.files.clone(), args.start(), args.view_options(), args.survey.clone());
+    let (files, start, view, survey, batch) = (args.files.clone(), args.start(), args.view_options(), args.survey.clone(), args.batch.clone());
     eframe::run_native(
         "Sylva",
         options,
@@ -353,6 +359,10 @@ fn window(args: &Args) -> Result<(), String> {
             }
             if let Some(dir) = &survey {
                 app.coregister_project(dir);
+            }
+            // After what the last run left, so that the batch runs under its own settings.
+            if let Some(file) = &batch {
+                app.run_batch_file(file);
             }
             Ok(Box::new(Window { app }))
         }),
@@ -381,6 +391,9 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
     if let Some(dir) = &args.survey {
         app.coregister_project(dir);
     }
+    if let Some(file) = &args.batch {
+        app.run_batch_file(file);
+    }
     if let Some(tab) = &args.tab {
         app.show_tab(tab);
     }
@@ -400,6 +413,7 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
     let mut output = frame(&mut app);
     let mut settled = 0;
     let mut edited = !args.edit;
+    let mut shown = args.show.is_none();
     while settled < 4 {
         if app.busy() {
             settled = 0;
@@ -412,6 +426,11 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
             if let Some(id) = app.viewer.layers.first().map(|l| l.id) {
                 app.start_editing(id);
             }
+            settled = 0;
+        }
+        if settled == 2 && !shown {
+            shown = true;
+            app.show_tool(args.show.as_deref().unwrap_or_default());
             settled = 0;
         }
         output = frame(&mut app);

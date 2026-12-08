@@ -35,6 +35,15 @@ mod editor;
 #[path = "ux.rs"]
 mod ux;
 
+#[path = "crop.rs"]
+mod crop;
+
+#[path = "commands.rs"]
+mod commands;
+
+#[path = "batch.rs"]
+mod batch;
+
 /// Points drawn while the camera moves; the full cloud follows when it rests.
 const MOVING_POINTS: usize = 4_000_000;
 
@@ -193,6 +202,7 @@ enum Next {
     Gap,
     Hemi,
     Voxels,
+    Understorey,
 }
 
 /// What the lower panel shows.
@@ -294,6 +304,19 @@ pub struct App {
     cluster_chain: Option<(std::time::Instant, [f32; 2])>,
     /// What the last edit did, shown in the editor's panel.
     edit_status: String,
+    /// The box or polygon being placed to crop to, and whether the crop keeps what is outside it.
+    crop: Option<crop::Tool>,
+    crop_outside: bool,
+    /// Where the view was laid out in the last frame.
+    view_rect: Rect,
+    /// The tool whose command was asked for this frame, and whether that of the coregistration was.
+    copy_command: Option<commands::Tool>,
+    copy_coreg: bool,
+    /// The batch being put together, the one that is running, and what came of the last one.
+    batch_plan: batch::Plan,
+    batch: Option<batch::Run>,
+    batch_report: Option<batch::Report>,
+    show_batch: bool,
     /// The scans chosen for coregistration.
     survey_source: Option<Arc<crate::survey::Source>>,
     /// Scene options from the command line, applied once the first clouds are in.
@@ -367,6 +390,15 @@ impl App {
             edit_tool: Default::default(),
             cluster_chain: None,
             edit_status: String::new(),
+            crop: None,
+            crop_outside: false,
+            view_rect: Rect::NOTHING,
+            copy_command: None,
+            copy_coreg: false,
+            batch_plan: Default::default(),
+            batch: None,
+            batch_report: None,
+            show_batch: false,
             survey_source: None,
             start_view: Some(view),
             tree_sort: (TreeColumn::Id, true),
@@ -410,7 +442,7 @@ impl App {
 
     /// Work is queued or running.
     pub fn busy(&self) -> bool {
-        self.jobs.busy()
+        self.jobs.busy() || self.batch.is_some()
     }
 
     fn open(&mut self, path: PathBuf) {
@@ -573,7 +605,9 @@ impl App {
         let now = self.settings_document();
         let settings = (now != self.history_settings).then(|| now.clone());
         self.history_settings = now;
-        self.history.push(crate::bundle::Step { name: name.to_string(), unix_time: crate::bundle::now(), seconds, ok, cancelled, message, settings });
+        // The command that does the same, for the tools that have one, on the layer in hand.
+        let command = commands::Tool::of_step(name).map(|tool| commands::command(tool, &self.params, self.selected_layer().and_then(|l| l.path.as_deref())).text());
+        self.history.push(crate::bundle::Step { name: name.to_string(), unix_time: crate::bundle::now(), seconds, ok, cancelled, message, settings, command });
     }
 
     /// The session as a debug bundle takes it.
@@ -615,6 +649,19 @@ impl App {
         for path in paths {
             let (path, settings) = (path.clone(), settings.clone());
             self.jobs.push(format!("Reading the pulses of {}", ops::file_name(&path)), move || crate::pulses::load_with(&path, &settings));
+        }
+    }
+
+    /// Put the command asked for on the clipboard and in the messages.
+    fn copy_commands(&mut self, ctx: &egui::Context) {
+        let command = if std::mem::take(&mut self.copy_coreg) {
+            Some(commands::coregister(&self.params, self.survey_source.as_ref().map_or(&[][..], |s| &s.inputs)))
+        } else {
+            self.copy_command.take().map(|tool| commands::command(tool, &self.params, self.selected_layer().and_then(|l| l.path.as_deref())))
+        };
+        if let Some(command) = command {
+            ctx.copy_text(command.text());
+            self.note(false, format!("Copied to the clipboard:\n{}", command.text()));
         }
     }
 
@@ -675,6 +722,10 @@ impl App {
                 let (trees, p) = (layer.trees.clone(), self.params.quality.clone());
                 self.jobs.push("Scan quality", move || crate::analysis::stem_quality(id, &cloud, &trees, &p));
             }
+            Next::Understorey => {
+                let (p, trees) = (self.params.understorey.clone(), layer.trees.clone());
+                self.jobs.push("Classifying the understorey", move || crate::analysis::understorey(id, &cloud, &trees, &p));
+            }
             Next::Leaves => {
                 let (Some(set), p) = (layer.qsm.clone(), self.params.leaves.clone()) else {
                     self.note(true, "Placing leaves needs structure models: build them first".into());
@@ -721,6 +772,7 @@ impl App {
             let secs = done.took.as_secs_f64();
             if done.cancelled {
                 self.workflow.clear();
+                self.batch_cancelled();
                 self.note(false, format!("{} cancelled after {secs:.1} s", done.name));
                 self.record_step(&done.name, secs, false, true, "cancelled".into());
                 continue;
@@ -753,6 +805,7 @@ impl App {
                         self.chart = self.viewer.layer(id).map_or(0, |l| l.charts.len().saturating_sub(1));
                     }
                     self.note(false, format!("{note} ({secs:.1} s)"));
+                    self.batch_job_done(&done.name, Ok(&note));
                     self.record_step(&done.name, secs, true, false, note);
                     if let Some(id) = id {
                         self.selected = Some(id);
@@ -763,7 +816,9 @@ impl App {
                                     self.params.scan_origin = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), lo[2] + 1.6];
                                 }
                             }
-                            if from_file && !self.process_new.is_empty() {
+                            if from_file && self.batch_layer(id) {
+                                // The batch gave the layer its steps.
+                            } else if from_file && !self.process_new.is_empty() {
                                 self.workflow.push((id, self.process_new.iter().copied().collect()));
                             }
                             if self.demo_pulses && from_file {
@@ -782,6 +837,7 @@ impl App {
                                 Some(next) => self.queue_step(id, next),
                                 None => {
                                     self.workflow.remove(k);
+                                    self.batch_steps_done(id);
                                 }
                             }
                         }
@@ -789,13 +845,14 @@ impl App {
                 }
                 Err(e) => {
                     self.note(true, format!("{}: {e}", done.name));
-                    self.record_step(&done.name, secs, false, false, e);
                     // A failed step ends the workflows that were waiting on it.
                     self.workflow.clear();
+                    self.batch_job_done(&done.name, Err(&e));
+                    self.record_step(&done.name, secs, false, false, e);
                 }
             }
         }
-        if !self.jobs.busy() {
+        if !self.jobs.busy() && self.batch.is_none() {
             self.process_new.clear();
             self.workflow.clear();
             self.demo_pulses = false;
@@ -869,6 +926,10 @@ impl App {
                 if ui.button("Import settings…").on_hover_text("Take the settings of the tools from a file written by Export settings, or from the settings.json of a debug bundle").clicked() {
                     ui.close();
                     self.import_settings();
+                }
+                if ui.button("Batch jobs…").on_hover_text("Run the same steps on many files, one after another, and write the results of each").clicked() {
+                    ui.close();
+                    self.show_batch = true;
                 }
                 if ui.button("Export debug bundle…").on_hover_text("A folder with the steps that ran and their settings, the messages, the layers and their products, to look into a problem").clicked() {
                     ui.close();
@@ -1184,6 +1245,8 @@ impl App {
         let jobs = &mut self.jobs;
         let mut step = None;
         let mut whole = false;
+        let mut crop_now = false;
+        let bounds = self.viewer.layer(id).and_then(|l| l.bounds);
 
         tool_rule(ui, "Plot workflow");
 
@@ -1229,9 +1292,12 @@ impl App {
                 p.csf = Default::default();
             }
             }
-            if ui.add_enabled(idle, egui::Button::new("Classify ground and take heights")).on_hover_text("Writes the attributes 'classification' and 'height'").clicked() {
-                step = Some(Next::Ground);
-            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle, egui::Button::new("Classify ground and take heights")).on_hover_text("Writes the attributes 'classification' and 'height'").clicked() {
+                    step = Some(Next::Ground);
+                }
+                command_button(ui, &mut self.copy_command, commands::Tool::Ground);
+            });
             ui.horizontal(|ui| {
                 if ui.add_enabled(idle && has_dtm, egui::Button::new("Export terrain model…")).clicked() {
                     if let (Some(dtm), Some(path)) = (self.viewer.layer(id).and_then(|l| l.dtm.clone()), raster_dialog("dtm.tif")) {
@@ -1248,6 +1314,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Canopy height cell (m)");
                 ui.add(egui::DragValue::new(&mut p.chm_resolution).range(0.05..=20.0).speed(0.01)).on_hover_text("Cell of the canopy height model that is exported: the greatest height above ground in each cell");
+                command_button(ui, &mut self.copy_command, commands::Tool::Chm);
             });
         });
 
@@ -1304,9 +1371,12 @@ impl App {
             if settings::section(ui, "prune", |ui| settings::prune_params(ui, &mut p.prune)) {
                 p.prune = Params::default().prune;
             }
-            if ui.add_enabled(idle && has_trees && segmented, egui::Button::new("Prune trees")).on_disabled_hover_text("Needs segmented trees: run Segment trees first").on_hover_text("Removes what is not a tree and renumbers the rest by diameter; models and crown metrics are to be made again").clicked() {
-                step = Some(Next::Prune);
-            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle && has_trees && segmented, egui::Button::new("Prune trees")).on_disabled_hover_text("Needs segmented trees: run Segment trees first").on_hover_text("Removes what is not a tree and renumbers the rest by diameter; models and crown metrics are to be made again").clicked() {
+                    step = Some(Next::Prune);
+                }
+                command_button(ui, &mut self.copy_command, commands::Tool::Trees);
+            });
         });
 
         tool_rule(ui, "Subsample and clean");
@@ -1318,6 +1388,7 @@ impl App {
                     let (cloud, name, size, centroid) = (cloud.clone(), name.clone(), p.voxel_size, p.clean.centroid);
                     jobs.push("Voxel downsample", move || ops::voxel_downsample(&name, &cloud, size, centroid));
                 }
+                command_button(ui, &mut self.copy_command, commands::Tool::Downsample);
             });
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut p.random_points).range(1..=usize::MAX).speed(10_000.0).suffix(" points")).on_hover_text("How many points to keep, chosen at random");
@@ -1351,6 +1422,7 @@ impl App {
                     jobs.push("Cropping", move || ops::crop_cylinder(&name, &cloud, c, r, z));
                 }
             });
+            crop_now = crop::panel(ui, &mut self.crop, &mut self.crop_outside, bounds, idle);
             ui.separator();
             ui.label("Keep the points for which this holds:");
             ui.add(egui::TextEdit::singleline(&mut p.expression).hint_text("height > 2 & classification != 2").desired_width(f32::INFINITY));
@@ -1369,6 +1441,9 @@ impl App {
             self.queue_step(id, Next::Ground);
         } else if let Some(next) = step {
             self.queue_step(id, next);
+        }
+        if crop_now {
+            self.apply_crop();
         }
         self.analysis_tools(ui, id);
     }
@@ -1636,17 +1711,21 @@ impl App {
 
     fn view(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
+        self.view_rect = rect;
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size_points = [rect.width().max(1.0), rect.height().max(1.0)];
         let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
 
         // Camera.
+        let hold = self.crop_input(ui, &response, rect);
         let cam = &mut self.viewer.camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
         let editing = self.editing.is_some();
-        if editing && self.edit_tool != editor::Tool::Navigate {
+        if hold {
+            // The pointer belongs to the crop shape.
+        } else if editing && self.edit_tool != editor::Tool::Navigate {
             // The left button belongs to the tool in hand, so the camera turns on the right one.
             if response.dragged_by(egui::PointerButton::Secondary) && !shift {
                 cam.orbit(d.x, d.y);
@@ -1658,7 +1737,7 @@ impl App {
         } else if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
             cam.pan(d.x, d.y, size_points[1]);
         }
-        if response.hovered() {
+        if response.hovered() && !hold {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             if scroll != 0.0 || pinch != 1.0 {
                 cam.zoom((-scroll * 0.0025).exp() / pinch);
@@ -1683,6 +1762,8 @@ impl App {
         let at = |pos: Pos2| [pos.x - rect.left(), pos.y - rect.top()];
         if editing {
             self.edit_input(ui, &response, rect);
+        } else if self.crop_takes_clicks() {
+            // The clicks place the corners of the polygon.
         } else if response.double_clicked() {
             if let Some(p) = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0)) {
                 self.viewer.camera.target = self.viewer.local(p.point);
@@ -1748,6 +1829,7 @@ impl App {
         if !self.viewer.layers.is_empty() {
             self.overlays(&painter, rect);
             self.edit_overlays(&painter, rect);
+            self.crop_overlays(&painter, rect);
             self.scale_bar(&painter, rect);
             self.view_buttons(ui.ctx(), rect);
         }
@@ -1904,6 +1986,8 @@ impl App {
             });
         });
         self.show_log = show_log;
+        self.copy_commands(&ctx);
+        self.batch_window(&ctx);
         self.coreg_window(&ctx);
         self.rxp_window(&ctx);
         self.bundle_window(&ctx);
@@ -1917,6 +2001,13 @@ impl App {
             ui.label("Free software under the GNU General Public License v3.0 or later. There is no warranty, to the extent permitted by law.");
         });
         self.show_about = show_about;
+    }
+}
+
+/// The button that asks for the command of a tool.
+fn command_button(ui: &mut egui::Ui, request: &mut Option<commands::Tool>, tool: commands::Tool) {
+    if ui.small_button("Command").on_hover_text("Copy the sylva command that runs this tool with these settings on this layer's file. Settings the command line cannot carry are listed with it").clicked() {
+        *request = Some(tool);
     }
 }
 
@@ -1958,6 +2049,222 @@ fn short(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An interface with no window, and the frame a window would give it.
+    fn headless_app() -> Option<(App, egui::Context)> {
+        let Ok(headless) = Renderer::headless() else {
+            eprintln!("no graphics adapter: skipped");
+            return None;
+        };
+        let (device, queue) = (headless.device().clone(), headless.queue().clone());
+        let painter = Arc::new(RwLock::new(egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, egui_wgpu::RendererOptions::default())));
+        let start = crate::Start { demo: false, process: false, analyse: false, demo_survey: false, pulses: false };
+        Some((App::new(device, queue, painter, Vec::new(), start, crate::ViewOptions::default()), egui::Context::default()))
+    }
+
+    /// Lay out frames until the work queued is done.
+    fn settle(app: &mut App, ctx: &egui::Context) {
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+        let (mut frames, mut settled) = (0, 0);
+        while settled < 3 {
+            let _ = ctx.run_ui(input(), |ui| app.ui(ui));
+            settled = if app.busy() { 0 } else { settled + 1 };
+            frames += 1;
+            assert!(frames < 400_000, "the work never finished");
+            if app.busy() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// A batch reads each file, runs its steps, writes its results and lets
+    /// the layer go; a file that cannot be read is noted and the rest go on.
+    #[test]
+    fn a_batch_processes_every_file_and_writes_its_results() {
+        let Some((mut app, ctx)) = headless_app() else { return };
+        let dir = std::env::temp_dir().join(format!("sylva-gui-batch-{}", std::process::id()));
+        let out = dir.join("results");
+        std::fs::create_dir_all(&dir).unwrap();
+        let Outcome::Layer { cloud, .. } = ops::synthetic_plot().unwrap() else { panic!("a plot") };
+        for name in ["one.ply", "two.ply"] {
+            sylva_rs::io::write(&cloud, dir.join(name)).unwrap();
+        }
+        let plan = batch::Plan { inputs: vec![dir.join("one.ply"), dir.join("missing.ply"), dir.join("two.ply")], steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune, Next::Crowns], out_dir: Some(out.clone()), cloud: true, cloud_format: "ply".into(), trees: true, terrain: true, models: true, keep_layers: false };
+        // Saved and read back, the batch is the same and brings its settings.
+        app.params.dtm_resolution = 0.75;
+        let file = dir.join("batch.json");
+        std::fs::write(&file, plan.document(&app.settings_document()).to_string()).unwrap();
+        app.params.dtm_resolution = 0.5;
+        app.run_batch_file(&file);
+        assert_eq!((app.batch_plan.clone(), app.params.dtm_resolution), (plan, 0.75));
+        assert!(app.busy());
+        settle(&mut app, &ctx);
+
+        let (inputs, done) = app.batch_report.clone().expect("the batch reports what it did");
+        assert_eq!(inputs.len(), 3);
+        assert!(done[0].is_ok() && done[1].is_err() && done[2].is_ok(), "{done:?}");
+        assert!(done[1].as_ref().unwrap_err().contains("missing.ply"));
+        for stem in ["one", "two"] {
+            for name in [format!("{stem}_processed.ply"), format!("{stem}_trees.csv"), format!("{stem}_dtm.tif")] {
+                assert!(out.join(&name).is_file(), "{name} was written");
+            }
+            // No models were asked for by the steps, so none are written, and that is no failure.
+            assert!(!out.join(format!("{stem}_qsm.csv")).exists());
+            let written = sylva_rs::io::read(out.join(format!("{stem}_processed.ply"))).unwrap();
+            assert!(written.attr("height").is_some() && written.attr("tree_id").is_some() && written.len() == cloud.len());
+            let table = std::fs::read_to_string(out.join(format!("{stem}_trees.csv"))).unwrap();
+            assert!(table.lines().count() > 8 && table.starts_with("tree_id,"), "{table}");
+        }
+        assert!(app.viewer.layers.is_empty() && app.batch.is_none() && app.workflow.is_empty(), "every layer was let go");
+        assert!(app.log.iter().any(|(error, text)| *error && text.contains("2 of 3 files done, 1 failed")), "{:?}", app.log.last());
+        // The steps that ran carry the command that does the same.
+        assert!(app.history.iter().any(|s| s.name == "Ground and heights" && s.command.as_deref().is_some_and(|c| c.contains("sylva ground"))));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Frames with the pointer and keys doing `events`, one event a frame.
+    fn act(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        for event in events {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), events: vec![event], ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.ui(ui));
+        }
+    }
+
+    fn click(at: Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        vec![egui::Event::PointerMoved(at), button(true), button(false)]
+    }
+
+    /// The crop shapes placed with the pointer: corners clicked into a
+    /// polygon, and a face of the box dragged along its axis.
+    #[test]
+    fn crop_shapes_are_placed_with_the_pointer() {
+        let Some((mut app, ctx)) = headless_app() else { return };
+        app.jobs.push("Synthetic plot", ops::synthetic_plot);
+        settle(&mut app, &ctx);
+        let id = app.selected.expect("the plot is selected");
+        let n = app.viewer.layer(id).unwrap().cloud.len();
+        app.viewer.camera.ortho = true;
+        app.viewer.camera.top();
+        app.viewer.fit();
+        settle(&mut app, &ctx);
+        let view = app.view_rect;
+        assert!(view.width() > 300.0 && view.height() > 200.0, "{view:?}");
+        let at = |fx: f32, fy: f32| Pos2::new(view.left() + fx * view.width(), view.top() + fy * view.height());
+
+        // Three clicks are three corners, and the view is held while they stand.
+        app.crop = Some(crop::Tool { shape: crop::Shape::Polygon(None), grab: None, anchor: None });
+        let camera = app.viewer.camera.clone();
+        for corner in [at(0.35, 0.3), at(0.65, 0.3), at(0.5, 0.7)] {
+            act(&mut app, &ctx, click(corner));
+        }
+        let Some(crop::Tool { shape: crop::Shape::Polygon(Some(drawn)), .. }) = app.crop.clone() else { panic!("a polygon is being drawn: {:?}", app.log.last()) };
+        assert_eq!(drawn.points.len(), 3);
+        assert!((drawn.points[0][0] - 0.35 * view.width()).abs() < 1.0 && (drawn.points[2][1] - 0.7 * view.height()).abs() < 1.0, "{:?}", drawn.points);
+        assert!(app.selected == Some(id), "a click that places a corner selects nothing");
+        // A drag does not turn the view under the polygon; Backspace takes a corner back.
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        act(&mut app, &ctx, vec![egui::Event::PointerMoved(at(0.2, 0.2)), button(at(0.2, 0.2), true), egui::Event::PointerMoved(at(0.4, 0.5)), egui::Event::PointerMoved(at(0.5, 0.6)), button(at(0.5, 0.6), false)]);
+        assert!(app.viewer.camera == camera, "the view is held");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        act(&mut app, &ctx, vec![key(egui::Key::Backspace)]);
+        assert!(matches!(&app.crop, Some(crop::Tool { shape: crop::Shape::Polygon(Some(d)), .. }) if d.points.len() == 2));
+        act(&mut app, &ctx, click(at(0.5, 0.7)));
+        // Enter crops to it.
+        act(&mut app, &ctx, vec![key(egui::Key::Enter)]);
+        settle(&mut app, &ctx);
+        assert!(app.crop.is_none());
+        let cropped = app.selected_layer().unwrap();
+        assert!(cropped.name.contains("polygon") && cropped.cloud.len() > 100 && cropped.cloud.len() < n / 2, "{}: {} of {n}", cropped.name, cropped.cloud.len());
+
+        // A face of the box follows the pointer along its axis, and the view stays.
+        app.selected = Some(id);
+        let (lo, hi) = app.viewer.layer(id).unwrap().bounds.unwrap();
+        let crop::Shape::Box { min, max } = crop::starting_box(lo, hi) else { unreachable!() };
+        app.crop = Some(crop::Tool { shape: crop::Shape::Box { min, max }, grab: None, anchor: None });
+        settle(&mut app, &ctx);
+        let camera = app.viewer.camera.clone();
+        let size = [view.width(), view.height()];
+        let screen = |app: &App, p: [f64; 3]| app.viewer.camera.to_screen(app.viewer.local(p), size).map(|(px, _)| Pos2::new(view.left() + px[0], view.top() + px[1])).unwrap();
+        // The upper x face, seen from above: its handle sits on the east side of the box.
+        let (centre, axis, upper) = crop::faces(min, max)[1];
+        assert_eq!((axis, upper), (0, true));
+        let from = screen(&app, centre);
+        let metre = screen(&app, [centre[0] + 1.0, centre[1], centre[2]]).x - from.x;
+        assert!(metre > 2.0, "east is to the right in the top view: {metre}");
+        let to = Pos2::new(from.x - 3.0 * metre, from.y);
+        let steps: Vec<egui::Event> = (1..=6).map(|k| egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0))).collect();
+        act(&mut app, &ctx, [vec![egui::Event::PointerMoved(from), button(from, true)], steps, vec![button(to, false)]].concat());
+        let Some(crop::Tool { shape: crop::Shape::Box { min: now_min, max: now_max }, grab, .. }) = app.crop.clone() else { panic!("the box is still in hand") };
+        assert!(grab.is_none(), "the face is let go with the button");
+        assert!((now_max[0] - (max[0] - 3.0)).abs() < 0.35, "the face moved 3 m west: {} to {}", max[0], now_max[0]);
+        assert_eq!((now_min, now_max[1], now_max[2]), (min, max[1], max[2]), "nothing else moved");
+        assert!(app.viewer.camera == camera, "the view did not turn");
+        // A drag that starts off the handles turns the view as before.
+        act(&mut app, &ctx, vec![egui::Event::PointerMoved(at(0.5, 0.5)), button(at(0.5, 0.5), true), egui::Event::PointerMoved(at(0.6, 0.55)), egui::Event::PointerMoved(at(0.7, 0.6)), button(at(0.7, 0.6), false)]);
+        assert!(app.viewer.camera != camera, "the view turns");
+        // Escape puts the tool away.
+        act(&mut app, &ctx, vec![key(egui::Key::Escape)]);
+        assert!(app.crop.is_none());
+    }
+
+    /// The crop shapes and the Command buttons, through the interface.
+    #[test]
+    fn shapes_crop_a_layer_and_tools_give_their_commands() {
+        let Some((mut app, ctx)) = headless_app() else { return };
+        app.jobs.push("Synthetic plot", ops::synthetic_plot);
+        settle(&mut app, &ctx);
+        let id = app.selected.expect("the plot is selected");
+        let (lo, hi) = app.viewer.layer(id).unwrap().bounds.unwrap();
+        let n = app.viewer.layer(id).unwrap().cloud.len();
+
+        // A box over the western half, kept and then cut out.
+        let mid = 0.5 * (lo[0] + hi[0]);
+        for outside in [false, true] {
+            app.selected = Some(id);
+            app.crop = Some(crop::Tool { shape: crop::Shape::Box { min: lo, max: [mid, hi[1], hi[2]] }, grab: None, anchor: None });
+            app.crop_outside = outside;
+            app.apply_crop();
+            assert!(app.crop.is_none(), "the tool is put away");
+            settle(&mut app, &ctx);
+            let cropped = app.selected_layer().unwrap();
+            assert!(cropped.id != id && cropped.cloud.len() > n / 4 && cropped.cloud.len() < 3 * n / 4, "{} of {n}", cropped.cloud.len());
+            assert!(cropped.cloud.xyz.iter().all(|p| (p[0] <= mid) != outside));
+        }
+
+        // A polygon drawn in the top view over the middle of the plot.
+        app.selected = Some(id);
+        app.viewer.camera.ortho = true;
+        app.viewer.camera.top();
+        app.viewer.fit();
+        let size = [800.0, 600.0];
+        let drawn = crop::Drawn { points: vec![[300.0, 200.0], [500.0, 200.0], [500.0, 400.0], [300.0, 400.0]], camera: app.viewer.camera.clone(), size };
+        app.crop = Some(crop::Tool { shape: crop::Shape::Polygon(Some(drawn)), grab: None, anchor: None });
+        app.crop_outside = false;
+        app.apply_crop();
+        settle(&mut app, &ctx);
+        let inside = app.selected_layer().unwrap();
+        assert!(inside.name.contains("polygon") && inside.cloud.len() > 100 && inside.cloud.len() < 3 * n / 4, "{} of {n}", inside.cloud.len());
+        let (plo, phi) = inside.bounds.unwrap();
+        assert!(plo[0] > lo[0] + 1.0 && phi[0] < hi[0] - 1.0 && plo[1] > lo[1] + 1.0 && phi[1] < hi[1] - 1.0, "the polygon holds the middle only");
+        assert!((phi[2] - plo[2]) > 0.5 * (hi[2] - lo[2]), "and everything above and below it");
+        // Two corners are not a polygon.
+        app.crop = Some(crop::Tool { shape: crop::Shape::Polygon(None), grab: None, anchor: None });
+        app.apply_crop();
+        assert!(app.crop.is_some() && app.log.last().is_some_and(|(error, text)| *error && text.contains("three corners")));
+        app.crop = None;
+        app.alert = None;
+
+        // A Command button puts the command in the messages (and on the clipboard).
+        app.selected = Some(id);
+        app.copy_command = Some(commands::Tool::Trees);
+        settle(&mut app, &ctx);
+        assert!(app.copy_command.is_none());
+        assert!(app.log.iter().any(|(_, text)| text.starts_with("Copied to the clipboard") && text.contains("sylva trees INPUT_norm.laz")), "{:?}", app.log.last());
+        app.copy_coreg = true;
+        settle(&mut app, &ctx);
+        assert!(app.log.last().is_some_and(|(_, text)| text.contains("sylva coreg SCANS")));
+    }
 
     /// The interface run as a window would run it, with no window: the
     /// synthetic plot is read, the workflow runs through, and the view,

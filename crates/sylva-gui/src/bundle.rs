@@ -32,6 +32,8 @@ pub struct Step {
     /// The settings of the tools when it finished, where they differ from
     /// those the step before finished under; the first step carries them all.
     pub settings: Option<Value>,
+    /// The `sylva` command that does what the step did, for the tools that have one.
+    pub command: Option<String>,
 }
 
 impl Step {
@@ -39,6 +41,9 @@ impl Step {
         let mut v = json!({ "step": self.name, "finished_unix": self.unix_time, "seconds": self.seconds, "outcome": if self.cancelled { "cancelled" } else if self.ok { "done" } else { "failed" }, "message": self.message });
         if let Some(s) = &self.settings {
             v["settings"] = s.clone();
+        }
+        if let Some(c) = &self.command {
+            v["command"] = json!(c);
         }
         v
     }

@@ -174,6 +174,13 @@ Options:
   (explicit bounds override the file). `riscan_filter` drops what RiSCAN
   drops: `"current"` removes echoes closer than 0.5 m, and `"legacy"` also
   removes isolated weak echoes, as older RiSCAN versions did.
+- **Multiple-time-around echoes.** While scans are registered, `.rxp` files
+  are read without multiple-time-around resolution (`riegl_options["mta"]`,
+  `"off"` by default), which is fast; the late echoes this misplaces near
+  the scanner do not reach the stems and terrain the registration uses. The
+  merged cloud is read with resolution (`riegl_options["merged_mta"]`,
+  `"auto"` by default: resolved where the RiVLib shim is built), so that it
+  does not carry that noise. Set either to `"auto"`, `"off"` or `"on"`.
 - **Checking the result.** `result.report()` lists every pair. For each one it
   gives how far apart the same trees land from the two scans (horizontally)
   and how far apart their terrain models are (`dz`), checks that need no

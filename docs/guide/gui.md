@@ -168,6 +168,84 @@ A cloud larger than the display budget (20 million points a layer by
 default, set under *Display*) is thinned at random for display only:
 processing always uses every point.
 
+### Cropping to a box or a polygon
+
+Under *Crop and filter*, beside the crop to a circle, *Box…* and *Polygon…*
+place a shape in the view and crop the selected layer to it. Either makes a
+new layer and leaves the old one as it was; *keep what is outside* cuts the
+shape out of the cloud instead.
+
+- **Box.** A box appears round the layer, drawn in a little at the sides,
+  with a square on each face (red for x, green for y, blue for z). Drag a
+  square to move its face along its axis; a drag anywhere else turns the view
+  as usual. The corners can also be typed in the panel, *Whole layer* sets
+  the box to the bounds of the layer, and *Crop to box* crops.
+- **Polygon.** Click in the view to place the corners; Backspace takes the
+  last one back, and Enter, a double click or *Crop to polygon* crops. The
+  crop keeps everything behind the polygon as it is seen, at any depth, so
+  turn the view first: the top view (T) with *Ortho* on gives a polygon on
+  the ground, a side view a slice through the stand. The view is held while
+  a polygon is being drawn, and a polygon is dropped if the view changes
+  under it (the window or a panel resized).
+
+Escape puts either tool away.
+
+### The command for a tool
+
+The tools that have a counterpart on the command line carry a small
+*Command* button beside the button that runs them: ground and heights, the
+canopy height model, the trees (one command for stems, segmentation and
+pruning), the plant area profile, the structure models, the ray-traced
+voxels, voxel downsampling, and coregistration. It copies to the clipboard
+the [`sylva`](cli.md) command that does the same with the settings of the
+panel on the file of the selected layer, and writes it to the messages.
+
+The command line sets fewer things than the panels. Where a setting in use
+differs from the library's value and the command has no option for it, the
+command comes with a comment line that names it, for example:
+
+```sh
+# One command detects the stems, segments the trees and prunes them: the three steps of the Trees tool
+# Tree settings not set by this command, which uses the library's values: stems.min_slices = 5, segment.understorey_height = 10, prune.min_slenderness = ...
+sylva trees plot_norm.laz -o plot_trees.csv --segment plot_segmented.laz --min-dbh 0.03 --voxel 0.03 --min-height 3 ...
+```
+
+With such a comment the command is not the same run as the tool: use the
+Python functions, which take every setting under the same names, to repeat
+it exactly. The commands name their files as the command line does
+(`plot_norm.laz`, `plot_trees.csv`, `plot_segmented.laz`), and a layer that
+was not read from a file stands as `INPUT.laz`. The steps recorded in a
+debug bundle carry their command too.
+
+## Batch jobs
+
+*File > Batch jobs* runs the same steps on many files, one after another.
+
+1. **Files.** Add files, or every LAS, LAZ and PLY file of a folder.
+2. **Steps.** Tick the steps to run: ground and heights, stems,
+   segmentation, pruning, crown metrics, understorey, leaf and wood
+   separation, structure models. They run in that order, each with the
+   settings of its tool as they stand in the panel on the right.
+3. **Outputs.** Choose what to write: the cloud with the attributes the
+   steps gave it (`plot_processed.laz`, or LAS or PLY), the tree table
+   (`plot_trees.csv`), the terrain model (`plot_dtm.tif`) and the structure
+   models (`plot_qsm.csv` and `plot_cylinders/`); and where: beside each
+   file, or in one folder.
+
+*Run the batch* reads the first file as a layer, takes it through the steps,
+writes its results, closes it and goes on to the next, so that memory holds
+one cloud at a time (unless *Keep every file open* is ticked). The window
+shows the file in hand and, for each file done, what was written or why it
+failed. A file that fails (it cannot be read, no stems are found) is noted
+and the batch goes on; *Stop* ends the batch after the step that is running.
+
+*Save batch* writes the files, steps and outputs with the settings of every
+tool as one JSON file, and *Load batch* takes them all back, so that the
+file is the whole job. `sylva-gui --batch FILE` opens the window and runs
+it. *Copy commands* gives a shell script of the `sylva` commands that do
+what the batch does, for running where there is no display; the comments at
+its head say which settings and steps the command line cannot carry.
+
 ## Debug bundle
 
 *File > Export debug bundle* writes a folder that describes the session, to
@@ -326,6 +404,15 @@ between them (green where accepted, red where rejected). The
 writes `transforms.json`, `report.txt` and one matrix per scan. *Save HTML
 report* writes a single HTML file with a map of the survey, the scans, and
 the pairs from worst to best, which needs no other file to read.
+
+RIEGL `.rxp` scans are read twice: thinned and without multiple-time-around
+resolution while they are registered, which is fast and does not disturb the
+stems and terrain the registration uses, and again for the merged cloud with
+the resolution that a scan read on its own gets, so that the cloud that is
+kept does not carry the shell of noise that unresolved late echoes leave
+near the scanner. Both are under *All settings* as `reading.mta` and
+`reading.merged_mta` (`auto`, `off`, `on`); `auto` resolves where the RiVLib
+shim is found and reads plainly where it is not.
 
 ## Images without a window
 

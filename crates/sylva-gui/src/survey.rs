@@ -21,6 +21,8 @@ pub struct Source {
     pub label: String,
     pub names: Vec<String>,
     pub specs: Vec<ScanSpec>,
+    /// What was chosen: the project folder, or the scan files. Empty for a simulated survey.
+    pub inputs: Vec<PathBuf>,
     pub options: SurveyOptions,
     /// Scanner poses of the project (SOP), offered as priors; empty when there are none.
     priors: Vec<Option<Mat4>>,
@@ -91,6 +93,7 @@ pub fn from_project(dir: &Path) -> Result<Source, String> {
         label: if project.name.is_empty() { crate::ops::file_name(dir) } else { project.name.clone() },
         names: positions.iter().map(|p| p.name.clone()).collect(),
         specs,
+        inputs: vec![dir.to_path_buf()],
         options: SurveyOptions { approximate_positions, ..Default::default() },
         priors,
     })
@@ -102,6 +105,7 @@ pub fn from_files(paths: &[PathBuf]) -> Source {
         label: format!("{} scan files", paths.len()),
         names: paths.iter().map(|p| p.file_stem().map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into_owned())).collect(),
         specs: paths.iter().map(|p| ScanSpec { input: ScanInput::Path(p.clone()), reflectors: Vec::new(), levelling: None }).collect(),
+        inputs: paths.to_vec(),
         options: SurveyOptions::default(),
         priors: Vec::new(),
     }
@@ -139,7 +143,7 @@ pub fn synthetic(n_scans: usize, seed: u64) -> Source {
         names.push(format!("ScanPos{:03}", k + 1));
         specs.push(ScanSpec { input: ScanInput::Points(transform_points(&invert(&world_from_scan), &scan.xyz)), reflectors: Vec::new(), levelling: None });
     }
-    Source { label: format!("synthetic survey of {n_scans} scans"), names, specs, options: SurveyOptions::default(), priors: Vec::new() }
+    Source { label: format!("synthetic survey of {n_scans} scans"), names, specs, inputs: Vec::new(), options: SurveyOptions::default(), priors: Vec::new() }
 }
 
 /// The settings of a coregistration.
