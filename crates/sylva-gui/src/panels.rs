@@ -207,6 +207,23 @@ impl App {
             }
         });
 
+        egui::CollapsingHeader::new("Understorey").show(ui, |ui| {
+            ui.label(if segmented { "The low vegetation that is in no tree." } else { "The low vegetation that is on no stem. Segment the trees first to keep their low branches out of it." });
+            let p = &mut self.params.understorey;
+            egui::Grid::new("understorey").num_columns(2).show(ui, |ui| {
+                row(ui, "Up to height (m)", egui::DragValue::new(&mut p.params.max_height).range(0.1..=50.0).speed(0.1));
+                row(ui, "Trees lower than (m, 0 = none)", egui::DragValue::new(&mut p.params.min_tree_height).range(0.0..=50.0).speed(0.1));
+            });
+            ui.checkbox(&mut p.las_classes, "Write LAS classes too").on_hover_text("To the classification attribute: 3 (low vegetation) for the understorey, 5 (high vegetation) for the points of the trees; ground stays 2 and the rest 1");
+            if settings::section(ui, "understorey", |ui| settings::understorey_settings(ui, p)) {
+                *p = Default::default();
+            }
+            if ui.add_enabled(idle && has_height, egui::Button::new("Classify understorey")).on_disabled_hover_text("Needs heights: run Ground and heights first").on_hover_text("Writes the attribute 'understorey' (1 or 0)").clicked() {
+                let (cloud, trees, p) = (cloud.clone(), self.viewer.layer(id).map(|l| l.trees.clone()).unwrap_or_default(), p.clone());
+                self.jobs.push("Classifying the understorey", move || analysis::understorey(id, &cloud, &trees, &p));
+            }
+        });
+
         egui::CollapsingHeader::new("Register and merge").show(ui, |ui| {
             if ui.button("Coregister scan positions…").on_hover_text("Marker-free coregistration of the scans of a survey").clicked() {
                 self.show_coreg = true;

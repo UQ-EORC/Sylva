@@ -346,6 +346,7 @@ store_fields!(crate::analysis::LeafSettings { add, voxel_size, res, area_k, meas
 store_fields!(crate::analysis::PadSettings { voxel_size, max_height, clumping, min_height });
 store_fields!(crate::analysis::CanopySettings { pad, crown_base_fraction });
 store_fields!(crate::analysis::QualitySettings { noise, iterations });
+store_fields!(crate::analysis::UnderstoreySettings { params, las_classes });
 store_fields!(crate::epochs::Settings { matching, increments, summary, models, registration_sigma, range_sigma });
 store_fields!(crate::survey::Settings { config, use_priors, merged_voxel });
 // The matrix places one scan: it is not a setting to carry to the next.
@@ -382,6 +383,7 @@ store_fields!(sylva_rs::io::rxp_mta::MtaOptions { mode, decision, shim, max_zone
 store_fields!(sylva_rs::io::mta::MtaParams { tol, window, line_nb, line_window, min_votes, max_ratio, weak_db, window2, line_nb2, min_votes2, window3, line_nb3, bucket, min_density3, ratio3, max_range, zone_scale });
 store_fields!(sylva_rs::change::qsm::CompareParams { height_step, max_base_distance, max_angle, parent_penalty, direction_reach, min_measured, min_fits, radius_sigma, clip, min_observed, max_filled, top_band, crown_branch_length, crown_slice });
 store_fields!(sylva_rs::voxel::WriteOptions { include_unobserved, filled_only });
+store_fields!(sylva_rs::trees::understorey::UnderstoreyParams { max_height, min_height, min_tree_height, stem_margin });
 
 #[cfg(test)]
 mod tests {

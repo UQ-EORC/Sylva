@@ -137,6 +137,7 @@ not carried over.
 | Separate leaves and wood | a `wood` attribute (1 for wood), tree by tree |
 | Leaf angle distribution | a chart of leaf inclination with its mean, beta parameters and nearest de Wit type |
 | Plant area profile | a chart of plant area density against height, with the plant area index |
+| Classify understorey | an `understorey` attribute (1 for the low vegetation that is in no tree): points off the ground, between 0.1 m and the height given (5 m), that carry no tree label, and, where asked, the whole of every tree lower than a height. Before the trees are segmented the stems stand in for them, and the trees' low branches count as understorey. With *Write LAS classes too*, `classification` takes 3 for the understorey and 5 for the points of the trees. The result rests on the segmentation: segment with *Understorey height* on, so that the low vegetation is not given to the trees first |
 | Crown metrics | crown area, width and base height, added to the tree table |
 | Place leaves on the models | leaves on the structure models, from the leaf points (`wood` = 0) and their angles; drawn, and exported as OBJ |
 | Gap probability and plant area | charts of gap probability by zenith and of plant area volume density, with effective PAI (hinge, linear, weighted, Miller), clumping, cover and canopy height; needs pulse data |

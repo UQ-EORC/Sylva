@@ -561,6 +561,14 @@ pub fn clean_settings(ui: &mut egui::Ui, p: &mut crate::ops::CleanSettings) {
     });
 }
 
+pub fn understorey_settings(ui: &mut egui::Ui, p: &mut crate::analysis::UnderstoreySettings) {
+    let crate::analysis::UnderstoreySettings { params, las_classes } = p;
+    egui::Grid::new("all understorey").num_columns(2).show(ui, |ui| {
+        row(ui, "las classes", "Write the classes of the LAS format to the classification attribute as well: 3 (low vegetation) for the understorey and 5 (high vegetation) for the points of the trees; ground stays 2 and the rest 1.", las_classes);
+    });
+    understorey_params(ui, params);
+}
+
 /// Every setting of [`sylva_rs::ground::CsfParams`].
 pub fn csf_params(ui: &mut egui::Ui, p: &mut sylva_rs::ground::CsfParams) {
     let sylva_rs::ground::CsfParams { cloth_resolution, rigidness, class_threshold, iterations, time_step } = p;
@@ -1078,6 +1086,17 @@ pub fn write_options(ui: &mut egui::Ui, p: &mut sylva_rs::voxel::WriteOptions) {
         row(ui, "filled_only", "Only voxels holding an echo (overrides include_unobserved).", filled_only);
     });
 }
+
+/// Every setting of [`sylva_rs::trees::understorey::UnderstoreyParams`].
+pub fn understorey_params(ui: &mut egui::Ui, p: &mut sylva_rs::trees::understorey::UnderstoreyParams) {
+    let sylva_rs::trees::understorey::UnderstoreyParams { max_height, min_height, min_tree_height, stem_margin } = p;
+    egui::Grid::new("all understorey_params").num_columns(2).show(ui, |ui| {
+        row(ui, "max_height", "Vegetation up to this height above ground (m) is understorey unless it is part of a tree. What belongs to no tree above it (crown points the segmentation let go) is left unclassified.", max_height);
+        row(ui, "min_height", "Points lower than this (m) are not understorey: litter, and the remnants of the ground the ground filter left.", min_height);
+        row(ui, "min_tree_height", "A tree lower than this (m) is understorey itself, with all its points: a shrub or a sapling that was found as a stem. 0 keeps every tree a tree.", min_tree_height);
+        row(ui, "stem_margin", "Before the trees are segmented, the points within this distance (m) of the surface of a detected stem are that stem and not understorey. It is not used once the points carry tree labels.", stem_margin);
+    });
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1116,6 +1135,7 @@ mod tests {
                 voxel_settings(ui, &mut voxels);
                 write_options(ui, &mut Default::default());
                 clean_settings(ui, &mut Default::default());
+                understorey_settings(ui, &mut Default::default());
                 assert!(!section(ui, "test", |ui| noise_params(ui, &mut Default::default())));
             });
         }

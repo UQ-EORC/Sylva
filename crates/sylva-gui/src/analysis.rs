@@ -403,6 +403,64 @@ pub fn pad_profile(layer: u64, cloud: &PointCloud, s: &PadSettings) -> OpResult 
     Ok(Outcome::Chart { layer, chart: Chart { title: "Plant area density profile".into(), x_label: "plant area density (m²/m³)".into(), y_label: "height above ground (m)".into(), series: vec![("PAD".into(), curve)], summary, scatter: false, centred: false }, note })
 }
 
+/// The settings of the understorey classification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnderstoreySettings {
+    /// The library's settings of the classification.
+    pub params: sylva_rs::trees::understorey::UnderstoreyParams,
+    /// Write the classes of the LAS format to `classification` as well: 3
+    /// (low vegetation) for the understorey and 5 (high vegetation) for the
+    /// trees; ground stays 2 and the rest 1.
+    pub las_classes: bool,
+}
+
+impl Default for UnderstoreySettings {
+    fn default() -> Self {
+        UnderstoreySettings { params: Default::default(), las_classes: true }
+    }
+}
+
+/// Classify the understorey: the low vegetation that is not part of a tree.
+/// Writes `understorey` (1 or 0) and, with `las_classes`, `classification`.
+/// Where the layer is segmented the trees are known by their labels; before
+/// that, by the stems found.
+pub fn understorey(layer: u64, cloud: &PointCloud, trees: &[Tree], s: &UnderstoreySettings) -> OpResult {
+    let h = heights(cloud)?;
+    let ground = is_ground(cloud);
+    let labels = tree_labels(cloud);
+    let under = sylva_rs::trees::understorey::classify_understorey(&cloud.xyz, &h, ground.as_deref(), labels.as_deref(), trees, &s.params).map_err(err)?;
+    let n = under.iter().filter(|u| **u).count();
+    if n == 0 {
+        return Err(format!("no point is understorey: nothing off the ground and outside the trees lies between {} and {} m", s.params.min_height, s.params.max_height));
+    }
+    let off_ground = (0..cloud.len()).filter(|&i| !ground.as_ref().is_some_and(|g| g[i])).count();
+    let top = (0..cloud.len()).filter(|&i| under[i]).map(|i| h[i]).fold(0.0, f64::max);
+    let how = match (&labels, trees.is_empty()) {
+        (Some(_), _) => "the trees known by their labels",
+        (None, false) => "the trees known by their stems alone, so that their low branches count as understorey: segment the trees for a cleaner result",
+        (None, true) => "no trees known, so that every low point off the ground counts: detect the stems or segment the trees for a cleaner result",
+    };
+    let mut attrs = vec![("understorey".to_string(), Attr::U8(under.iter().map(|u| *u as u8).collect()))];
+    if s.las_classes {
+        let class: Vec<u8> = (0..cloud.len())
+            .map(|i| {
+                if ground.as_ref().is_some_and(|g| g[i]) {
+                    2
+                } else if under[i] {
+                    3
+                } else if labels.as_ref().is_some_and(|l| l[i] > 0) {
+                    5
+                } else {
+                    1
+                }
+            })
+            .collect();
+        attrs.push(("classification".to_string(), Attr::U8(class)));
+    }
+    let note = format!("Understorey: {n} points, {:.1} % of those off the ground, up to {top:.1} m; {how}", 100.0 * n as f64 / off_ground.max(1) as f64);
+    Ok(Outcome::Update { layer, attrs, colour_by: Some("understorey".into()), trees: None, dtm: None, note })
+}
+
 /// Crown area, base height, depth and diameter of every segmented tree. The
 /// crown base is the lowest half-metre layer, above the lowest quarter of the
 /// tree, that holds `base_fraction` of the points of the fullest layer.
@@ -608,6 +666,60 @@ mod tests {
             Ok(_) => panic!("expected an update"),
             Err(e) => panic!("{e}"),
         }
+    }
+
+    #[test]
+    fn the_understorey_is_what_no_tree_holds_low_down() {
+        let (mut cloud, trees) = plot();
+        // Shrubs between the trees: a cloud of points up to 1.5 m, in no tree.
+        let n = cloud.len();
+        let (lo, hi) = cloud.xyz.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        let h = cloud.attr_f64("height").unwrap();
+        let ground_z = |x: f64, y: f64| (0..n).filter(|&i| h[i].abs() < 0.05).min_by(|&a, &b| (cloud.xyz[a][0] - x).hypot(cloud.xyz[a][1] - y).total_cmp(&(cloud.xyz[b][0] - x).hypot(cloud.xyz[b][1] - y))).map_or(0.0, |i| cloud.xyz[i][2]);
+        let centre = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+        // Kept clear of every stem, so that none of them is a stem's own.
+        let spot = (0..200).map(|k| [centre[0] + 0.07 * k as f64, centre[1] + 0.05 * k as f64]).find(|c| trees.iter().all(|t| (t.x - c[0]).hypot(t.y - c[1]) > 2.0)).expect("a gap between the trees");
+        let z0 = ground_z(spot[0], spot[1]);
+        let shrub: Vec<[f64; 3]> = (0..600).map(|k| [spot[0] + 0.5 * ((k as f64 * 0.618).fract() - 0.5), spot[1] + 0.5 * ((k as f64 * 0.382).fract() - 0.5), z0 + 0.3 + 1.2 * (k as f64 / 600.0)]).collect();
+        let mut grown = PointCloud::new(cloud.xyz.iter().copied().chain(shrub.iter().copied()).collect());
+        for (name, a) in &cloud.attrs {
+            let v: Vec<f64> = (0..n).map(|i| a.get_f64(i)).collect();
+            let extra = |k: usize| match name.as_str() {
+                "height" => shrub[k][2] - z0,
+                "classification" => 1.0,
+                _ => 0.0,
+            };
+            let all: Vec<f64> = v.into_iter().chain((0..shrub.len()).map(extra)).collect();
+            grown.set_attr(name, if name == "height" { Attr::F64(all) } else { Attr::I32(all.iter().map(|v| *v as i32).collect()) }).unwrap();
+        }
+        cloud = grown;
+        let attrs = attrs_of(understorey(1, &cloud, &trees, &Default::default()));
+        let under = &attrs.iter().find(|(name, _)| name == "understorey").expect("the understorey attribute").1;
+        let class = &attrs.iter().find(|(name, _)| name == "classification").expect("the LAS classes").1;
+        assert!((n..cloud.len()).all(|i| under.get_f64(i) == 1.0 && class.get_f64(i) == 3.0), "every point of the shrub is understorey");
+        let tree_id = cloud.attr_f64("tree_id").unwrap();
+        let ground = cloud.attr_f64("classification").unwrap();
+        for i in 0..n {
+            if ground[i] == 2.0 {
+                assert!(under.get_f64(i) == 0.0 && class.get_f64(i) == 2.0, "ground stays ground");
+            } else if tree_id[i] > 0.0 {
+                assert!(under.get_f64(i) == 0.0 && class.get_f64(i) == 5.0, "the points of a tree are not understorey");
+            }
+        }
+        // Without the LAS classes only the one attribute is written; with a ceiling under the shrub's top, less of it.
+        let plain = attrs_of(understorey(1, &cloud, &trees, &UnderstoreySettings { las_classes: false, ..Default::default() }));
+        assert_eq!(plain.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["understorey"]);
+        let low = UnderstoreySettings { params: sylva_rs::trees::understorey::UnderstoreyParams { max_height: 1.0, ..Default::default() }, ..Default::default() };
+        let fewer = attrs_of(understorey(1, &cloud, &trees, &low));
+        let count = |a: &Attr| (n..cloud.len()).filter(|&i| a.get_f64(i) == 1.0).count();
+        assert!(count(&fewer[0].1) > 0 && count(&fewer[0].1) < shrub.len());
+        // Before the trees are segmented the stems stand in for them.
+        let mut bare = cloud.clone();
+        bare.attrs.remove("tree_id");
+        let by_stems = attrs_of(understorey(1, &bare, &trees, &Default::default()));
+        assert!((n..cloud.len()).all(|i| by_stems[0].1.get_f64(i) == 1.0));
+        bare.attrs.remove("height");
+        assert!(understorey(1, &bare, &trees, &Default::default()).is_err(), "heights are needed");
     }
 
     #[test]

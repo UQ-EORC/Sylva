@@ -7,6 +7,7 @@
 pub mod prune;
 pub mod stems;
 pub mod touch;
+pub mod understorey;
 
 use std::collections::HashMap;
 

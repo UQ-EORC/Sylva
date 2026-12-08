@@ -64,6 +64,7 @@ struct Params {
     wood: crate::analysis::WoodSettings,
     angles: crate::analysis::AngleSettings,
     canopy: crate::analysis::CanopySettings,
+    understorey: crate::analysis::UnderstoreySettings,
     quality: crate::analysis::QualitySettings,
     icp: sylva_rs::registration::IcpParams,
     icp_voxel: f64,
@@ -83,7 +84,7 @@ struct Params {
 }
 
 // Where the circle to crop to and the scanner stand belongs to the cloud in hand, not to the next one.
-crate::store_fields!(Params { voxel_size, random_points, outlier_k, outlier_ratio, clean, crop_radius, expression, stem_search, use_pmf, csf, pmf, dtm_resolution, chm_resolution, stems, segment, height_percentile, prune, qsm, wood, angles, canopy, quality, icp, icp_voxel, distance_limit, m3c2, survey, scan, gap, hemi, voxels, vox_file, leaves, epochs } skip { crop_centre, scan_origin });
+crate::store_fields!(Params { voxel_size, random_points, outlier_k, outlier_ratio, clean, crop_radius, expression, stem_search, use_pmf, csf, pmf, dtm_resolution, chm_resolution, stems, segment, height_percentile, prune, qsm, wood, angles, canopy, understorey, quality, icp, icp_voxel, distance_limit, m3c2, survey, scan, gap, hemi, voxels, vox_file, leaves, epochs } skip { crop_centre, scan_origin });
 
 impl Default for Params {
     fn default() -> Self {
@@ -115,6 +116,7 @@ impl Default for Params {
             wood: Default::default(),
             angles: Default::default(),
             canopy: Default::default(),
+            understorey: Default::default(),
             quality: Default::default(),
             icp: sylva_rs::registration::IcpParams { method: "plane".into(), trim: 0.9, ..Default::default() },
             icp_voxel: 0.05,
