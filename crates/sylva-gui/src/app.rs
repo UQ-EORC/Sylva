@@ -104,7 +104,9 @@ impl Default for Params {
             // The library's 3 favours recall and leaves the false stems to later steps; shrubs and
             // foliage seldom give circles in five slices, one above the other.
             stems: StemParams { min_slices: 5, ..Default::default() },
-            segment: SegmentParams::default(),
+            // Off in the library, where the tree list comes first; here the trees go on to structure
+            // models, and the shrubs a tree would otherwise take are modelled as its branches.
+            segment: SegmentParams { understorey_height: 10.0, ..Default::default() },
             // Squat stems are shrubs and stumps: no tree 0.2 m or more across is under ten diameters tall.
             prune: PruneParams { min_slenderness: 10.0, ..Default::default() },
             prune_max_dbh: 0.0,
@@ -922,6 +924,7 @@ impl App {
                 row(ui, "Graph voxel (m)", egui::DragValue::new(&mut p.segment.voxel_size).range(0.01..=1.0).speed(0.005));
                 row(ui, "Longest edge (m)", egui::DragValue::new(&mut p.segment.max_edge).range(0.05..=10.0).speed(0.05));
                 row(ui, "Crown reach (m, 0 = no limit)", egui::DragValue::new(&mut p.segment.max_reach).range(0.0..=100.0).speed(0.1));
+                row(ui, "Understorey height (m, 0 = off)", egui::DragValue::new(&mut p.segment.understorey_height).range(0.0..=50.0).speed(0.5));
             });
             if ui.add_enabled(idle && has_height && has_trees, egui::Button::new("Segment trees")).on_disabled_hover_text("Needs stems: run Detect stems first").on_hover_text("Writes the attribute 'tree_id' and the tree heights").clicked() {
                 step = Some(Next::Segment);

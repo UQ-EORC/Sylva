@@ -31,6 +31,7 @@ pub const TIPS: &[(&str, &str)] = &[
     ("Graph voxel (m)", "The trees are grown over a graph of the cloud thinned to this spacing. Smaller separates finer structure and takes more time and memory."),
     ("Longest edge (m)", "Points farther apart than this are not joined. Raise it where crowns are sparsely sampled and parts of trees stay unassigned; lower it where neighbouring crowns run into one another."),
     ("Crown reach (m, 0 = no limit)", "Farthest a tree may reach sideways from its stem. Set it to the widest crown radius of the stand to stop a tree taking the points of a stem that was not detected."),
+    ("Understorey height (m, 0 = off)", "Low vegetation away from every stem competes for points as a plant of this height would, and what it wins belongs to no tree. With 0 a tree takes all the shrubs and grass connected to it. Raise it if trees still hold understorey; lower it, or switch it off, if small trees lose their crowns to it."),
     // Pruning.
     ("Lowest tree kept (m)", "Trees lower than this are removed, and so are trees with no height. Stems found in shrubs and other low vegetation go with it. Lower it to keep saplings."),
     ("Least height / diameter", "A stem wider than the diameter below is removed when its height is less than this many diameters: a shrub or a stump fitted as a stem. 0 switches the test off. Raise it if squat false stems remain."),
