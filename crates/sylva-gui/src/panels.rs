@@ -12,6 +12,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 use super::{row, App, Next, Tab};
 use crate::analysis::{self, Chart};
 use crate::ops::{self, Outcome};
+use crate::settings;
 use crate::survey;
 
 impl App {
@@ -41,13 +42,16 @@ impl App {
             let p = &mut self.params.qsm;
             ui.label(if segmented { "A cylinder model of every segmented tree, anchored on its stem diameter." } else { "The layer has no tree labels: it is modelled as a single tree." });
             egui::Grid::new("qsm").num_columns(2).show(ui, |ui| {
-                row(ui, "Thin each tree to (m)", egui::DragValue::new(&mut p.voxel_size).range(0.0..=0.5).speed(0.001));
-                row(ui, "Fewest points per tree", egui::DragValue::new(&mut p.min_points).range(100.0..=1e7).speed(100.0));
+                row(ui, "Thin each tree to (m)", egui::DragValue::new(&mut p.plot.voxel_size).range(0.0..=0.5).speed(0.001));
+                row(ui, "Fewest points per tree", egui::DragValue::new(&mut p.plot.min_points).range(100.0..=1e7).speed(100.0));
                 row(ui, "Lowest tree modelled (m)", egui::DragValue::new(&mut p.min_height).range(0.0..=50.0).speed(0.1));
-                row(ui, "Widest cylinder (radius / DBH)", egui::DragValue::new(&mut p.max_radius_dbh).range(0.0..=5.0).speed(0.01));
+                row(ui, "Widest cylinder (radius / DBH)", egui::DragValue::new(&mut p.plot.max_radius_dbh).range(0.0..=5.0).speed(0.01));
             });
-            ui.checkbox(&mut p.wood, "Filter the wood first");
-            ui.add_enabled(has_height, egui::Checkbox::new(&mut p.buttress, "Mesh buttresses")).on_disabled_hover_text("Needs heights: run Ground and heights first");
+            ui.checkbox(&mut p.plot.wood, "Filter the wood first");
+            ui.add_enabled(has_height, egui::Checkbox::new(&mut p.plot.buttress, "Mesh buttresses")).on_disabled_hover_text("Needs heights: run Ground and heights first");
+            if settings::section(ui, "models", |ui| settings::plot_params(ui, &mut p.plot)) {
+                p.plot = Default::default();
+            }
             if ui.add_enabled(idle, egui::Button::new("Build structure models")).clicked() {
                 step = Some(Next::Qsm);
             }
@@ -56,10 +60,13 @@ impl App {
             let p = &mut self.params.leaves;
             ui.horizontal(|ui| {
                 ui.label("Leaf");
-                ui.add(egui::DragValue::new(&mut p.length).range(0.005..=1.0).speed(0.001).suffix(" m long")).on_hover_text("Length of one leaf. With the width it sets the area of a leaf, and so how many leaves the leaf points stand for");
-                ui.add(egui::DragValue::new(&mut p.width).range(0.002..=1.0).speed(0.001).suffix(" m wide")).on_hover_text("Width of one leaf");
+                ui.add(egui::DragValue::new(&mut p.add.shape.length).range(0.005..=1.0).speed(0.001).suffix(" m long")).on_hover_text("Length of one leaf. With the width it sets the area of a leaf, and so how many leaves the leaf points stand for");
+                ui.add(egui::DragValue::new(&mut p.add.shape.width).range(0.002..=1.0).speed(0.001).suffix(" m wide")).on_hover_text("Width of one leaf");
             });
-            ui.checkbox(&mut p.measured_angles, "Leaf angles as measured").on_hover_text("Off: a spherical distribution");
+            ui.checkbox(&mut p.measured_angles, "Leaf angles as measured").on_hover_text("Off: the de Wit distribution named in All settings, spherical at first");
+            if settings::section(ui, "leaves", |ui| settings::leaf_settings(ui, p)) {
+                *p = Default::default();
+            }
             ui.horizontal(|ui| {
                 if ui.add_enabled(idle && has_models && has_wood, egui::Button::new("Place leaves on the models")).on_disabled_hover_text("Needs structure models and the 'wood' attribute of Separate leaves and wood").clicked() {
                     step = Some(Next::Leaves);
@@ -78,8 +85,12 @@ impl App {
                 ui.label("This layer holds the sampled voxels of a ray-traced grid.");
                 if ui.add_enabled(idle, egui::Button::new("Export voxel file…")).clicked() {
                     if let Some(path) = rfd::FileDialog::new().set_file_name("plot.vox").add_filter("Voxel file", &["vox"]).save_file() {
-                        self.jobs.push("Exporting voxels", move || crate::pulses::export_vox(&grid, &path));
+                        let options = self.params.vox_file;
+                        self.jobs.push("Exporting voxels", move || crate::pulses::export_vox(&grid, &path, options));
                     }
+                }
+                if settings::section(ui, "vox file", |ui| settings::write_options(ui, &mut self.params.vox_file)) {
+                    self.params.vox_file = Default::default();
                 }
             }
             match shots {
@@ -91,33 +102,42 @@ impl App {
                     }
                     let p = &mut self.params;
                     egui::Grid::new("gap").num_columns(2).show(ui, |ui| {
-                        row(ui, "Canopy starts at (m)", egui::DragValue::new(&mut p.gap_min_height).range(0.0..=20.0).speed(0.05));
-                        row(ui, "Height bin (m)", egui::DragValue::new(&mut p.gap_height_bin).range(0.1..=5.0).speed(0.05));
+                        row(ui, "Canopy starts at (m)", egui::DragValue::new(&mut p.gap.min_height).range(0.0..=20.0).speed(0.05));
+                        row(ui, "Height bin (m)", egui::DragValue::new(&mut p.gap.height_bin).range(0.1..=5.0).speed(0.05));
                     });
+                    if settings::section(ui, "gap", |ui| settings::gap_settings(ui, &mut p.gap)) {
+                        p.gap = Default::default();
+                    }
                     if ui.add_enabled(idle && has_height, egui::Button::new("Gap probability and plant area")).on_disabled_hover_text("Needs heights: run Ground and heights first").on_hover_text("Gap probability by zenith and height, effective PAI three ways, clumping and cover").clicked() {
                         step = Some(Next::Gap);
                     }
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut p.hemi_size).range(100..=4000).speed(10.0).suffix(" px")).on_hover_text("Width and height of the hemispherical image in pixels");
-                        egui::ComboBox::from_id_salt("lens").selected_text(format!("{:?}", p.hemi_lens)).show_ui(ui, |ui| {
+                        ui.add(egui::DragValue::new(&mut p.hemi.size).range(100..=4000).speed(10.0).suffix(" px")).on_hover_text("Width and height of the hemispherical image in pixels");
+                        egui::ComboBox::from_id_salt("lens").selected_text(format!("{:?}", p.hemi.lens)).show_ui(ui, |ui| {
                             use sylva_rs::canopy::hemi::Lens;
                             for lens in [Lens::Equidistant, Lens::EquisolidAngle, Lens::Orthographic, Lens::Stereographic] {
-                                ui.selectable_value(&mut p.hemi_lens, lens, format!("{lens:?}"));
+                                ui.selectable_value(&mut p.hemi.lens, lens, format!("{lens:?}"));
                             }
                         });
                     });
+                    if settings::section(ui, "hemi", |ui| settings::hemi_settings(ui, &mut p.hemi)) {
+                        p.hemi = Default::default();
+                    }
                     if ui.add_enabled(idle, egui::Button::new("Hemispherical image")).clicked() {
                         step = Some(Next::Hemi);
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Within");
-                        ui.add(egui::DragValue::new(&mut p.ray_range).range(0.0..=2000.0).speed(0.5).suffix(" m")).on_hover_text("The voxel grid covers the echoes within this range of the scanner; 0 takes every echo, which on a real scan stretches the grid to stray echoes far away");
+                        ui.add(egui::DragValue::new(&mut p.voxels.max_range).range(0.0..=2000.0).speed(0.5).suffix(" m")).on_hover_text("The voxel grid covers the echoes within this range of the scanner; 0 takes every echo, which on a real scan stretches the grid to stray echoes far away");
                         ui.label("voxels of");
-                        ui.add(egui::DragValue::new(&mut p.ray_voxel).range(0.05..=10.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels. Smaller resolves finer structure, but each voxel is crossed by fewer pulses and its plant area density is less certain");
+                        ui.add(egui::DragValue::new(&mut p.voxels.params.voxel_size).range(0.05..=10.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels. Smaller resolves finer structure, but each voxel is crossed by fewer pulses and its plant area density is less certain");
                         if ui.add_enabled(idle, egui::Button::new("Ray-traced voxels")).on_hover_text("Path lengths and plant area density per voxel; the sampled voxels become a layer").clicked() {
                             step = Some(Next::Voxels);
                         }
                     });
+                    if settings::section(ui, "voxels", |ui| settings::voxel_settings(ui, &mut p.voxels)) {
+                        p.voxels = Default::default();
+                    }
                     if ui.add_enabled(idle, egui::Button::new("Save pulses…")).on_hover_text("A shots file (.parquet), which keeps the pulses that returned nothing").clicked() {
                         if let Some(path) = rfd::FileDialog::new().set_file_name("pulses.parquet").add_filter("Shots file", &["parquet"]).save_file() {
                             self.jobs.push("Saving pulses", move || crate::pulses::save(&shots, &path));
@@ -138,40 +158,52 @@ impl App {
                             let (cloud, name, origin) = (cloud.clone(), name.clone(), p.scan_origin);
                             self.jobs.push("Making pulses", move || crate::pulses::from_scan(&name, &cloud, origin));
                         }
-                        ui.add(egui::DragValue::new(&mut p.scan_step).range(0.02..=5.0).speed(0.01).suffix("°")).on_hover_text("Angle between neighbouring pulses of the simulated scan. Smaller is denser and slower");
+                        ui.add(egui::DragValue::new(&mut p.scan.resolution_deg).range(0.02..=5.0).speed(0.01).suffix("°")).on_hover_text("Angle between neighbouring pulses of the simulated scan. Smaller is denser and slower");
                         if ui.add_enabled(idle, egui::Button::new("Simulate a scan")).on_hover_text("A scan of this cloud on an angular grid, with the pulses that meet nothing kept").clicked() {
-                            let (cloud, name, origin, step) = (cloud.clone(), name.clone(), p.scan_origin, p.scan_step);
-                            self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, step));
+                            let (cloud, name, origin, scan) = (cloud.clone(), name.clone(), p.scan_origin, p.scan.clone());
+                            self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, &scan));
                         }
                     });
+                    if settings::section(ui, "scan", |ui| settings::scan_settings(ui, &mut p.scan)) {
+                        p.scan = Default::default();
+                    }
                 }
             }
         });
 
         egui::CollapsingHeader::new("Leaves and wood").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.leaf_voxel).range(0.0..=0.2).speed(0.001).suffix(" m")).on_hover_text("Each tree is thinned to this spacing before leaves and wood are separated; 0 uses every point");
+                ui.add(egui::DragValue::new(&mut self.params.wood.voxel_size).range(0.0..=0.2).speed(0.001).suffix(" m")).on_hover_text("Each tree is thinned to this spacing before leaves and wood are separated; 0 uses every point");
                 if ui.add_enabled(idle, egui::Button::new("Separate leaves and wood")).on_hover_text("Graph-based separation, tree by tree; writes the attribute 'wood'").clicked() {
                     step = Some(Next::LeafWood);
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.leaf_neighbours).range(3..=100).prefix("k ")).on_hover_text("Neighbours the local surface at each leaf point is fitted to. More smooths the angles; fewer follows small leaves and is noisier");
+                ui.add(egui::DragValue::new(&mut self.params.angles.k).range(3..=100).prefix("k ")).on_hover_text("Neighbours the local surface at each leaf point is fitted to. More smooths the angles; fewer follows small leaves and is noisier");
                 if ui.add_enabled(idle, egui::Button::new("Leaf angle distribution")).on_hover_text("Inclination of the leaf points' local surface, with its beta and de Wit summaries").clicked() {
                     step = Some(Next::LeafAngles);
                 }
             });
+            if settings::section(ui, "wood", |ui| settings::wood_settings(ui, &mut self.params.wood)) {
+                self.params.wood = Default::default();
+            }
+            if settings::section(ui, "angles", |ui| settings::angle_settings(ui, &mut self.params.angles)) {
+                self.params.angles = Default::default();
+            }
         });
 
         egui::CollapsingHeader::new("Canopy").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.params.pad_voxel).range(0.05..=5.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels the plant area density is estimated in, and thickness of the layers of the profile");
+                ui.add(egui::DragValue::new(&mut self.params.canopy.pad.voxel_size).range(0.05..=5.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels the plant area density is estimated in, and thickness of the layers of the profile");
                 if ui.add_enabled(idle && has_height, egui::Button::new("Plant area profile")).on_disabled_hover_text("Needs heights: run Ground and heights first").clicked() {
                     step = Some(Next::Pad);
                 }
             });
             if ui.add_enabled(idle && has_height && segmented, egui::Button::new("Crown metrics")).on_disabled_hover_text("Needs segmented trees").on_hover_text("Crown area, width and base height, added to the tree table").clicked() {
                 step = Some(Next::Crowns);
+            }
+            if settings::section(ui, "canopy", |ui| settings::canopy_settings(ui, &mut self.params.canopy)) {
+                self.params.canopy = Default::default();
             }
         });
 
@@ -193,6 +225,9 @@ impl App {
                 ui.selectable_value(&mut plane, false, "Point to point");
                 self.params.icp.method = if plane { "plane" } else { "point" }.into();
             });
+            if settings::section(ui, "icp", |ui| settings::icp_params(ui, &mut self.params.icp)) {
+                self.params.icp = super::Params::default().icp;
+            }
             if ui.add_enabled(idle && target.is_some(), egui::Button::new("Align to target (ICP)")).on_hover_text("Fine registration: the two layers must already be roughly aligned").clicked() {
                 if let Some((_, _, target)) = target.clone() {
                     let (cloud, name, p, voxel) = (cloud.clone(), name.clone(), self.params.icp.clone(), self.params.icp_voxel);
@@ -236,11 +271,14 @@ impl App {
             ui.label("Tree by tree, with this layer as the earlier epoch:");
             egui::Grid::new("epochs").num_columns(2).show(ui, |ui| {
                 let p = &mut self.params.epochs;
-                row(ui, "Farthest match (m)", egui::DragValue::new(&mut p.max_distance).range(0.05..=10.0).speed(0.01));
-                row(ui, "Plot area (m²)", egui::DragValue::new(&mut p.area).range(1.0..=1e7).speed(10.0));
-                row(ui, "Years between", egui::DragValue::new(&mut p.years).range(0.01..=200.0).speed(0.05));
+                row(ui, "Farthest match (m)", egui::DragValue::new(&mut p.matching.max_distance).range(0.05..=10.0).speed(0.01));
+                row(ui, "Plot area (m²)", egui::DragValue::new(&mut p.summary.area).range(1.0..=1e7).speed(10.0));
+                row(ui, "Years between", egui::DragValue::new(&mut p.summary.years).range(0.01..=200.0).speed(0.05));
                 row(ui, "Registration error (m)", egui::DragValue::new(&mut p.registration_sigma).range(0.0..=1.0).speed(0.001));
             });
+            if settings::section(ui, "epochs", |ui| settings::epoch_settings(ui, &mut self.params.epochs)) {
+                self.params.epochs = Default::default();
+            }
             if ui.add_enabled(idle && other.is_some() && has_trees && segmented, egui::Button::new("Tree change")).on_disabled_hover_text("Both layers need heights, stems and segmented trees").on_hover_text("Survivors, deaths and recruits, increments with their uncertainty, the plot summary and, where both layers have structure models, their change").clicked() {
                 if let (Some((other_id, _, _)), Some(a)) = (other.clone(), self.viewer.layer(id)) {
                     if let Some(b) = self.viewer.layer(other_id) {
@@ -256,9 +294,12 @@ impl App {
                 }
             }
             ui.separator();
+            if settings::section(ui, "m3c2", |ui| settings::m3c2_params(ui, &mut self.params.m3c2)) {
+                self.params.m3c2 = analysis::m3c2_start();
+            }
             if ui.add_enabled(idle && other.is_some(), egui::Button::new("M3C2")).on_hover_text("Signed change along the surface normal with its level of detection; writes 'm3c2_distance', 'm3c2_lod' and 'm3c2_significant'").clicked() {
                 if let Some((_, other_name, other)) = other {
-                    let (cloud, p) = (cloud.clone(), self.params.m3c2.clone());
+                    let (cloud, p) = (cloud.clone(), self.params.m3c2);
                     self.jobs.push("M3C2", move || analysis::m3c2_change(id, &cloud, &other, &other_name, &p));
                 }
             }
@@ -266,6 +307,9 @@ impl App {
 
         egui::CollapsingHeader::new("Scan quality").show(ui, |ui| {
             ui.label("Range noise and the offset of each scan, from circles fitted to the stems.");
+            if settings::section(ui, "quality", |ui| settings::quality_settings(ui, &mut self.params.quality)) {
+                self.params.quality = Default::default();
+            }
             if ui.add_enabled(idle && has_height && has_trees, egui::Button::new("Measure on the stems")).on_disabled_hover_text("Needs heights and stems").clicked() {
                 step = Some(Next::Quality);
             }
@@ -329,13 +373,18 @@ impl App {
             ui.separator();
             let p = &mut self.params.survey;
             egui::Grid::new("coreg").num_columns(2).show(ui, |ui| {
-                row(ui, "Farthest pair of positions (m)", egui::DragValue::new(&mut p.max_pair_distance).range(1.0..=1000.0).speed(0.5));
+                row(ui, "Farthest pair of positions (m)", egui::DragValue::new(&mut p.config.max_pair_distance).range(1.0..=1000.0).speed(0.5));
                 row(ui, "Merged cloud spacing (m, 0 = every point)", egui::DragValue::new(&mut p.merged_voxel).range(0.0..=1.0).speed(0.005));
-                row(ui, "Threads (0 = automatic)", egui::DragValue::new(&mut p.workers).range(0..=256));
+                row(ui, "Threads (0 = automatic)", egui::DragValue::new(&mut p.config.workers).range(0..=256));
             });
-            ui.checkbox(&mut p.use_reflectors, "Use reflective targets where scans share them");
-            ui.checkbox(&mut p.refine_multiview, "Refine all scans jointly afterwards");
+            ui.checkbox(&mut p.config.use_reflectors, "Use reflective targets where scans share them");
+            ui.checkbox(&mut p.config.refine_multiview, "Refine all scans jointly afterwards");
             ui.add_enabled(source.as_ref().is_some_and(|s| s.has_priors()), egui::Checkbox::new(&mut p.use_priors, "Start from the project's scanner poses"));
+            if settings::section(ui, "coreg", |ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| settings::coreg_config(ui, &mut p.config));
+            }) {
+                p.config = survey::Settings::default().config;
+            }
             ui.add_space(4.0);
             if ui.add_enabled(source.as_ref().is_some_and(|s| s.len() >= 2) && !self.jobs.busy(), egui::Button::new("Coregister")).clicked() {
                 self.run_survey();
@@ -363,18 +412,28 @@ impl App {
             });
             ui.separator();
             let p = &mut self.rxp;
-            ui.checkbox(&mut p.misses, "Recover the pulses that returned nothing").on_hover_text("From the timing and geometry of the pulses that did return. Without them gap probabilities are biased low");
-            ui.add_enabled_ui(p.misses, |ui| {
+            ui.checkbox(&mut p.options.fill_missing, "Recover the pulses that returned nothing").on_hover_text("From the timing and geometry of the pulses that did return. Without them gap probabilities are biased low");
+            ui.add_enabled_ui(p.options.fill_missing, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.rxp_sweep.0, "Sweep from zenith").on_hover_text("The first and last zenith of the mirror sweep, from the scan pattern. Left out, each line is taken to end at its outermost return, and the pulses into open sky beyond it are lost");
-                    ui.add_enabled(self.rxp_sweep.0, egui::DragValue::new(&mut self.rxp_sweep.1).range(0.0..=180.0).speed(0.5).suffix("°"));
-                    ui.label("to");
-                    ui.add_enabled(self.rxp_sweep.0, egui::DragValue::new(&mut self.rxp_sweep.2).range(0.0..=180.0).speed(0.5).suffix("°"));
+                    let mut sweep = p.options.zenith_range.is_some();
+                    if ui.checkbox(&mut sweep, "Sweep from zenith").on_hover_text("The first and last zenith of the mirror sweep, from the scan pattern. Left out, each line is taken to end at its outermost return, and the pulses into open sky beyond it are lost").changed() {
+                        p.options.zenith_range = sweep.then_some((30.0, 130.0));
+                    }
+                    match &mut p.options.zenith_range {
+                        Some((first, last)) => {
+                            ui.add(egui::DragValue::new(first).range(0.0..=180.0).speed(0.5).suffix("°"));
+                            ui.label("to");
+                            ui.add(egui::DragValue::new(last).range(0.0..=180.0).speed(0.5).suffix("°"));
+                        }
+                        None => {
+                            ui.weak("as recorded");
+                        }
+                    }
                 });
             });
             ui.horizontal(|ui| {
                 ui.label("Keep every");
-                ui.add(egui::DragValue::new(&mut p.stride).range(1..=1000)).on_hover_text("Thins the scan: 4 keeps a quarter of the pulses, whether or not they returned");
+                ui.add(egui::DragValue::new(&mut p.options.shot_stride).range(1..=1000)).on_hover_text("Thins the scan: 4 keeps a quarter of the pulses, whether or not they returned");
                 ui.label("pulse fired (1 = all)");
             });
             ui.horizontal(|ui| {
@@ -398,10 +457,14 @@ impl App {
             if p.matrix.is_some() && self.rxp_files.len() > 1 {
                 ui.colored_label(ui.visuals().warn_fg_color, "The one matrix is applied to every scan chosen.");
             }
+            if settings::section(ui, "rxp", |ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| settings::rxp_options(ui, &mut p.options));
+            }) {
+                p.options = crate::pulses::RxpSettings::default().options;
+            }
             ui.add_space(4.0);
             if ui.add_enabled(!self.rxp_files.is_empty(), egui::Button::new("Read")).clicked() {
-                let mut settings = self.rxp.clone();
-                settings.zenith = (settings.misses && self.rxp_sweep.0).then_some((self.rxp_sweep.1, self.rxp_sweep.2));
+                let settings = self.rxp.clone();
                 let files = self.rxp_files.clone();
                 self.read_pulses(&files, &settings);
                 self.show_rxp = false;

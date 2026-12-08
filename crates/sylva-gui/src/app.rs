@@ -22,6 +22,7 @@ use crate::jobs::Jobs;
 use crate::layer::{Layer, Source};
 use crate::ops::{self, GroundMethod, Outcome};
 use crate::render::Renderer;
+use crate::settings;
 use crate::viewer::{Pick, Settings, Viewer};
 use crate::ViewOptions;
 
@@ -44,6 +45,7 @@ struct Params {
     outlier_k: usize,
     outlier_ratio: f64,
     crop_centre: [f64; 2],
+    clean: ops::CleanSettings,
     crop_radius: f64,
     expression: String,
     use_pmf: bool,
@@ -53,37 +55,29 @@ struct Params {
     chm_resolution: f64,
     stems: StemParams,
     segment: SegmentParams,
+    /// Percentile (0 to 100) of a tree's point heights that is its height.
+    height_percentile: f64,
     prune: PruneParams,
-    /// Widest stem kept by pruning (m); 0 for no limit.
-    prune_max_dbh: f64,
     qsm: crate::analysis::QsmSettings,
-    leaf_voxel: f64,
-    leaf_neighbours: usize,
-    pad_voxel: f64,
+    wood: crate::analysis::WoodSettings,
+    angles: crate::analysis::AngleSettings,
+    canopy: crate::analysis::CanopySettings,
+    quality: crate::analysis::QualitySettings,
     icp: sylva_rs::registration::IcpParams,
     icp_voxel: f64,
     distance_limit: f64,
-    m3c2: crate::analysis::M3c2Settings,
+    m3c2: sylva_rs::change::points::M3c2Params,
     survey: crate::survey::Settings,
     /// Where a scan is taken from, for pulses made from a layer.
     scan_origin: [f64; 3],
-    scan_step: f64,
-    gap_min_height: f64,
-    gap_height_bin: f64,
-    hemi_size: usize,
-    hemi_lens: sylva_rs::canopy::hemi::Lens,
-    ray_voxel: f64,
-    /// The voxel grid covers the echoes within this range of the scanner (m, 0 = every echo).
-    ray_range: f64,
+    scan: crate::pulses::ScanSettings,
+    gap: crate::pulses::GapSettings,
+    hemi: crate::pulses::HemiSettings,
+    voxels: crate::pulses::VoxelSettings,
+    /// Which voxels a voxel file holds.
+    vox_file: sylva_rs::voxel::WriteOptions,
     leaves: crate::analysis::LeafSettings,
     epochs: crate::epochs::Settings,
-}
-
-impl Params {
-    /// The pruning settings as the library takes them.
-    fn prune(&self) -> PruneParams {
-        PruneParams { max_dbh: (self.prune_max_dbh > 0.0).then_some(self.prune_max_dbh), ..self.prune.clone() }
-    }
 }
 
 impl Default for Params {
@@ -94,6 +88,7 @@ impl Default for Params {
             outlier_k: 16,
             outlier_ratio: 2.0,
             crop_centre: [0.0, 0.0],
+            clean: Default::default(),
             crop_radius: 20.0,
             expression: "height > 2".into(),
             use_pmf: false,
@@ -108,25 +103,24 @@ impl Default for Params {
             // models, and the shrubs a tree would otherwise take are modelled as its branches.
             segment: SegmentParams { understorey_height: 10.0, ..Default::default() },
             // Squat stems are shrubs and stumps: no tree 0.2 m or more across is under ten diameters tall.
+            height_percentile: 100.0,
             prune: PruneParams { min_slenderness: 10.0, ..Default::default() },
-            prune_max_dbh: 0.0,
             qsm: Default::default(),
-            leaf_voxel: 0.02,
-            leaf_neighbours: 12,
-            pad_voxel: 0.5,
+            wood: Default::default(),
+            angles: Default::default(),
+            canopy: Default::default(),
+            quality: Default::default(),
             icp: sylva_rs::registration::IcpParams { method: "plane".into(), trim: 0.9, ..Default::default() },
             icp_voxel: 0.05,
             distance_limit: 1.0,
-            m3c2: Default::default(),
+            m3c2: crate::analysis::m3c2_start(),
             survey: Default::default(),
             scan_origin: [0.0; 3],
-            scan_step: 0.25,
-            gap_min_height: 1.0,
-            gap_height_bin: 0.5,
-            hemi_size: 800,
-            hemi_lens: sylva_rs::canopy::hemi::Lens::Equidistant,
-            ray_voxel: 0.5,
-            ray_range: 50.0,
+            scan: Default::default(),
+            gap: Default::default(),
+            hemi: Default::default(),
+            voxels: Default::default(),
+            vox_file: Default::default(),
             leaves: Default::default(),
             epochs: Default::default(),
         }
@@ -225,8 +219,6 @@ pub struct App {
     show_rxp: bool,
     rxp_files: Vec<PathBuf>,
     rxp: crate::pulses::RxpSettings,
-    /// The zenith limits of the sweep typed in that window, used when its box is ticked.
-    rxp_sweep: (bool, f64, f64),
     /// Simulate a scan of the first cloud read and run the pulse tools on it.
     demo_pulses: bool,
     picture: usize,
@@ -303,7 +295,6 @@ impl App {
             show_rxp: false,
             rxp_files: Vec::new(),
             rxp: Default::default(),
-            rxp_sweep: (false, 30.0, 130.0),
             demo_pulses: start.pulses,
             picture: 0,
             picture_texture: None,
@@ -409,33 +400,36 @@ impl App {
                 self.jobs.push("Detecting stems", move || ops::detect_stems(id, &cloud, &p));
             }
             Next::Segment => {
-                let (p, trees) = (self.params.segment.clone(), layer.trees.clone());
-                self.jobs.push("Segmenting trees", move || ops::segment_trees(id, &cloud, &trees, &p));
+                let (p, trees, percentile) = (self.params.segment.clone(), layer.trees.clone(), self.params.height_percentile);
+                self.jobs.push("Segmenting trees", move || ops::segment_trees(id, &cloud, &trees, &p, percentile));
             }
             Next::Prune => {
-                let (p, trees) = (self.params.prune(), layer.trees.clone());
+                let (p, trees) = (self.params.prune.clone(), layer.trees.clone());
                 self.jobs.push("Pruning trees", move || ops::prune_trees(id, &cloud, &trees, &p));
             }
-            Next::Crowns => self.jobs.push("Crown metrics", move || crate::analysis::crown_metrics(id, &cloud)),
+            Next::Crowns => {
+                let fraction = self.params.canopy.crown_base_fraction;
+                self.jobs.push("Crown metrics", move || crate::analysis::crown_metrics(id, &cloud, fraction))
+            }
             Next::Qsm => {
                 let (p, trees) = (self.params.qsm.clone(), layer.trees.clone());
                 self.jobs.push("Building structure models", move || crate::analysis::build_qsms(id, &cloud, &trees, &p));
             }
             Next::LeafWood => {
-                let voxel = self.params.leaf_voxel;
-                self.jobs.push("Separating leaves and wood", move || crate::analysis::leaf_wood(id, &cloud, voxel));
+                let p = self.params.wood.clone();
+                self.jobs.push("Separating leaves and wood", move || crate::analysis::leaf_wood(id, &cloud, &p));
             }
             Next::LeafAngles => {
-                let k = self.params.leaf_neighbours;
-                self.jobs.push("Leaf angles", move || crate::analysis::leaf_angles(id, &cloud, k));
+                let p = self.params.angles.clone();
+                self.jobs.push("Leaf angles", move || crate::analysis::leaf_angles(id, &cloud, &p));
             }
             Next::Pad => {
-                let voxel = self.params.pad_voxel;
-                self.jobs.push("Plant area profile", move || crate::analysis::pad_profile(id, &cloud, voxel));
+                let p = self.params.canopy.pad.clone();
+                self.jobs.push("Plant area profile", move || crate::analysis::pad_profile(id, &cloud, &p));
             }
             Next::Quality => {
-                let trees = layer.trees.clone();
-                self.jobs.push("Scan quality", move || crate::analysis::stem_quality(id, &cloud, &trees));
+                let (trees, p) = (layer.trees.clone(), self.params.quality.clone());
+                self.jobs.push("Scan quality", move || crate::analysis::stem_quality(id, &cloud, &trees, &p));
             }
             Next::Leaves => {
                 let (Some(set), p) = (layer.qsm.clone(), self.params.leaves.clone()) else {
@@ -451,11 +445,19 @@ impl App {
                 };
                 let (name, dtm) = (layer.name.clone(), layer.dtm.clone());
                 let p = &self.params;
-                let (min_height, bin, size, lens, voxel, range) = (p.gap_min_height, p.gap_height_bin, p.hemi_size, p.hemi_lens, p.ray_voxel, p.ray_range);
                 match next {
-                    Next::Gap => self.jobs.push("Gap profile", move || crate::pulses::gap_profile(id, &cloud, &shots, min_height, bin)),
-                    Next::Hemi => self.jobs.push("Hemispherical image", move || crate::pulses::hemispherical(id, &cloud, &shots, size, lens, min_height)),
-                    _ => self.jobs.push("Ray-traced voxels", move || crate::pulses::voxels(id, &name, &shots, dtm.as_ref(), voxel, range)),
+                    Next::Gap => {
+                        let p = p.gap.clone();
+                        self.jobs.push("Gap profile", move || crate::pulses::gap_profile(id, &cloud, &shots, &p))
+                    }
+                    Next::Hemi => {
+                        let p = p.hemi.clone();
+                        self.jobs.push("Hemispherical image", move || crate::pulses::hemispherical(id, &cloud, &shots, &p))
+                    }
+                    _ => {
+                        let p = p.voxels.clone();
+                        self.jobs.push("Ray-traced voxels", move || crate::pulses::voxels(id, &name, &shots, dtm.as_ref(), &p))
+                    }
                 }
             }
         }
@@ -520,8 +522,8 @@ impl App {
                             }
                             if self.demo_pulses && from_file {
                                 if let Some(l) = self.viewer.layer(id) {
-                                    let (cloud, name, origin, step) = (l.cloud.clone(), l.name.clone(), self.params.scan_origin, self.params.scan_step);
-                                    self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, step));
+                                    let (cloud, name, origin, scan) = (l.cloud.clone(), l.name.clone(), self.params.scan_origin, self.params.scan.clone());
+                                    self.jobs.push("Simulating a scan", move || crate::pulses::simulate_scan(&name, &cloud, origin, &scan));
                                 }
                             }
                             if self.demo_pulses && pulses {
@@ -883,6 +885,15 @@ impl App {
                 }
                 row(ui, "Terrain model cell (m)", egui::DragValue::new(&mut p.dtm_resolution).range(0.05..=20.0).speed(0.01));
             });
+            if p.use_pmf {
+                if settings::section(ui, "pmf", |ui| settings::pmf_params(ui, &mut p.pmf)) {
+                p.pmf = Default::default();
+            }
+            } else {
+                if settings::section(ui, "csf", |ui| settings::csf_params(ui, &mut p.csf)) {
+                p.csf = Default::default();
+            }
+            }
             if ui.add_enabled(idle, egui::Button::new("Classify ground and take heights")).on_hover_text("Writes the attributes 'classification' and 'height'").clicked() {
                 step = Some(Next::Ground);
             }
@@ -916,6 +927,9 @@ impl App {
             if p.stems.slice_max < p.stems.slice_min {
                 p.stems.slice_max = p.stems.slice_min;
             }
+            if settings::section(ui, "stems", |ui| settings::stem_params(ui, &mut p.stems)) {
+                p.stems = Params::default().stems;
+            }
             if ui.add_enabled(idle && has_height, egui::Button::new("Detect stems")).on_disabled_hover_text("Needs heights: run Ground and heights first").clicked() {
                 step = Some(Next::Stems);
             }
@@ -926,6 +940,12 @@ impl App {
                 row(ui, "Crown reach (m, 0 = no limit)", egui::DragValue::new(&mut p.segment.max_reach).range(0.0..=100.0).speed(0.1));
                 row(ui, "Understorey height (m, 0 = off)", egui::DragValue::new(&mut p.segment.understorey_height).range(0.0..=50.0).speed(0.5));
             });
+            if settings::section(ui, "segment", |ui| {
+                settings::height_percentile(ui, &mut p.height_percentile);
+                settings::segment_params(ui, &mut p.segment);
+            }) {
+                (p.segment, p.height_percentile) = (Params::default().segment, 100.0);
+            }
             if ui.add_enabled(idle && has_height && has_trees, egui::Button::new("Segment trees")).on_disabled_hover_text("Needs stems: run Detect stems first").on_hover_text("Writes the attribute 'tree_id' and the tree heights").clicked() {
                 step = Some(Next::Segment);
             }
@@ -934,11 +954,16 @@ impl App {
                 row(ui, "Lowest tree kept (m)", egui::DragValue::new(&mut p.prune.min_height).range(0.0..=50.0).speed(0.1));
                 row(ui, "Least height / diameter", egui::DragValue::new(&mut p.prune.min_slenderness).range(0.0..=200.0).speed(0.5));
                 row(ui, "Applies above diameter (m)", egui::DragValue::new(&mut p.prune.slender_min_dbh).range(0.0..=5.0).speed(0.01));
-                row(ui, "Widest stem kept (m, 0 = no limit)", egui::DragValue::new(&mut p.prune_max_dbh).range(0.0..=10.0).speed(0.01));
+                let mut widest = p.prune.max_dbh.unwrap_or(0.0);
+                row(ui, "Widest stem kept (m, 0 = no limit)", egui::DragValue::new(&mut widest).range(0.0..=10.0).speed(0.01));
+                p.prune.max_dbh = (widest > 0.0).then_some(widest);
                 row(ui, "Merge stems within (m)", egui::DragValue::new(&mut p.prune.merge_radius).range(0.0..=5.0).speed(0.01));
                 row(ui, "Slices of a short stem", egui::DragValue::new(&mut p.prune.short_slices).range(0..=40));
                 row(ui, "Least quality of a short stem", egui::DragValue::new(&mut p.prune.min_quality_short).range(0.0..=1.0).speed(0.01));
             });
+            if settings::section(ui, "prune", |ui| settings::prune_params(ui, &mut p.prune)) {
+                p.prune = Params::default().prune;
+            }
             if ui.add_enabled(idle && has_trees && segmented, egui::Button::new("Prune trees")).on_disabled_hover_text("Needs segmented trees: run Segment trees first").on_hover_text("Removes what is not a tree and renumbers the rest by diameter; models and crown metrics are to be made again").clicked() {
                 step = Some(Next::Prune);
             }
@@ -948,15 +973,15 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut p.voxel_size).range(0.001..=10.0).speed(0.005).suffix(" m")).on_hover_text("One point is kept in each cube of this edge");
                 if ui.add_enabled(idle, egui::Button::new("Voxel downsample")).clicked() {
-                    let (cloud, name, size) = (cloud.clone(), name.clone(), p.voxel_size);
-                    jobs.push("Voxel downsample", move || ops::voxel_downsample(&name, &cloud, size));
+                    let (cloud, name, size, centroid) = (cloud.clone(), name.clone(), p.voxel_size, p.clean.centroid);
+                    jobs.push("Voxel downsample", move || ops::voxel_downsample(&name, &cloud, size, centroid));
                 }
             });
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut p.random_points).range(1..=usize::MAX).speed(10_000.0).suffix(" points")).on_hover_text("How many points to keep, chosen at random");
                 if ui.add_enabled(idle, egui::Button::new("Random subsample")).clicked() {
-                    let (cloud, name, n) = (cloud.clone(), name.clone(), p.random_points);
-                    jobs.push("Random subsample", move || ops::random_subsample(&name, &cloud, n));
+                    let (cloud, name, n, seed) = (cloud.clone(), name.clone(), p.random_points, p.clean.seed);
+                    jobs.push("Random subsample", move || ops::random_subsample(&name, &cloud, n, seed));
                 }
             });
             ui.horizontal(|ui| {
@@ -978,8 +1003,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut p.crop_radius).range(0.1..=100_000.0).speed(0.1).prefix("radius ").suffix(" m")).on_hover_text("Points within this horizontal distance of the centre are kept, whatever their height");
                 if ui.add_enabled(idle, egui::Button::new("Crop to circle")).on_hover_text("Click a point in the view, then 'Use as crop centre', to place the circle").clicked() {
-                    let (cloud, name, c, r) = (cloud.clone(), name.clone(), p.crop_centre, p.crop_radius);
-                    jobs.push("Cropping", move || ops::crop_cylinder(&name, &cloud, c, r));
+                    let (cloud, name, c, r, z) = (cloud.clone(), name.clone(), p.crop_centre, p.crop_radius, (p.clean.zmin, p.clean.zmax));
+                    jobs.push("Cropping", move || ops::crop_cylinder(&name, &cloud, c, r, z));
                 }
             });
             ui.separator();
@@ -988,6 +1013,9 @@ impl App {
             if ui.add_enabled(idle, egui::Button::new("Filter")).on_hover_text("Attribute names, x, y, z, comparisons, & | !, arithmetic").clicked() {
                 let (cloud, name, e) = (cloud.clone(), name.clone(), p.expression.clone());
                 jobs.push("Filtering", move || ops::filter_expression(&name, &cloud, &e));
+            }
+            if settings::section(ui, "clean", |ui| settings::clean_settings(ui, &mut p.clean)) {
+                p.clean = Default::default();
             }
         });
 

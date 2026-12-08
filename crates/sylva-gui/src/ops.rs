@@ -109,15 +109,27 @@ fn derived(name: &str, suffix: &str, cloud: PointCloud, before: usize) -> OpResu
     Ok(Outcome::Layer { name: format!("{name} ({suffix})"), path: None, cloud, note })
 }
 
-pub fn voxel_downsample(name: &str, cloud: &PointCloud, size: f64) -> OpResult {
+/// What the subsampling and cropping tools take beside their main value.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CleanSettings {
+    /// Voxel downsample: give the centre of mass of each voxel, without attributes, rather than its first point.
+    pub centroid: bool,
+    /// Random subsample: seed of the draw.
+    pub seed: u64,
+    /// Crop: lowest and highest z kept (m); no limit where not given.
+    pub zmin: Option<f64>,
+    pub zmax: Option<f64>,
+}
+
+pub fn voxel_downsample(name: &str, cloud: &PointCloud, size: f64, centroid: bool) -> OpResult {
     if !(size.is_finite() && size > 0.0) {
         return Err(format!("voxel size must be positive, got {size}"));
     }
-    derived(name, &format!("voxel {size} m"), filters::voxel_downsample(cloud, size, false), cloud.len())
+    derived(name, &format!("voxel {size} m"), filters::voxel_downsample(cloud, size, centroid), cloud.len())
 }
 
-pub fn random_subsample(name: &str, cloud: &PointCloud, n: usize) -> OpResult {
-    derived(name, "random", filters::random_subsample(cloud, n.min(cloud.len()), 0), cloud.len())
+pub fn random_subsample(name: &str, cloud: &PointCloud, n: usize, seed: u64) -> OpResult {
+    derived(name, "random", filters::random_subsample(cloud, n.min(cloud.len()), seed), cloud.len())
 }
 
 pub fn outlier_removal(name: &str, cloud: &PointCloud, k: usize, std_ratio: f64) -> OpResult {
@@ -127,11 +139,11 @@ pub fn outlier_removal(name: &str, cloud: &PointCloud, k: usize, std_ratio: f64)
     derived(name, "outliers removed", filters::statistical_outlier_removal(cloud, k, std_ratio), cloud.len())
 }
 
-pub fn crop_cylinder(name: &str, cloud: &PointCloud, centre: [f64; 2], radius: f64) -> OpResult {
+pub fn crop_cylinder(name: &str, cloud: &PointCloud, centre: [f64; 2], radius: f64, z: (Option<f64>, Option<f64>)) -> OpResult {
     if !(radius.is_finite() && radius > 0.0) {
         return Err(format!("radius must be positive, got {radius}"));
     }
-    derived(name, &format!("r {radius} m"), filters::crop_cylinder(cloud, centre[0], centre[1], radius, f64::NEG_INFINITY, f64::INFINITY), cloud.len())
+    derived(name, &format!("r {radius} m"), filters::crop_cylinder(cloud, centre[0], centre[1], radius, z.0.unwrap_or(f64::NEG_INFINITY), z.1.unwrap_or(f64::INFINITY)), cloud.len())
 }
 
 /// Keep the points an attribute expression holds for, e.g. `height > 2 & classification != 2`.
@@ -188,8 +200,9 @@ pub fn detect_stems(layer: u64, cloud: &PointCloud, params: &StemParams) -> OpRe
 }
 
 /// Give every point to a tree, from the stems found; writes `tree_id`
-/// (0 for no tree) and fills the trees' heights.
-pub fn segment_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &SegmentParams) -> OpResult {
+/// (0 for no tree) and fills the trees' heights, each the
+/// `height_percentile` (0 to 100) of its points' heights.
+pub fn segment_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &SegmentParams, height_percentile: f64) -> OpResult {
     if trees.is_empty() {
         return Err("no stems on this layer: run Detect stems first".into());
     }
@@ -201,7 +214,7 @@ pub fn segment_trees(layer: u64, cloud: &PointCloud, trees: &[Tree], params: &Se
     }
     let labels = sylva_rs::trees::segment_trees_masked(&cloud.xyz, &h, trees, &params, exclude.as_deref());
     let mut trees = trees.to_vec();
-    sylva_rs::trees::tree_heights(&h, &labels, &mut trees, 100.0);
+    sylva_rs::trees::tree_heights(&h, &labels, &mut trees, height_percentile);
     let assigned = labels.iter().filter(|&&l| l > 0).count();
     let note = format!("Segmented {} trees: {} of {} points assigned", trees.len(), count(assigned), count(cloud.len()));
     let tree_id = Attr::I32(labels.iter().map(|&l| l.max(0) as i32).collect());
@@ -324,7 +337,7 @@ mod tests {
         apply(&mut cloud, outcome);
         let outcome = detect_stems(1, &cloud, &StemParams::default()).unwrap();
         let (trees, _) = apply(&mut cloud, outcome);
-        let outcome = segment_trees(1, &cloud, &trees.unwrap(), &SegmentParams::default()).unwrap();
+        let outcome = segment_trees(1, &cloud, &trees.unwrap(), &SegmentParams::default(), 100.0).unwrap();
         let (trees, _) = apply(&mut cloud, outcome);
         let trees = trees.unwrap();
         let mut heights: Vec<f64> = trees.iter().map(|t| t.height).collect();
@@ -369,7 +382,7 @@ mod tests {
         // The detector's accuracy is tested in sylva-rs; here, that its result arrives.
         assert!(trees.len() + 2 >= truth && trees.len() <= 2 * truth, "{} stems for {truth} trees", trees.len());
 
-        let outcome = segment_trees(1, &cloud, &trees, &SegmentParams::default()).unwrap();
+        let outcome = segment_trees(1, &cloud, &trees, &SegmentParams::default(), 100.0).unwrap();
         let (trees, _) = apply(&mut cloud, outcome);
         let trees = trees.unwrap();
         assert!(trees.iter().filter(|t| t.height > 8.0).count() + 2 >= truth, "{trees:?}");
@@ -383,9 +396,9 @@ mod tests {
     fn filters_make_smaller_layers() {
         let cloud = plot();
         for outcome in [
-            voxel_downsample("p", &cloud, 0.2).unwrap(),
-            random_subsample("p", &cloud, 1000).unwrap(),
-            crop_cylinder("p", &cloud, [15.0, 15.0], 5.0).unwrap(),
+            voxel_downsample("p", &cloud, 0.2, false).unwrap(),
+            random_subsample("p", &cloud, 1000, 0).unwrap(),
+            crop_cylinder("p", &cloud, [15.0, 15.0], 5.0, (None, None)).unwrap(),
             filter_expression("p", &cloud, "classification == 2").unwrap(),
         ] {
             match outcome {
@@ -394,6 +407,6 @@ mod tests {
             }
         }
         assert!(filter_expression("p", &cloud, "no_such_attribute > 1").is_err());
-        assert!(voxel_downsample("p", &cloud, 0.0).is_err());
+        assert!(voxel_downsample("p", &cloud, 0.0, false).is_err());
     }
 }

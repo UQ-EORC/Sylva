@@ -16,6 +16,7 @@ mod pulses;
 mod render;
 mod saved;
 mod segedit;
+mod settings;
 mod survey;
 mod tips;
 mod usage;
@@ -158,7 +159,10 @@ impl Args {
             }
             None => None,
         };
-        Ok(Some(pulses::RxpSettings { misses: true, stride: self.pulse_stride.max(1), zenith, matrix: self.matrix.clone() }))
+        let mut settings = pulses::RxpSettings { matrix: self.matrix.clone(), ..Default::default() };
+        settings.options.shot_stride = self.pulse_stride.max(1);
+        settings.options.zenith_range = zenith;
+        Ok(Some(settings))
     }
     fn start(&self) -> Start {
         Start { demo: self.demo, process: self.process || self.analyse, analyse: self.analyse, demo_survey: self.demo_survey, pulses: self.demo_pulses }
@@ -236,14 +240,14 @@ fn process(viewer: &mut Viewer, id: u64, analyse: bool) -> Result<Vec<String>, S
     let mut steps: Vec<Box<Step>> = vec![
         Box::new(move |c, _| ops::ground_and_heights(id, c, &ops::GroundMethod::Csf(Default::default()), 0.5)),
         Box::new(move |c, _| ops::detect_stems(id, c, &Default::default())),
-        Box::new(move |c, t| ops::segment_trees(id, c, t, &Default::default())),
+        Box::new(move |c, t| ops::segment_trees(id, c, t, &Default::default(), 100.0)),
     ];
     if analyse {
-        steps.push(Box::new(move |c, _| analysis::crown_metrics(id, c)));
-        steps.push(Box::new(move |c, _| analysis::leaf_wood(id, c, 0.02)));
-        steps.push(Box::new(move |c, _| analysis::leaf_angles(id, c, 12)));
-        steps.push(Box::new(move |c, _| analysis::pad_profile(id, c, 0.5)));
-        steps.push(Box::new(move |c, t| analysis::stem_quality(id, c, t)));
+        steps.push(Box::new(move |c, _| analysis::crown_metrics(id, c, 0.1)));
+        steps.push(Box::new(move |c, _| analysis::leaf_wood(id, c, &Default::default())));
+        steps.push(Box::new(move |c, _| analysis::leaf_angles(id, c, &Default::default())));
+        steps.push(Box::new(move |c, _| analysis::pad_profile(id, c, &Default::default())));
+        steps.push(Box::new(move |c, t| analysis::stem_quality(id, c, t, &Default::default())));
         steps.push(Box::new(move |c, t| analysis::build_qsms(id, c, t, &Default::default())));
     }
     let leaves = analyse;

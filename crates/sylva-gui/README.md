@@ -19,6 +19,9 @@ sylva-gui --demo                                   # a small synthetic plot
   layers; colour by elevation, RGB, or any attribute, as a ramp or as labels;
   eye-dome lighting; perspective and orthographic views; point picking with
   the attributes of the point; distance measurement.
+- **Every setting**: each tool shows its common settings and, under *All
+  settings*, every setting of the library functions it calls, by the
+  library's own names and with the library's explanation of each.
 - **Plot workflow**: ground classification (cloth simulation or progressive
   morphological filter) and heights above a terrain model; stem detection
   with diameters; tree segmentation with tree heights; pruning of what is

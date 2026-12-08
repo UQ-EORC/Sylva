@@ -142,27 +142,25 @@ pub fn synthetic(n_scans: usize, seed: u64) -> Source {
     Source { label: format!("synthetic survey of {n_scans} scans"), names, specs, options: SurveyOptions::default(), priors: Vec::new() }
 }
 
-/// The choices the interface offers; everything else keeps the defaults of the library.
-#[derive(Debug, Clone, PartialEq)]
+/// The settings of a coregistration.
+#[derive(Debug, Clone)]
 pub struct Settings {
-    /// Use reflective targets where two scans share enough of them.
-    pub use_reflectors: bool,
-    /// Refine all scans jointly after the pose graph.
-    pub refine_multiview: bool,
-    /// Farthest apart (m) two scan positions may be for the pair to be tried.
-    pub max_pair_distance: f64,
+    /// The library's settings of the coregistration. Of these,
+    /// `use_reflectors` uses reflective targets where two scans share enough
+    /// of them, `refine_multiview` refines all scans jointly after the pose
+    /// graph, `max_pair_distance` is the farthest apart (m) two scan
+    /// positions may be for the pair to be tried, and `workers` the threads
+    /// preparing scans (0 chooses from the cores and free memory).
+    pub config: CoregConfig,
     /// Start from the project's own scanner poses.
     pub use_priors: bool,
-    /// Threads preparing scans; 0 chooses from the cores and free memory.
-    pub workers: i64,
     /// Spacing (m) the merged cloud is thinned to; 0 keeps every point.
     pub merged_voxel: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let cfg = CoregConfig::default();
-        Settings { use_reflectors: cfg.use_reflectors, refine_multiview: cfg.refine_multiview, max_pair_distance: cfg.max_pair_distance, use_priors: false, workers: 0, merged_voxel: 0.05 }
+        Settings { config: CoregConfig { workers: 0, ..Default::default() }, use_priors: false, merged_voxel: 0.05 }
     }
 }
 
@@ -203,7 +201,7 @@ pub fn run(source: &Source, settings: &Settings, log: &(dyn Fn(&str) + Sync)) ->
     if source.len() < 2 {
         return Err("coregistration needs at least two scans".into());
     }
-    let cfg = CoregConfig { use_reflectors: settings.use_reflectors, refine_multiview: settings.refine_multiview, max_pair_distance: settings.max_pair_distance, workers: settings.workers, ..Default::default() };
+    let cfg = settings.config.clone();
     let mut options = source.options.clone();
     if settings.use_priors && source.has_priors() {
         options.priors = Some(source.priors.clone());

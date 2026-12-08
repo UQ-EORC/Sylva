@@ -71,30 +71,20 @@ impl Chart {
 
 // --------------------------------------------------------------------- QSMs
 
-/// What the interface lets the user choose for the structure models.
-#[derive(Debug, Clone, PartialEq)]
+/// The settings of the structure models.
+#[derive(Debug, Clone)]
 pub struct QsmSettings {
-    /// Thin each tree to this spacing first (m); 0 keeps every point.
-    pub voxel_size: f64,
-    /// Run the wood filter on each tree first.
-    pub wood: bool,
-    /// Look for a buttress on each tree and mesh it (needs heights).
-    pub buttress: bool,
-    /// Trees with fewer points are skipped.
-    pub min_points: f64,
+    /// The library's settings of a plot of models, with those of each model in them.
+    pub plot: PlotParams,
     /// Segmented trees lower than this are skipped (m); 0 models them all.
     /// Stems found in low vegetation are given a clump of it for a crown,
     /// and a model of that is of no use.
     pub min_height: f64,
-    /// No cylinder is wider in radius than this times the stem's DBH; 0 for
-    /// no such limit.
-    pub max_radius_dbh: f64,
 }
 
 impl Default for QsmSettings {
     fn default() -> Self {
-        let p = PlotParams::default();
-        QsmSettings { voxel_size: p.voxel_size, wood: p.wood, buttress: p.buttress, min_points: p.min_points, min_height: 4.0, max_radius_dbh: p.max_radius_dbh }
+        QsmSettings { plot: PlotParams::default(), min_height: 4.0 }
     }
 }
 
@@ -138,7 +128,7 @@ impl QsmSet {
 /// layer has no `tree_id`, one model of the whole cloud as a single tree.
 pub fn build_qsms(layer: u64, cloud: &PointCloud, trees: &[Tree], s: &QsmSettings) -> OpResult {
     let h = cloud.attr_f64("height");
-    if s.buttress && h.is_none() {
+    if s.plot.buttress && h.is_none() {
         return Err("buttresses need heights above ground: run Ground and heights first".into());
     }
     let (mut labels, single) = match tree_labels(cloud) {
@@ -155,8 +145,7 @@ pub fn build_qsms(layer: u64, cloud: &PointCloud, trees: &[Tree], s: &QsmSetting
         }
     }
     let stems: Vec<(i64, [f64; 2], f64)> = if single { Vec::new() } else { trees.iter().map(|t| (t.tree_id, [t.x, t.y], t.dbh)).collect() };
-    let params = PlotParams { voxel_size: s.voxel_size, wood: s.wood, buttress: s.buttress, min_points: s.min_points, max_radius_dbh: s.max_radius_dbh, ..Default::default() };
-    let models = plot::build_plot(&cloud.xyz, &labels, h.as_deref(), &stems, &params).map_err(err)?;
+    let models = plot::build_plot(&cloud.xyz, &labels, h.as_deref(), &stems, &s.plot).map_err(err)?;
     if models.models.is_empty() {
         let why = match models.skipped.first() {
             Some((id, why)) => format!("tree {id}: {why}"),
@@ -194,9 +183,29 @@ pub fn export_qsm_meshes(set: &QsmSet, dir: &Path) -> OpResult {
 
 // ----------------------------------------------------------- leaves and wood
 
+/// The settings of the leaf and wood separation.
+#[derive(Debug, Clone)]
+pub struct WoodSettings {
+    /// Each tree is thinned to this spacing first (m); 0 uses every point.
+    pub voxel_size: f64,
+    /// Trees with fewer points are left unseparated.
+    pub min_points: usize,
+    /// Take the shell sizes and the direction limit from the height of each
+    /// tree, as the authors of the method do, rather than from `gbs`.
+    pub by_height: bool,
+    /// The library's settings of the graph-based separation.
+    pub gbs: GbsParams,
+}
+
+impl Default for WoodSettings {
+    fn default() -> Self {
+        WoodSettings { voxel_size: 0.02, min_points: 100, by_height: true, gbs: GbsParams::default() }
+    }
+}
+
 /// Separate wood from leaves, tree by tree where the layer is segmented.
 /// Writes `wood` (1 wood, 0 leaf or not part of a tree).
-pub fn leaf_wood(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult {
+pub fn leaf_wood(layer: u64, cloud: &PointCloud, s: &WoodSettings) -> OpResult {
     let ground = is_ground(cloud);
     let mut groups: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     match tree_labels(cloud) {
@@ -211,7 +220,7 @@ pub fn leaf_wood(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult {
             groups.insert(1, (0..cloud.len()).filter(|&i| ground.as_ref().is_none_or(|g| !g[i])).collect());
         }
     }
-    groups.retain(|_, idx| idx.len() >= 100);
+    groups.retain(|_, idx| idx.len() >= s.min_points);
     if groups.is_empty() {
         return Err("no tree with enough points to separate".into());
     }
@@ -219,8 +228,8 @@ pub fn leaf_wood(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult {
         .par_iter()
         .map(|(_, idx)| {
             let points: Vec<Point> = idx.iter().map(|&i| cloud.xyz[i]).collect();
-            let params = sylva_rs::leaves::model::gbs_params_for(&points, None, None, GbsParams::default());
-            (idx, sylva_rs::leaves::classify_leaf_wood_gbs(&points, voxel_size, &params))
+            let params = if s.by_height { sylva_rs::leaves::model::gbs_params_for(&points, None, None, s.gbs.clone()) } else { s.gbs.clone() };
+            (idx, sylva_rs::leaves::classify_leaf_wood_gbs(&points, s.voxel_size, &params))
         })
         .collect();
     let mut wood = vec![0u8; cloud.len()];
@@ -235,26 +244,47 @@ pub fn leaf_wood(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult {
     Ok(Outcome::Update { layer, attrs: vec![("wood".into(), Attr::U8(wood))], colour_by: Some("wood".into()), trees: None, dtm: None, note })
 }
 
+/// The settings of the leaf angle distribution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AngleSettings {
+    /// Neighbours the local surface at each leaf point is fitted to.
+    pub k: usize,
+    /// Bins of the distribution over 0 to 90 degrees.
+    pub n_bins: usize,
+    /// Where the layer has heights, only points above this take part (m).
+    pub min_height: f64,
+}
+
+impl Default for AngleSettings {
+    fn default() -> Self {
+        AngleSettings { k: 12, n_bins: 18, min_height: 1.0 }
+    }
+}
+
 /// The leaf inclination angle distribution of the layer's leaf points: those
-/// with `wood == 0` where the layer has been separated, and above 1 m where it has heights.
-pub fn leaf_angles(layer: u64, cloud: &PointCloud, k: usize) -> OpResult {
+/// with `wood == 0` where the layer has been separated, and above
+/// `min_height` where it has heights.
+pub fn leaf_angles(layer: u64, cloud: &PointCloud, s: &AngleSettings) -> OpResult {
+    if s.n_bins == 0 || s.k < 3 {
+        return Err("the leaf angles need at least one bin and three neighbours".into());
+    }
     let wood = cloud.attr("wood");
     let h = cloud.attr("height");
     let ground = is_ground(cloud);
     let tree = tree_labels(cloud);
     let leaves: Vec<Point> = (0..cloud.len())
-        .filter(|&i| wood.is_none_or(|w| w.get_f64(i) == 0.0) && h.is_none_or(|h| h.get_f64(i) > 1.0) && ground.as_ref().is_none_or(|g| !g[i]) && (wood.is_none() || tree.as_ref().is_none_or(|t| t[i] > 0)))
+        .filter(|&i| wood.is_none_or(|w| w.get_f64(i) == 0.0) && h.is_none_or(|h| h.get_f64(i) > s.min_height) && ground.as_ref().is_none_or(|g| !g[i]) && (wood.is_none() || tree.as_ref().is_none_or(|t| t[i] > 0)))
         .map(|i| cloud.xyz[i])
         .collect();
     if leaves.len() < 100 {
         return Err("too few leaf points for an angle distribution".into());
     }
-    let (inclination, _) = sylva_rs::leaves::inclinations(&leaves, k);
-    let a = sylva_rs::leaves::angle_distribution(&inclination, None, 18);
+    let (inclination, _) = sylva_rs::leaves::inclinations(&leaves, s.k);
+    let a = sylva_rs::leaves::angle_distribution(&inclination, None, s.n_bins);
     let width = 90.0 / a.bin_centres.len() as f64;
     let curve: Vec<[f64; 2]> = a.bin_centres.iter().zip(&a.density).map(|(c, d)| [c.to_degrees(), d / width]).collect();
     let summary = vec![
-        format!("{} leaf points{}", leaves.len(), if wood.is_none() { " (every point above 1 m: separate leaves and wood first for leaves alone)" } else { "" }),
+        format!("{} leaf points{}", leaves.len(), if wood.is_none() { format!(" (every point above {} m: separate leaves and wood first for leaves alone)", s.min_height) } else { String::new() }),
         format!("mean inclination {:.1}°, standard deviation {:.1}°", a.mean.to_degrees(), a.std.to_degrees()),
         format!("nearest de Wit type: {}; Campbell chi = {:.2}; beta (a, b) = ({:.2}, {:.2})", a.de_wit.unwrap_or("none"), a.chi, a.beta_a, a.beta_b),
     ];
@@ -262,22 +292,31 @@ pub fn leaf_angles(layer: u64, cloud: &PointCloud, k: usize) -> OpResult {
     Ok(Outcome::Chart { layer, chart: Chart { title: "Leaf inclination angle distribution".into(), x_label: "inclination from horizontal (°)".into(), y_label: "probability density (per °)".into(), series: vec![("leaf angles".into(), curve)], summary, scatter: false, centred: false }, note })
 }
 
-/// What the interface lets the user choose for leaves on the structure models.
-#[derive(Debug, Clone, PartialEq)]
+/// The settings of the leaves placed on the structure models.
+#[derive(Debug, Clone)]
 pub struct LeafSettings {
-    /// Leaf length and width (m).
-    pub length: f64,
-    pub width: f64,
+    /// The library's settings of the placement, with the leaf's size in them.
+    pub add: sylva_rs::leaves::model::AddLeaves,
     /// Voxel size (m) of the leaf area grid.
     pub voxel_size: f64,
-    /// Use the measured leaf angles rather than a spherical distribution.
+    /// Spacing (m) the leaf points are thinned to for the leaf area; 0 takes it from their own spacing.
+    pub res: f64,
+    /// Neighbours of the local surface the leaf area of a point is taken from.
+    pub area_k: usize,
+    /// Use the measured leaf angles rather than the de Wit distribution named below.
     pub measured_angles: bool,
+    /// Neighbours of the local surface the measured angles are taken from.
+    pub angle_k: usize,
+    /// Bins of the leaf angle distribution over 0 to 90 degrees.
+    pub n_bins: usize,
+    /// The de Wit (1965) distribution used when the angles are not measured.
+    pub de_wit: String,
 }
 
 impl Default for LeafSettings {
     fn default() -> Self {
-        let shape = sylva_rs::leaves::model::LeafShape::default();
-        LeafSettings { length: shape.length, width: shape.width, voxel_size: 0.25, measured_angles: true }
+        let add = sylva_rs::leaves::model::AddLeaves { shape: Default::default(), max_branch_distance: 0.5, jitter: 0.02, seed: 0 };
+        LeafSettings { add, voxel_size: 0.25, res: 0.0, area_k: 12, measured_angles: true, angle_k: 12, n_bins: 18, de_wit: "spherical".into() }
     }
 }
 
@@ -291,17 +330,18 @@ pub fn add_leaves(layer: u64, cloud: &PointCloud, set: &QsmSet, s: &LeafSettings
     if seeds.len() < 100 {
         return Err("too few leaf points to place leaves on".into());
     }
-    let grid = sylva_rs::leaves::model::leaf_area_density(&seeds, s.voxel_size, 0.0, 12).map_err(err)?;
+    if s.n_bins == 0 {
+        return Err("the leaf angle distribution needs at least one bin".into());
+    }
+    let grid = sylva_rs::leaves::model::leaf_area_density(&seeds, s.voxel_size, s.res, s.area_k).map_err(err)?;
     let angles = if s.measured_angles {
-        let (inclination, _) = sylva_rs::leaves::inclinations(&seeds, 12);
-        sylva_rs::leaves::angle_distribution(&inclination, None, 18)
+        let (inclination, _) = sylva_rs::leaves::inclinations(&seeds, s.angle_k);
+        sylva_rs::leaves::angle_distribution(&inclination, None, s.n_bins)
     } else {
-        sylva_rs::leaves::model::de_wit("spherical", 18).expect("a de Wit type")
+        sylva_rs::leaves::model::de_wit(&s.de_wit, s.n_bins).ok_or_else(|| format!("unknown leaf angle distribution '{}'", s.de_wit))?
     };
     let cylinders: Vec<sylva_rs::qsm::Cylinder> = set.models.models.iter().flat_map(|(_, rows)| sylva_rs::leaves::model::qsm_from_rows(rows).cylinders).collect();
-    let shape = sylva_rs::leaves::model::LeafShape { length: s.length, width: s.width, ..Default::default() };
-    let options = sylva_rs::leaves::model::AddLeaves { shape, max_branch_distance: 0.5, jitter: 0.02, seed: 0 };
-    let mesh = sylva_rs::leaves::model::add_leaves(sylva_rs::leaves::model::LeafArea::Grid(&grid), &seeds, &angles, &cylinders, &options).map_err(err)?;
+    let mesh = sylva_rs::leaves::model::add_leaves(sylva_rs::leaves::model::LeafArea::Grid(&grid), &seeds, &angles, &cylinders, &s.add).map_err(err)?;
     if mesh.n_leaves() == 0 {
         return Err("no leaf was placed".into());
     }
@@ -316,10 +356,45 @@ pub fn export_leaves(mesh: &sylva_rs::leaves::LeafMesh, path: &Path) -> OpResult
 
 // ------------------------------------------------------------------- canopy
 
+/// The settings of the plant area density profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadSettings {
+    /// Edge of the voxels and thickness of the layers (m).
+    pub voxel_size: f64,
+    /// Top of the profile (m); the highest point when not given.
+    pub max_height: Option<f64>,
+    /// Clumping index the density is corrected by; 1 for none.
+    pub clumping: f64,
+    /// Only points higher than this take part (m); one voxel when not given.
+    pub min_height: Option<f64>,
+}
+
+impl Default for PadSettings {
+    fn default() -> Self {
+        PadSettings { voxel_size: 0.5, max_height: None, clumping: 1.0, min_height: None }
+    }
+}
+
+/// The settings of the canopy tools.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanopySettings {
+    pub pad: PadSettings,
+    /// A crown begins at the lowest half-metre layer, above the lowest quarter
+    /// of the tree, that holds this share of the points of the fullest layer.
+    pub crown_base_fraction: f64,
+}
+
+impl Default for CanopySettings {
+    fn default() -> Self {
+        CanopySettings { pad: PadSettings::default(), crown_base_fraction: 0.1 }
+    }
+}
+
 /// Vertical plant area density profile by the voxel contact-frequency method.
-pub fn pad_profile(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult {
+pub fn pad_profile(layer: u64, cloud: &PointCloud, s: &PadSettings) -> OpResult {
     let h = heights(cloud)?;
-    let (bottoms, pad) = sylva_rs::canopy::pad_profile_voxel(&cloud.xyz, &h, voxel_size, None, 1.0, voxel_size).map_err(err)?;
+    let voxel_size = s.voxel_size;
+    let (bottoms, pad) = sylva_rs::canopy::pad_profile_voxel(&cloud.xyz, &h, voxel_size, s.max_height, s.clumping, s.min_height.unwrap_or(voxel_size)).map_err(err)?;
     let pai: f64 = pad.iter().filter(|v| v.is_finite()).sum::<f64>() * voxel_size;
     let top = bottoms.iter().zip(&pad).filter(|(_, p)| **p > 0.0).map(|(b, _)| b + voxel_size).fold(0.0, f64::max);
     let curve: Vec<[f64; 2]> = bottoms.iter().zip(&pad).map(|(b, p)| [*p, b + 0.5 * voxel_size]).collect();
@@ -328,11 +403,13 @@ pub fn pad_profile(layer: u64, cloud: &PointCloud, voxel_size: f64) -> OpResult 
     Ok(Outcome::Chart { layer, chart: Chart { title: "Plant area density profile".into(), x_label: "plant area density (m²/m³)".into(), y_label: "height above ground (m)".into(), series: vec![("PAD".into(), curve)], summary, scatter: false, centred: false }, note })
 }
 
-/// Crown area, base height, depth and diameter of every segmented tree.
-pub fn crown_metrics(layer: u64, cloud: &PointCloud) -> OpResult {
+/// Crown area, base height, depth and diameter of every segmented tree. The
+/// crown base is the lowest half-metre layer, above the lowest quarter of the
+/// tree, that holds `base_fraction` of the points of the fullest layer.
+pub fn crown_metrics(layer: u64, cloud: &PointCloud, base_fraction: f64) -> OpResult {
     let h = heights(cloud)?;
     let labels = tree_labels(cloud).ok_or("this layer has no 'tree_id' attribute: segment the trees first")?;
-    let crowns: Vec<(i64, [f64; 4])> = sylva_rs::trees::crown_metrics_all(&cloud.xyz, &h, &labels, 0.1).into_iter().filter(|(id, _)| *id > 0).collect();
+    let crowns: Vec<(i64, [f64; 4])> = sylva_rs::trees::crown_metrics_all(&cloud.xyz, &h, &labels, base_fraction).into_iter().filter(|(id, _)| *id > 0).collect();
     if crowns.is_empty() {
         return Err("no tree has enough points for crown metrics".into());
     }
@@ -410,27 +487,16 @@ pub fn cloud_distance(layer: u64, cloud: &PointCloud, reference: &PointCloud, re
     Ok(Outcome::Update { layer, attrs: vec![("c2c_distance".into(), Attr::F64(d))], colour_by: Some("c2c_distance".into()), trees: None, dtm: None, note })
 }
 
-/// What the interface lets the user choose for M3C2.
-#[derive(Debug, Clone, PartialEq)]
-pub struct M3c2Settings {
-    pub normal_scale: f64,
-    pub projection_scale: f64,
-    pub max_depth: f64,
-    pub registration_sigma: f64,
-}
-
-impl Default for M3c2Settings {
-    fn default() -> Self {
-        M3c2Settings { normal_scale: 0.5, projection_scale: 0.25, max_depth: 1.0, registration_sigma: 0.0 }
-    }
+/// The M3C2 settings the application starts with: scales for a forest plot, change measured along the vertical.
+pub fn m3c2_start() -> M3c2Params {
+    M3c2Params { normal_scale: 0.5, projection_scale: 0.25, max_depth: 1.0, registration_sigma: 0.0, min_points: 4, orientation: Orientation::Direction([0.0, 0.0, 1.0]) }
 }
 
 /// M3C2 (Lague et al. 2013) from the layer, as the reference epoch, to
 /// `other`, at every point of the layer. Writes `m3c2_distance`, `m3c2_lod`
 /// and `m3c2_significant`.
-pub fn m3c2_change(layer: u64, cloud: &PointCloud, other: &PointCloud, other_name: &str, s: &M3c2Settings) -> OpResult {
-    let params = M3c2Params { normal_scale: s.normal_scale, projection_scale: s.projection_scale, max_depth: s.max_depth, registration_sigma: s.registration_sigma, min_points: 4, orientation: Orientation::Direction([0.0, 0.0, 1.0]) };
-    let r = m3c2(&cloud.xyz, &other.xyz, &cloud.xyz, None, &params).map_err(err)?;
+pub fn m3c2_change(layer: u64, cloud: &PointCloud, other: &PointCloud, other_name: &str, params: &M3c2Params) -> OpResult {
+    let r = m3c2(&cloud.xyz, &other.xyz, &cloud.xyz, None, params).map_err(err)?;
     let measured = r.distance.iter().filter(|v| v.is_finite()).count();
     let significant = r.significant.iter().filter(|s| **s).count();
     if measured == 0 {
@@ -449,16 +515,31 @@ pub fn m3c2_change(layer: u64, cloud: &PointCloud, other: &PointCloud, other_nam
 
 // ------------------------------------------------------------------ quality
 
+/// The settings of the scan quality measure.
+#[derive(Debug, Clone)]
+pub struct QualitySettings {
+    /// The slices and circles the noise is measured on.
+    pub noise: sylva_rs::quality::NoiseParams,
+    /// Times the offsets of the scans are refined.
+    pub iterations: usize,
+}
+
+impl Default for QualitySettings {
+    fn default() -> Self {
+        QualitySettings { noise: Default::default(), iterations: 3 }
+    }
+}
+
 /// Range noise and per-scan registration offsets from the stems. Writes
 /// `stem_residual` (m, NaN off the stems) and charts the offset of every scan.
-pub fn stem_quality(layer: u64, cloud: &PointCloud, trees: &[Tree]) -> OpResult {
+pub fn stem_quality(layer: u64, cloud: &PointCloud, trees: &[Tree], s: &QualitySettings) -> OpResult {
     if trees.is_empty() {
         return Err("no stems on this layer: run Detect stems first".into());
     }
     let h = heights(cloud)?;
     let scan_ids: Option<Vec<i64>> = cloud.attr("scan_id").map(|a| (0..cloud.len()).map(|i| a.get_f64(i) as i64).collect());
     let stems: Vec<[f64; 2]> = trees.iter().map(|t| [t.x, t.y]).collect();
-    let r = sylva_rs::quality::stem_noise(&cloud.xyz, &h, scan_ids.as_deref(), &stems, &Default::default(), 3);
+    let r = sylva_rs::quality::stem_noise(&cloud.xyz, &h, scan_ids.as_deref(), &stems, &s.noise, s.iterations);
     if r.slices.is_empty() {
         return Err("no stem slice was clean enough to measure noise on".into());
     }
@@ -508,7 +589,7 @@ mod tests {
             let outcome = match step {
                 0 => ops::ground_and_heights(1, &cloud, &ops::GroundMethod::Csf(Default::default()), 0.5),
                 1 => ops::detect_stems(1, &cloud, &Default::default()),
-                _ => ops::segment_trees(1, &cloud, &trees, &Default::default()),
+                _ => ops::segment_trees(1, &cloud, &trees, &Default::default(), 100.0),
             };
             let Ok(Outcome::Update { attrs, trees: t, .. }) = outcome else { panic!("step {step} failed") };
             for (name, a) in attrs {
@@ -564,7 +645,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.join("cylinders")).unwrap().count(), set.table.len());
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let wood = attrs_of(leaf_wood(1, &cloud, 0.02));
+        let wood = attrs_of(leaf_wood(1, &cloud, &Default::default()));
         assert_eq!(wood[0].0, "wood");
         let share = wood[0].1.to_f64().iter().sum::<f64>() / cloud.len() as f64;
         assert!(share > 0.01 && share < 0.9, "wood share {share}");
@@ -574,18 +655,18 @@ mod tests {
         assert!(mesh.n_leaves() > 100 && mesh.total_area() > 1.0, "{} leaves", mesh.n_leaves());
         assert_eq!(mesh.faces.iter().flatten().max().map(|m| (*m as usize) < mesh.vertices.len()), Some(true));
 
-        let Ok(Outcome::Chart { chart, .. }) = leaf_angles(1, &cloud, 12) else { panic!("no leaf angles") };
+        let Ok(Outcome::Chart { chart, .. }) = leaf_angles(1, &cloud, &Default::default()) else { panic!("no leaf angles") };
         let area: f64 = chart.series[0].1.iter().map(|p| p[1] * 5.0).sum();
         assert!((area - 1.0).abs() < 1e-6, "the density integrates to {area}");
 
-        let Ok(Outcome::Chart { chart, .. }) = pad_profile(1, &cloud, 0.5) else { panic!("no profile") };
+        let Ok(Outcome::Chart { chart, .. }) = pad_profile(1, &cloud, &Default::default()) else { panic!("no profile") };
         assert!(chart.series[0].1.iter().any(|p| p[0] > 0.0));
         assert!(chart.csv().lines().count() > 10);
 
-        let Ok(Outcome::Crowns { crowns, .. }) = crown_metrics(1, &cloud) else { panic!("no crowns") };
+        let Ok(Outcome::Crowns { crowns, .. }) = crown_metrics(1, &cloud, 0.1) else { panic!("no crowns") };
         assert!(crowns.len() >= 10 && crowns.iter().all(|(_, m)| m[0] > 0.0));
 
-        let Ok(Outcome::Quality { residual, chart, .. }) = stem_quality(1, &cloud, &trees) else { panic!("no quality") };
+        let Ok(Outcome::Quality { residual, chart, .. }) = stem_quality(1, &cloud, &trees, &Default::default()) else { panic!("no quality") };
         assert_eq!(residual.len(), cloud.len());
         assert!(!chart.summary.is_empty());
     }
@@ -606,7 +687,7 @@ mod tests {
         assert!(cloud_distance(1, &moved, &thin, "thin", -1.0).is_ok(), "a limit of zero or less means none");
 
         let lifted = thin.transformed(&Transform::translation(0.0, 0.0, 0.2));
-        let m = attrs_of(m3c2_change(1, &thin, &lifted, "lifted", &M3c2Settings::default()));
+        let m = attrs_of(m3c2_change(1, &thin, &lifted, "lifted", &m3c2_start()));
         assert_eq!(m.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["m3c2_distance", "m3c2_lod", "m3c2_significant"]);
         let mut dist: Vec<f64> = m[0].1.to_f64().into_iter().filter(|v| v.is_finite()).collect();
         dist.sort_unstable_by(f64::total_cmp);

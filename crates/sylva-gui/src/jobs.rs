@@ -209,7 +209,7 @@ mod tests {
     }
 
     fn trees_segmented(cloud: &mut sylva_rs::PointCloud, trees: &[sylva_rs::trees::Tree]) -> Vec<sylva_rs::trees::Tree> {
-        let Ok(Outcome::Update { attrs, trees: Some(t), .. }) = crate::ops::segment_trees(1, cloud, trees, &Default::default()) else { panic!("no segmentation") };
+        let Ok(Outcome::Update { attrs, trees: Some(t), .. }) = crate::ops::segment_trees(1, cloud, trees, &Default::default(), 100.0) else { panic!("no segmentation") };
         for (name, a) in attrs {
             cloud.set_attr(name, a).unwrap();
         }

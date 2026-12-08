@@ -30,22 +30,26 @@ pub struct Epoch<'a> {
     pub qsm: Option<&'a QsmSet>,
 }
 
-/// What the interface lets the user choose.
-#[derive(Debug, Clone, PartialEq)]
+/// The settings of the comparison of two epochs.
+#[derive(Debug, Clone)]
 pub struct Settings {
-    /// Farthest apart (m) the two positions of one tree may be.
-    pub max_distance: f64,
-    /// Plot area (m²), for the rates per hectare.
-    pub area: f64,
-    /// Years between the epochs.
-    pub years: f64,
+    /// How the trees of the two epochs are paired.
+    pub matching: MatchParams,
+    /// How the diameter and height of each tree are remeasured, and their increments tested.
+    pub increments: IncrementParams,
+    /// The plot summary: its area (m²), the years between the epochs and the uncertainty of its totals.
+    pub summary: SummaryParams,
+    /// How the structure models of a tree are compared.
+    pub models: sylva_rs::change::qsm::CompareParams,
     /// Registration error between the epochs (1 sigma, m).
     pub registration_sigma: f64,
+    /// Range noise of the scans (m): a floor on the residual of the circles the diameters are measured on.
+    pub range_sigma: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { max_distance: MatchParams::default().max_distance, area: 1000.0, years: 1.0, registration_sigma: 0.005 }
+        Settings { matching: MatchParams::default(), increments: IncrementParams::default(), summary: SummaryParams { area: 1000.0, years: 1.0, ..Default::default() }, models: Default::default(), registration_sigma: 0.005, range_sigma: 0.0 }
     }
 }
 
@@ -104,12 +108,12 @@ pub fn compare(layer: u64, a: &Epoch, b: &Epoch, s: &Settings) -> OpResult {
     }
     let row = |t: &Tree| TreeRow { x: t.x, y: t.y, dbh: t.dbh, height: t.height };
     let (rows_a, rows_b): (Vec<TreeRow>, Vec<TreeRow>) = (a.trees.iter().map(row).collect(), b.trees.iter().map(row).collect());
-    let m = match_trees(&rows_a, &rows_b, &MatchParams { max_distance: s.max_distance, ..Default::default() }).map_err(err)?;
+    let m = match_trees(&rows_a, &rows_b, &s.matching).map_err(err)?;
 
-    let p = IncrementParams::default();
+    let p = s.increments.clone();
     let measure = |e: &Epoch| -> Result<Vec<TreeMeasure>, String> {
         let trees: Vec<(i64, f64, f64)> = e.trees.iter().map(|t| (t.tree_id, t.x, t.y)).collect();
-        measure_trees(&e.cloud.xyz, &heights(e.cloud, e.name)?, &labels(e.cloud, e.name)?, &trees, 0.0, &p).map_err(err)
+        measure_trees(&e.cloud.xyz, &heights(e.cloud, e.name)?, &labels(e.cloud, e.name)?, &trees, s.range_sigma, &p).map_err(err)
     };
     let (ma, mb) = (measure(a)?, measure(b)?);
 
@@ -184,7 +188,7 @@ pub fn compare(layer: u64, a: &Epoch, b: &Epoch, s: &Settings) -> OpResult {
             }
         }
     }
-    let summary = plot_summary(&survivors, &dead, &recruits, ambiguous, &SummaryParams { area: s.area, years: s.years, ..Default::default() }).map_err(err)?;
+    let summary = plot_summary(&survivors, &dead, &recruits, ambiguous, &s.summary).map_err(err)?;
 
     // Structure models, where both layers have them.
     let (mut models, mut model_totals) = (Vec::new(), None);
@@ -209,7 +213,7 @@ pub fn compare(layer: u64, a: &Epoch, b: &Epoch, s: &Settings) -> OpResult {
                 plot.push(PlotTree { fate: Fate::Recruit, id_a: None, id_b: Some(id), a: None, b: find(&built_b, id).map(|k| &built_b[k].1) });
             }
         }
-        let change = qsm_change::compare_plot(&plot, None, None, &Default::default()).map_err(err)?;
+        let change = qsm_change::compare_plot(&plot, None, None, &s.models).map_err(err)?;
         models = change.rows;
         model_totals = Some(change.totals);
     }
@@ -282,7 +286,7 @@ mod tests {
             let outcome = match step {
                 0 => ops::ground_and_heights(1, &cloud, &ops::GroundMethod::Csf(Default::default()), 0.5),
                 1 => ops::detect_stems(1, &cloud, &Default::default()),
-                _ => ops::segment_trees(1, &cloud, &trees, &Default::default()),
+                _ => ops::segment_trees(1, &cloud, &trees, &Default::default(), 100.0),
             };
             let Ok(Outcome::Update { attrs, trees: t, .. }) = outcome else { panic!("step {step} failed") };
             for (name, a) in attrs {

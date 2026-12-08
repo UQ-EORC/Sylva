@@ -84,8 +84,18 @@ vertical).
 ## Processing
 
 The tools apply to the selected layer and call the functions described in
-the other guides, with the same defaults. Steps run in the background, one
-at a time, and the interface stays usable meanwhile.
+the other guides, with the same defaults except where the table says
+otherwise. Steps run in the background, one at a time, and the interface
+stays usable meanwhile.
+
+Each tool shows the few settings that are changed most often. Below them,
+*All settings* opens every setting the tool has: those of the library's
+functions under the names they have there (`min_slices`, `max_edge`,
+`understorey_height`), so that they can be looked up in the other guides and
+used unchanged in Python, and the arguments the tool passes beside them.
+Hovering over a name gives what the library says of it. A value the library
+leaves unset reads *not set* and takes a box or a button to give; *Reset*
+puts the settings of that tool back to what the application starts with.
 
 | Tool | Result |
 |---|---|
