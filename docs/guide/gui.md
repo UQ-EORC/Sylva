@@ -90,7 +90,7 @@ at a time, and the interface stays usable meanwhile.
 | Tool | Result |
 |---|---|
 | Ground and heights | `classification` (2 for ground) and `height` attributes; a terrain model, which can be exported |
-| Detect stems | stems with their diameters, drawn in the view and listed in the table |
+| Detect stems | stems with their diameters, drawn in the view and listed in the table. A stem must be found in five slices (*Fewest slices*), where `trees.detect_stems` asks for three: shrubs and foliage seldom give that many, and a tree whose stem is occluded or cut by the edge of the cloud may not either, so lower it where trees are missed |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights |
 | Prune trees | the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed, as `trees.prune_trees` does; the rest are renumbered from 1 by decreasing diameter, and `tree_id` follows. Models and crown metrics made before are dropped, since the numbers change |
 | Run all steps | the four above, one after another |

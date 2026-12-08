@@ -26,7 +26,7 @@ pub const TIPS: &[(&str, &str)] = &[
     ("Highest slice (m)", "Top of that band. Keep it below the first branches of most trees: circles are fitted to horizontal slices of clean stem."),
     ("Smallest radius (m)", "Smallest stem radius accepted. Lower it to find saplings; raise it to leave out small stems and reject noise."),
     ("Largest radius (m)", "Largest stem radius accepted. It must exceed half the diameter of the largest tree of the plot."),
-    ("Fewest slices", "Fewest slices in which a circle must be found, one above the other, for a stem to count. Raise it to reject false stems; lower it where stems are short or occluded."),
+    ("Fewest slices", "Fewest slices in which a circle must be found, one above the other, for a stem to count; the slices are 0.25 m apart. Raise it to reject false stems in shrubs and foliage; lower it (to 3 at the least) where stems are short, occluded or cut by the edge of the cloud. The points of a tree whose stem is not found go to its neighbours."),
     // Segmentation.
     ("Graph voxel (m)", "The trees are grown over a graph of the cloud thinned to this spacing. Smaller separates finer structure and takes more time and memory."),
     ("Longest edge (m)", "Points farther apart than this are not joined. Raise it where crowns are sparsely sampled and parts of trees stay unassigned; lower it where neighbouring crowns run into one another."),

@@ -101,7 +101,9 @@ impl Default for Params {
             pmf: PmfParams::default(),
             dtm_resolution: 0.5,
             chm_resolution: 0.5,
-            stems: StemParams::default(),
+            // The library's 3 favours recall and leaves the false stems to later steps; shrubs and
+            // foliage seldom give circles in five slices, one above the other.
+            stems: StemParams { min_slices: 5, ..Default::default() },
             segment: SegmentParams::default(),
             // Squat stems are shrubs and stumps: no tree 0.2 m or more across is under ten diameters tall.
             prune: PruneParams { min_slenderness: 10.0, ..Default::default() },
