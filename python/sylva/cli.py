@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from . import als, canopy, coreg, filters, ground, io, qsm, riscan, trees, voxels
+from . import als, canopy, coreg, filters, ground, io, qsm, review, riscan, trees, voxels
 from .util import progress
 from .raster import Raster
 from .shots import Shots
@@ -239,7 +239,8 @@ def _cmd_trees_edit(args):
                     setattr(t, k, num(v))
             old.append(t)
     try:
-        labels, found, log = trees.apply_edits(cloud, labels, edits, trees=old)
+        labels, found, log = trees.apply_edits(cloud, labels, edits, trees=old,
+                                               max_points=args.max_points)
     except ValueError as e:
         raise ValueError(f"{args.edits}: {e}") from None
     tree_id = labels.astype(np.int32)
@@ -276,6 +277,37 @@ def _cmd_trees_report(args):
     else:
         json.dump(report, sys.stdout, indent=1)
         print()
+
+
+def _cmd_trees_review(args):
+    cloud, labels = _segmented(args.input)
+    out = args.out or _beside(args.input, "_review", "")
+    reviewer = None
+    if not args.prepare:
+        try:
+            reviewer = review.model_reviewer(model=args.model, effort=args.effort)
+        except ImportError:
+            raise ImportError("trees-review asks a hosted model and needs the anthropic package "
+                              "(pip install anthropic); --prepare writes the cases and drawings "
+                              "without asking one") from None
+    only = [int(t) for t in args.only.split(",")] if args.only else None
+    done = review.review(cloud, labels, reviewer, out_dir=out, max_trees=args.max_trees,
+                         only=only, contact=args.contact, max_points=args.max_points,
+                         progress=print)
+    counts = {}
+    for c in done["cases"]:
+        counts[c["status"]] = counts.get(c["status"], 0) + 1
+    summary = ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no tree to review"
+    print(f"{summary}; {len(done['edits'])} edits -> {Path(out) / 'edits.json'}")
+    if args.apply:
+        tree_id = done["labels"].astype(np.int32)
+        if _is_las(args.input) and _is_las(args.apply):
+            io.write_annotated(args.input, args.apply, {"tree_id": tree_id},
+                               origin=cloud.bounds[0])
+        else:
+            full = io.read(args.input) if _is_las(args.input) else cloud
+            io.write(full.with_attrs(tree_id=tree_id), args.apply)
+        print(f"corrected cloud -> {args.apply}")
 
 
 def _cmd_chm(args):
@@ -641,6 +673,9 @@ def main(argv=None):
                         "their stem records")
     s.add_argument("--trees", metavar="CSV", help="write the tree table after the edits")
     s.add_argument("--log", metavar="JSON", help="write what each edit did")
+    s.add_argument("--max-points", type=int, metavar="N",
+                   help="refuse a reassign that would move more points than this, unless the edit "
+                        "sets a max_points of its own")
     s.set_defaults(func=_cmd_trees_edit)
 
     s = sub.add_parser("trees-report", help="describe a segmented cloud for review, as JSON", **fmt)
@@ -649,6 +684,29 @@ def main(argv=None):
     s.add_argument("--contact", type=float, default=0.1,
                    help="trees with points in a common cell of this size (m) touch")
     s.set_defaults(func=_cmd_trees_report)
+
+    s = sub.add_parser("trees-review", help="have a model review the doubtful trees of a "
+                                            "segmented cloud and propose edits", **fmt)
+    s.add_argument("input", help="segmented cloud (with a tree_id attribute)")
+    s.add_argument("--out", metavar="DIR",
+                   help="drawings, review.json and edits.json (default: <input>_review beside "
+                        "the input)")
+    s.add_argument("--prepare", action="store_true",
+                   help="write the cases and drawings only; ask no model and send nothing")
+    s.add_argument("--model", default="claude-opus-5-5", help="the model asked")
+    s.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"],
+                   help="how much reasoning the model spends on a case")
+    s.add_argument("--max-trees", type=int, default=20, help="review at most this many trees")
+    s.add_argument("--only", metavar="IDS", help="review these trees only (comma-separated ids)")
+    s.add_argument("--contact", type=float, default=0.1,
+                   help="trees with points in a common cell of this size (m) touch")
+    s.add_argument("--max-points", type=int, metavar="N",
+                   help="the most points one reassign may move (default: the largest tree of "
+                        "the case)")
+    s.add_argument("--apply", metavar="OUTPUT",
+                   help="also write the cloud with the edits that stood applied; without it the "
+                        "edits are only proposed, for `sylva trees-edit` after they are read")
+    s.set_defaults(func=_cmd_trees_review)
 
     s = sub.add_parser("chm", help="canopy height model from a height-normalised cloud", **fmt)
     s.add_argument("input", help="cloud with a height attribute")

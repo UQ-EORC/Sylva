@@ -94,6 +94,10 @@ enum Command {
         /// Write what each edit did to this JSON file.
         #[arg(long)]
         log: Option<PathBuf>,
+        /// Refuse a reassign that would move more points than this, unless
+        /// the edit sets a max_points of its own.
+        #[arg(long)]
+        max_points: Option<usize>,
     },
     /// Describe a segmented cloud for review, as JSON: each tree's extent,
     /// base, height range and crown radius, and the pairs of trees that touch.
@@ -332,8 +336,11 @@ fn main() -> Result<()> {
                 None => print!("{text}"),
             }
         }
-        Command::TreesEdit { input, output, edits, stems, trees: table, log } => {
-            let ops = trees::edit::parse_edits(&std::fs::read_to_string(&edits).with_context(|| format!("reading {}", edits.display()))?).with_context(|| format!("in {}", edits.display()))?;
+        Command::TreesEdit { input, output, edits, stems, trees: table, log, max_points } => {
+            let mut ops = trees::edit::parse_edits(&std::fs::read_to_string(&edits).with_context(|| format!("reading {}", edits.display()))?).with_context(|| format!("in {}", edits.display()))?;
+            if let Some(most) = max_points {
+                trees::edit::limit_reassigned(&mut ops, most);
+            }
             // Between LAS files only the labels and heights are held, and
             // the other attributes reach the output by streaming the input.
             let stream = is_las(&input) && is_las(&output);

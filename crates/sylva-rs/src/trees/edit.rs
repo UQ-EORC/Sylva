@@ -89,7 +89,10 @@ pub enum EditOp {
     SplitSeeds { tree: i64, seeds: Vec<Point>, voxel: f64, max_gap: f64 },
     /// The points of `region` go to `to`. With `from`, only the points
     /// carrying one of those labels move; without, every point of the region.
-    Reassign { region: Region, from: Option<Vec<i64>>, to: Target },
+    /// With `max_points`, the edit is refused when it would move more points
+    /// than that: a guard against a region, a connected cluster above all,
+    /// that turns out far larger than was meant.
+    Reassign { region: Region, from: Option<Vec<i64>>, to: Target, max_points: Option<usize> },
 }
 
 /// What an edit did.
@@ -373,7 +376,7 @@ pub fn apply(points: &[Point], heights: Option<&[f64]>, labels: &mut [i64], op: 
             }
             Ok(done)
         }
-        EditOp::Reassign { region, from, to } => {
+        EditOp::Reassign { region, from, to, max_points } => {
             if let Some(from) = from {
                 if from.is_empty() {
                     return invalid("reassign: `from` is empty; leave it out to move every point of the region");
@@ -384,6 +387,11 @@ pub fn apply(points: &[Point], heights: Option<&[f64]>, labels: &mut [i64], op: 
             let idx = region_points(points, heights, labels, region, &keep)?;
             if idx.is_empty() {
                 return invalid("reassign: the region holds no point to move");
+            }
+            if let Some(most) = max_points {
+                if idx.len() > *most {
+                    return invalid(format!("reassign: the region holds {} points to move, more than max_points ({most})", idx.len()));
+                }
             }
             Ok(relabel(labels, &idx, to))
         }
@@ -631,7 +639,15 @@ impl EditOp {
                 let region = Region::from_json(f.need("region")?, &format!("{}: region", f.what))?;
                 let from = if f.map.get("from").is_some_and(|v| !v.is_null()) { Some(f.ids("from")?) } else { None };
                 f.read.push("from");
-                EditOp::Reassign { region, from, to: f.target("to", None)? }
+                let to = f.target("to", None)?;
+                let max_points = match f.get("max_points") {
+                    None => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) => Some(n as usize),
+                        None => return invalid(format!("{}: `max_points` must be a whole number, zero or more", f.what)),
+                    },
+                };
+                EditOp::Reassign { region, from, to, max_points }
             }
             other => return invalid(format!("{what}: unknown op {other:?} (delete, merge, split_plane, split_height, split_seeds, reassign)")),
         };
@@ -647,7 +663,7 @@ impl EditOp {
             EditOp::SplitPlane { tree, point, normal, to } => json!({ "op": "split_plane", "tree": tree, "point": point, "normal": normal, "to": target_json(*to) }),
             EditOp::SplitHeight { tree, height, to } => json!({ "op": "split_height", "tree": tree, "height": height, "to": target_json(*to) }),
             EditOp::SplitSeeds { tree, seeds, voxel, max_gap } => json!({ "op": "split_seeds", "tree": tree, "seeds": seeds, "voxel": voxel, "max_gap": max_gap }),
-            EditOp::Reassign { region, from, to } => {
+            EditOp::Reassign { region, from, to, max_points } => {
                 let mut m = Map::new();
                 m.insert("op".into(), json!("reassign"));
                 m.insert("region".into(), region.to_json());
@@ -655,6 +671,9 @@ impl EditOp {
                     m.insert("from".into(), json!(from));
                 }
                 m.insert("to".into(), target_json(*to));
+                if let Some(most) = max_points {
+                    m.insert("max_points".into(), json!(most));
+                }
                 Value::Object(m)
             }
         }
@@ -690,6 +709,17 @@ pub fn parse_edits(text: &str) -> Result<Vec<EditOp>> {
         _ => return invalid("the edits file must be a list of edits, or an object with an `edits` list"),
     };
     list.iter().enumerate().map(|(k, v)| EditOp::from_json(v, &format!("edit {}", k + 1))).collect()
+}
+
+/// Give every `reassign` that sets no limit of its own the limit
+/// `max_points`: the guard of [`EditOp::Reassign`] for a whole list, for
+/// edits that come from a program rather than a person.
+pub fn limit_reassigned(ops: &mut [EditOp], max_points: usize) {
+    for op in ops {
+        if let EditOp::Reassign { max_points: limit @ None, .. } = op {
+            *limit = Some(max_points);
+        }
+    }
 }
 
 /// A list of edits as the JSON document [`parse_edits`] reads.
@@ -963,26 +993,36 @@ mod tests {
             p.push([2.5 + 0.01 * k as f64, 0.0, 4.0]);
             l.push(1);
         }
-        let done = apply(&p, None, &mut l, &EditOp::Reassign { region: Region::Cluster { seed: [2.6, 0.0, 4.0], gap: 0.05 }, from: None, to: Target::Tree(2) }).unwrap();
+        let done = apply(&p, None, &mut l, &EditOp::Reassign { region: Region::Cluster { seed: [2.6, 0.0, 4.0], gap: 0.05 }, from: None, to: Target::Tree(2), max_points: None }).unwrap();
         assert_eq!((done.changed, count(&l, 1), count(&l, 2)), (30, 101, 131), "the clump alone moves: the stem is not joined to it");
 
         // A sphere takes points of every label, or of those asked for.
         let ball = Region::Sphere { centre: [1.0, 0.0, 0.0], radius: 1.5 };
         let mut only = l.clone();
-        apply(&p, None, &mut only, &EditOp::Reassign { region: ball.clone(), from: Some(vec![2]), to: Target::Unassigned }).unwrap();
+        apply(&p, None, &mut only, &EditOp::Reassign { region: ball.clone(), from: Some(vec![2]), to: Target::Unassigned, max_points: None }).unwrap();
         assert!(count(&only, 1) == 101 && count(&only, 2) < 131 && count(&only, UNASSIGNED) > 0);
-        let done = apply(&p, None, &mut l, &EditOp::Reassign { region: ball, from: None, to: Target::New }).unwrap();
+        let done = apply(&p, None, &mut l, &EditOp::Reassign { region: ball, from: None, to: Target::New, max_points: None }).unwrap();
         assert_eq!(done.new_trees, vec![3]);
         assert!(count(&l, 3) > 0 && count(&l, 1) < 101 && count(&l, 2) < 131);
 
         // A cylinder between elevations, and a band of heights.
         let h: Vec<f64> = p.iter().map(|q| q[2]).collect();
-        apply(&p, None, &mut l, &EditOp::Reassign { region: Region::Cylinder { centre: [0.0, 0.0], radius: 0.5, z_min: 8.0, z_max: f64::INFINITY }, from: None, to: Target::Noise }).unwrap();
+        apply(&p, None, &mut l, &EditOp::Reassign { region: Region::Cylinder { centre: [0.0, 0.0], radius: 0.5, z_min: 8.0, z_max: f64::INFINITY }, from: None, to: Target::Noise, max_points: None }).unwrap();
         assert!(p.iter().zip(&l).all(|(q, &id)| (q[0] == 0.0 && q[2] >= 8.0) == (id == NOISE)));
-        apply(&p, Some(&h), &mut l, &EditOp::Reassign { region: Region::HeightBand { min: 9.0, max: f64::INFINITY }, from: Some(vec![2]), to: Target::Unassigned }).unwrap();
+        apply(&p, Some(&h), &mut l, &EditOp::Reassign { region: Region::HeightBand { min: 9.0, max: f64::INFINITY }, from: Some(vec![2]), to: Target::Unassigned, max_points: None }).unwrap();
         assert!(p.iter().zip(&l).filter(|(q, _)| q[0] == 2.0 && q[2] >= 9.0).all(|(_, &id)| id == UNASSIGNED));
+        // A limit on the points an edit may move refuses a larger one and leaves the labels alone.
+        let before = l.clone();
+        let whole = Region::HeightBand { min: f64::NEG_INFINITY, max: f64::INFINITY };
+        let err = apply(&p, Some(&h), &mut l, &EditOp::Reassign { region: whole.clone(), from: None, to: Target::New, max_points: Some(100) }).unwrap_err();
+        assert!(err.to_string().contains("more than max_points (100)"), "{err}");
+        assert_eq!(l, before);
+        let mut ops = vec![EditOp::Reassign { region: whole.clone(), from: None, to: Target::New, max_points: None }, EditOp::Reassign { region: whole, from: None, to: Target::New, max_points: Some(7) }, EditOp::Delete { tree: 1, noise: false }];
+        limit_reassigned(&mut ops, 100);
+        assert!(matches!(ops[0], EditOp::Reassign { max_points: Some(100), .. }) && matches!(ops[1], EditOp::Reassign { max_points: Some(7), .. }));
+        assert!(apply_all(&p, Some(&h), &mut l, &ops).is_err());
         // An empty region is an error, not a silent nothing.
-        assert!(apply(&p, None, &mut l, &EditOp::Reassign { region: Region::Sphere { centre: [50.0, 0.0, 0.0], radius: 1.0 }, from: None, to: Target::New }).is_err());
+        assert!(apply(&p, None, &mut l, &EditOp::Reassign { region: Region::Sphere { centre: [50.0, 0.0, 0.0], radius: 1.0 }, from: None, to: Target::New, max_points: None }).is_err());
     }
 
     #[test]
@@ -1009,14 +1049,15 @@ mod tests {
             {"op": "reassign", "region": {"shape": "cluster", "seed": [4.0, 2.0, 6.5], "gap": 0.1}, "to": 8},
             {"op": "reassign", "region": {"shape": "cylinder", "centre": [4, 2], "radius": 1.0, "z_min": 3}, "from": [8, 0], "to": "none"},
             {"op": "reassign", "region": {"shape": "height_band", "max": 0.3}, "to": "noise"},
-            {"op": "reassign", "region": {"shape": "box", "min": [0, 0, 0], "max": [1, 1, 1]}, "to": "new"}
+            {"op": "reassign", "region": {"shape": "box", "min": [0, 0, 0], "max": [1, 1, 1]}, "to": "new", "max_points": 5000}
         ]}"#;
         let ops = parse_edits(text).unwrap();
         assert_eq!(ops.len(), 9);
         assert_eq!(ops[0], EditOp::Delete { tree: 14, noise: true });
         assert_eq!(ops[2], EditOp::SplitSeeds { tree: 5, seeds: vec![[1.2, 3.4, 1.3], [2.0, 3.1, 1.3]], voxel: SPLIT_VOXEL, max_gap: SPLIT_MAX_GAP });
+        assert!(matches!(ops[8], EditOp::Reassign { max_points: Some(5000), .. }));
         assert_eq!(ops[3], EditOp::SplitHeight { tree: 9, height: 12.0, to: Target::New });
-        assert_eq!(ops[6], EditOp::Reassign { region: Region::Cylinder { centre: [4.0, 2.0], radius: 1.0, z_min: 3.0, z_max: f64::INFINITY }, from: Some(vec![8, 0]), to: Target::Unassigned });
+        assert_eq!(ops[6], EditOp::Reassign { region: Region::Cylinder { centre: [4.0, 2.0], radius: 1.0, z_min: 3.0, z_max: f64::INFINITY }, from: Some(vec![8, 0]), to: Target::Unassigned, max_points: None });
         // What is written reads back the same, a bare list included.
         let again = parse_edits(&edits_json(&ops).to_string()).unwrap();
         assert_eq!(again, ops);

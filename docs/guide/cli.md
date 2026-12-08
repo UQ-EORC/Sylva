@@ -143,11 +143,13 @@ layers with a circle fit of that poor a quality, which is what the
 understorey clumps that pass the slenderness rule look like: a few layers, a
 poor circle, half the arc covered.
 
-### `trees-report` and `trees-edit`
+### `trees-report`, `trees-edit` and `trees-review`
 
 `sylva trees-report INPUT [-o JSON] [--contact 0.1]`
 
-`sylva trees-edit INPUT OUTPUT --edits JSON [--stems CSV] [--trees CSV] [--log JSON]`
+`sylva trees-edit INPUT OUTPUT --edits JSON [--stems CSV] [--trees CSV] [--log JSON] [--max-points N]`
+
+`sylva trees-review INPUT [--out DIR] [--prepare] [--model ID] [--effort high] [--max-trees 20] [--only IDS] [--max-points N] [--apply OUTPUT]`
 
 Correct a segmented cloud (one with a `tree_id` attribute) from a written
 list of edits. `trees-report` describes the segmentation as JSON: for each
@@ -174,7 +176,20 @@ a file of edits](trees.md#corrections-as-a-file-of-edits)). They apply in
 order, all or none: if one fails the command says which and why, and writes
 nothing. `--stems` takes the CSV of `sylva trees`, so that trees which keep
 points keep their stem records; `--trees` writes the tree table after the
-edits and `--log` what each edit changed.
+edits and `--log` what each edit changed. `--max-points` refuses any
+`reassign` that would move more points than that, unless the edit sets a
+`max_points` of its own.
+
+`trees-review` has a hosted vision-language model look at the doubtful trees
+(see [Review by a model](trees.md#review-by-a-model)). It writes a drawing of
+each case, `review.json` (every case with its verdict and reasoning) and
+`edits.json` (the proposals that could be applied) to `--out`, by default
+`<input>_review` beside the input. The cloud is not changed: read the
+proposals and apply them with `trees-edit`, or pass `--apply OUTPUT` to
+write the corrected cloud at once. `--prepare` writes the cases and drawings
+and asks no model, so nothing leaves the machine; without it the drawing and
+the numbers of each case are sent to the model's provider, which needs
+`pip install "sylva-rs[review]"` and the provider's credentials.
 
 ### `chm`
 

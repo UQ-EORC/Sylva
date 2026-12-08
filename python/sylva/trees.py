@@ -694,7 +694,8 @@ def _edit_inputs(cloud: PointCloud, labels: np.ndarray, height_attr: str):
 
 
 def apply_edits(cloud: PointCloud, labels: np.ndarray, edits, trees: list[Tree] | None = None,
-                height_attr: str = "height") -> tuple[np.ndarray, list[Tree], list[dict]]:
+                height_attr: str = "height",
+                max_points: int | None = None) -> tuple[np.ndarray, list[Tree], list[dict]]:
     """Correct a segmentation with a list of written edits.
 
     Each edit is a dict with an ``op`` and that operation's fields. The
@@ -720,6 +721,9 @@ def apply_edits(cloud: PointCloud, labels: np.ndarray, edits, trees: list[Tree] 
     ``{"op": "reassign", "region": {...}, "from": [8], "to": 2}``
         The points of a region go to ``to``; with ``from``, only those
         carrying one of the listed labels (0 for the points of no tree).
+        With ``"max_points": n`` the edit is refused when it would move more
+        points than that, which guards against a region (a connected
+        cluster above all) that is far larger than was meant.
 
     ``to`` is a tree id, ``"new"`` (the first unused id), ``"none"`` or
     ``"noise"``. A region is one of::
@@ -750,6 +754,9 @@ def apply_edits(cloud: PointCloud, labels: np.ndarray, edits, trees: list[Tree] 
         keeps points keeps its stem record (position, DBH, fit quality).
     height_attr
         Height above ground, used where it exists.
+    max_points
+        A limit for every ``reassign`` that sets no ``max_points`` of its
+        own; None sets none. Use it for edits written by a program.
 
     Returns
     -------
@@ -776,7 +783,8 @@ def apply_edits(cloud: PointCloud, labels: np.ndarray, edits, trees: list[Tree] 
     xyz, lab, h = _edit_inputs(cloud, labels, height_attr)
     text = edits if isinstance(edits, str) else json.dumps(edits)
     old = None if trees is None else [t._to_core() for t in trees]
-    out, log, found = _core.apply_tree_edits(xyz, lab, text, h, old)
+    out, log, found = _core.apply_tree_edits(xyz, lab, text, h, old,
+                                             None if max_points is None else int(max_points))
     extra = {t.tree_id: t.extra for t in trees or []}
     records = []
     for d in found:

@@ -93,10 +93,13 @@ fn detect_buttress<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: Py
 /// The labels after the edits of the JSON text `edits`, what each edit did
 /// (a JSON list) and the tree records that follow from the new labels.
 #[pyfunction]
-#[pyo3(signature = (xyz, labels, edits, heights=None, trees_list=None))]
-fn apply_tree_edits<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, labels: PyReadonlyArray1<i64>, edits: &str, heights: Option<PyReadonlyArray1<f64>>, trees_list: Option<&Bound<'_, PyList>>) -> PyResult<(Bound<'py, PyArray1<i64>>, String, Bound<'py, PyList>)> {
+#[pyo3(signature = (xyz, labels, edits, heights=None, trees_list=None, max_points=None))]
+fn apply_tree_edits<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, labels: PyReadonlyArray1<i64>, edits: &str, heights: Option<PyReadonlyArray1<f64>>, trees_list: Option<&Bound<'_, PyList>>, max_points: Option<usize>) -> PyResult<(Bound<'py, PyArray1<i64>>, String, Bound<'py, PyList>)> {
     let p = xyz_from_py(xyz)?;
-    let ops = te::parse_edits(edits).map_err(err)?;
+    let mut ops = te::parse_edits(edits).map_err(err)?;
+    if let Some(most) = max_points {
+        te::limit_reassigned(&mut ops, most);
+    }
     let h = heights.as_ref().map(crate::slice_from_py);
     let mut lab = crate::slice_from_py(&labels).into_owned();
     let old = trees_list.map(trees_from_py).transpose()?.unwrap_or_default();

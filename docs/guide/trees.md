@@ -284,10 +284,71 @@ tree records returned follow the new labels: a tree that keeps points keeps
 its stem record, and a new tree gets a position and a DBH from a circle
 fitted near breast height where its points allow one.
 
+A `reassign` can carry `"max_points": n`, and is then refused if it would
+move more points than that; `apply_edits(..., max_points=n)` sets the limit
+for every `reassign` that has none of its own. A connected cluster can turn
+out far larger than was meant (a seed that lands on the understorey takes
+all of it), so set a limit whenever the edits are written by a program.
+
 Edits treat every label that is not positive as no tree. The points an edit
 releases are written as `0` and noise as `-1`, so after an edit select the
 trees with `labels > 0`. From the command line the same is `sylva
 trees-report` and `sylva trees-edit` (see the [command line guide](cli.md)).
+
+### Review by a model
+
+`sylva.review` puts the two together: it finds the trees most likely to be
+wrong, shows each to a reviewer, and keeps the edits the reviewer proposes
+that can be applied. The reviewer is any function of a case and its drawing;
+`review.model_reviewer()` makes one from a hosted vision-language model.
+
+```python
+from sylva import review
+
+done = review.review(cloud, labels, review.model_reviewer(), out_dir="plot_review")
+#   plot_review/case_<tree>.png   the drawing each case was judged from
+#   plot_review/review.json       every case: reasons, verdict, reasoning, edits, status
+#   plot_review/edits.json        the edits that stood, each with a note saying why
+# read plot_review/edits.json and the drawings, then:
+labels, stems, log = trees.apply_edits(cloud, labels, open("plot_review/edits.json").read())
+```
+
+The steps are these.
+
+1. **Suspects.** `review.suspects` lists trees by rule from the segmentation
+   report: no stem of its own (lowest point well above ground), lower than
+   3 m, wider than tall, few points, points centred far from the base, or a
+   large contact with a neighbour. The rules choose what is looked at; they
+   prove nothing.
+2. **Case.** For each suspect the reviewer gets its numbers and those of the
+   trees around it, and a drawing of three orthographic views (two sides and
+   a plan) on a metre grid in the cloud's frame, with the tree in red and each
+   neighbour in a named colour, so that positions can be read off it.
+3. **Answer.** The reviewer answers `ok`, `unsure`, or `edit` with a list of
+   edits and its reasoning.
+4. **Check.** An answer is kept only if every edit names trees of its own
+   case, no `reassign` moves more points than the largest tree of the case
+   (or `max_points`), and the edits apply. One that fails goes back to the
+   reviewer with the reason, once by default, and is then set aside.
+
+The review changes no file and does not alter the labels it is given: it
+returns the corrected labels and writes `edits.json` for a person to read.
+Look at the drawings of the accepted cases before applying it. A model
+judges from three flat views, and it is at its best on gross faults (a shrub
+labelled as a tree, a crown without a stem, two stems under one label); it
+is not reliable where crowns interlock, and its coordinates are read from a
+grid, so a seed can miss. Whether the corrected segmentation is better than
+the automatic one has to be measured against reference labels; it has not
+been yet.
+
+`model_reviewer` sends the drawing and the numbers of each case to the
+model's provider, and nothing else of the cloud; it needs the provider's
+package and credentials (`pip install "sylva-rs[review]"`). To use another
+model, one served on your own machine included, write a function
+`reviewer(case, image) -> {"verdict", "reasoning", "edits"}` and pass it in
+place of `model_reviewer()`; `review.INSTRUCTIONS` and `review.ANSWER_SCHEMA`
+hold the instructions and the answer format to give it. `reviewer=None`
+prepares the cases and drawings without asking anyone.
 
 ## 4. Crowns and the tree table
 
