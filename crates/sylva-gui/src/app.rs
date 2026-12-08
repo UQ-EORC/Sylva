@@ -159,7 +159,7 @@ fn tool_colour(title: &str) -> Color32 {
 }
 
 /// The heading of a tool in the tools panel, in the tool's own colour.
-fn tool_section(title: &str) -> egui::CollapsingHeader {
+fn tool_section(title: &str) -> egui::CollapsingHeader<'_> {
     egui::CollapsingHeader::new(egui::RichText::new(title).size(15.0).strong().color(tool_colour(title))).id_salt(title)
 }
 
