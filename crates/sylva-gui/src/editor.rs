@@ -74,6 +74,8 @@ impl App {
     pub fn start_editing(&mut self, id: u64) {
         self.finish_editing();
         let Some(layer) = self.viewer.layer_mut(id) else { return };
+        // The editor changes the labels and the trees with its own undo.
+        layer.forget_stem_edits();
         layer.labels_mut();
         layer.set_source(crate::layer::Source::Attr("tree_id".into()));
         let labels = layer.labels().expect("the labels were just made");

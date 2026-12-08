@@ -143,6 +143,8 @@ impl Viewer {
                     l.set_source(crate::layer::Source::Attr(name));
                 }
                 if let Some(trees) = trees {
+                    // The stems were found or numbered anew: the edits by hand no longer fit them.
+                    l.forget_stem_edits();
                     l.trees = trees;
                     l.selected_tree = None;
                     l.overlay_stale = true;

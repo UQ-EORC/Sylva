@@ -78,6 +78,38 @@ impl Product {
     }
 }
 
+/// A tree taken out of a layer by hand, with what puts it back.
+#[derive(Debug, Clone)]
+pub struct TakenTree {
+    tree: Tree,
+    /// Its place in the list.
+    at: usize,
+    crown: Option<[f64; 4]>,
+    reviewed: bool,
+    /// The points that carried its label.
+    points: Vec<u32>,
+    model: TakenModel,
+}
+
+/// The entries of a tree in the structure models.
+#[derive(Debug, Clone, Default)]
+struct TakenModel {
+    rows: Option<Vec<sylva_rs::qsm::ops::Row>>,
+    buttress: Option<sylva_rs::qsm::buttress::Buttress>,
+    skipped: Option<String>,
+    points: Option<usize>,
+    height: Option<f64>,
+}
+
+/// A stem added or deleted by hand, as the undo and redo lists hold it.
+#[derive(Debug, Clone)]
+pub enum StemEdit {
+    Added(Tree),
+    Deleted(Box<TakenTree>),
+    /// In the redo list: the tree to delete again.
+    Redelete(i64),
+}
+
 pub struct Layer {
     pub id: u64,
     pub name: String,
@@ -103,6 +135,9 @@ pub struct Layer {
     pub show_points: bool,
     /// The drawn products that are switched off. The terrain model starts among them.
     pub hidden: std::collections::BTreeSet<Product>,
+    /// Stems added and deleted by hand, to undo, and those undone, to redo.
+    stem_undo: Vec<StemEdit>,
+    stem_redo: Vec<StemEdit>,
     /// Structure models of the layer's trees, and their meshes on the GPU.
     pub qsm: Option<Box<crate::analysis::QsmSet>>,
     pub qsm_gpu: Vec<GpuLines>,
@@ -182,6 +217,8 @@ impl Layer {
             overlay_stale: true,
             show_points: true,
             hidden: [Product::Terrain].into(),
+            stem_undo: Vec::new(),
+            stem_redo: Vec::new(),
             qsm: None,
             qsm_gpu: Vec::new(),
             qsm_stale: false,
@@ -466,6 +503,12 @@ impl Layer {
 
     /// Add a stem made by hand; it is the selected tree afterwards.
     pub fn add_tree(&mut self, tree: Tree) {
+        self.stem_undo.push(StemEdit::Added(tree.clone()));
+        self.stem_redo.clear();
+        self.insert_tree(tree);
+    }
+
+    fn insert_tree(&mut self, tree: Tree) {
         self.selected_tree = Some(tree.tree_id);
         self.trees.push(tree);
         self.overlay_stale = true;
@@ -482,36 +525,147 @@ impl Layer {
     /// the points labelled with it belong to no tree. The number of points
     /// let go, or None where the layer has no such tree.
     pub fn delete_tree(&mut self, tree_id: i64) -> Option<usize> {
+        let taken = self.take_tree(tree_id)?;
+        let freed = taken.points.len();
+        self.stem_undo.push(StemEdit::Deleted(Box::new(taken)));
+        self.stem_redo.clear();
+        Some(freed)
+    }
+
+    /// Take a tree out of the layer, with all that is needed to put it back.
+    fn take_tree(&mut self, tree_id: i64) -> Option<TakenTree> {
         let at = self.trees.iter().position(|t| t.tree_id == tree_id)?;
-        self.trees.remove(at);
-        self.crowns.remove(&tree_id);
-        self.reviewed.remove(&(tree_id as i32));
+        let tree = self.trees.remove(at);
+        let crown = self.crowns.remove(&tree_id);
+        let reviewed = self.reviewed.remove(&(tree_id as i32));
         if self.selected_tree == Some(tree_id) {
             self.selected_tree = None;
         }
-        let mut freed = 0;
+        let mut points = Vec::new();
         if self.cloud.attr("tree_id").is_some() {
-            for label in self.labels_mut().iter_mut().filter(|l| **l as i64 == tree_id) {
+            for (i, label) in self.labels_mut().iter_mut().enumerate().filter(|(_, l)| **l as i64 == tree_id) {
                 *label = crate::segedit::UNASSIGNED;
-                freed += 1;
+                points.push(i as u32);
             }
         }
-        if freed > 0 {
+        if !points.is_empty() {
             self.unsaved = true;
             self.colours_stale = true;
         }
+        let mut model = TakenModel::default();
         if let Some(set) = self.qsm.take() {
             let mut models = set.models;
-            models.models.retain(|(t, _)| *t != tree_id);
-            models.buttresses.retain(|(t, _)| *t != tree_id);
-            models.skipped.retain(|(t, _)| *t != tree_id);
-            models.points.retain(|(t, _)| *t != tree_id);
-            models.heights.retain(|(t, _)| *t != tree_id);
+            let take = |all: &mut Vec<(i64, usize)>| all.iter().position(|(t, _)| *t == tree_id).map(|k| all.remove(k).1);
+            model.rows = models.models.iter().position(|(t, _)| *t == tree_id).map(|k| models.models.remove(k).1);
+            model.buttress = models.buttresses.iter().position(|(t, _)| *t == tree_id).map(|k| models.buttresses.remove(k).1);
+            model.skipped = models.skipped.iter().position(|(t, _)| *t == tree_id).map(|k| models.skipped.remove(k).1);
+            model.points = take(&mut models.points);
+            model.height = models.heights.iter().position(|(t, _)| *t == tree_id).map(|k| models.heights.remove(k).1);
             self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
             self.qsm_stale = true;
         }
         self.overlay_stale = true;
-        Some(freed)
+        Some(TakenTree { tree, at, crown, reviewed, points, model })
+    }
+
+    /// Put back a tree that was taken out.
+    fn restore_tree(&mut self, taken: TakenTree) {
+        let TakenTree { tree, at, crown, reviewed, points, model } = taken;
+        let id = tree.tree_id;
+        if !points.is_empty() {
+            let labels = self.labels_mut();
+            for &i in &points {
+                if let Some(label) = labels.get_mut(i as usize) {
+                    *label = id as i32;
+                }
+            }
+            self.unsaved = true;
+            self.colours_stale = true;
+        }
+        if let Some(crown) = crown {
+            self.crowns.insert(id, crown);
+        }
+        if reviewed {
+            self.reviewed.insert(id as i32);
+        }
+        if let Some(set) = self.qsm.take() {
+            let mut models = set.models;
+            if let Some(rows) = model.rows {
+                models.models.push((id, rows));
+                models.models.sort_by_key(|(t, _)| *t);
+            }
+            if let Some(b) = model.buttress {
+                models.buttresses.push((id, b));
+                models.buttresses.sort_by_key(|(t, _)| *t);
+            }
+            if let Some(why) = model.skipped {
+                models.skipped.push((id, why));
+                models.skipped.sort_by_key(|(t, _)| *t);
+            }
+            if let Some(n) = model.points {
+                models.points.push((id, n));
+                models.points.sort_by_key(|(t, _)| *t);
+            }
+            if let Some(h) = model.height {
+                models.heights.push((id, h));
+                models.heights.sort_by_key(|(t, _)| *t);
+            }
+            self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
+            self.qsm_stale = true;
+        }
+        self.selected_tree = Some(id);
+        self.trees.insert(at.min(self.trees.len()), tree);
+        self.overlay_stale = true;
+    }
+
+    /// Whether a stem edit can be undone, and redone.
+    pub fn stem_edits(&self) -> (bool, bool) {
+        (!self.stem_undo.is_empty(), !self.stem_redo.is_empty())
+    }
+
+    /// Undo the last stem added or deleted by hand; what was undone, for the log.
+    pub fn undo_stem(&mut self) -> Option<String> {
+        match self.stem_undo.pop()? {
+            StemEdit::Added(tree) => {
+                let id = tree.tree_id;
+                // Taken out as it stands now, so that the redo puts the same tree back.
+                let now = self.take_tree(id).map_or(tree, |t| t.tree);
+                self.stem_redo.push(StemEdit::Added(now));
+                Some(format!("Undone: tree {id} was added"))
+            }
+            StemEdit::Deleted(taken) => {
+                let id = taken.tree.tree_id;
+                self.restore_tree(*taken);
+                self.stem_redo.push(StemEdit::Redelete(id));
+                Some(format!("Undone: tree {id} is back, with its points"))
+            }
+            StemEdit::Redelete(_) => None,
+        }
+    }
+
+    /// Do again the stem edit that was last undone.
+    pub fn redo_stem(&mut self) -> Option<String> {
+        match self.stem_redo.pop()? {
+            StemEdit::Added(tree) => {
+                let id = tree.tree_id;
+                self.stem_undo.push(StemEdit::Added(tree.clone()));
+                self.insert_tree(tree);
+                Some(format!("Redone: tree {id} added"))
+            }
+            StemEdit::Redelete(id) => {
+                let taken = self.take_tree(id)?;
+                self.stem_undo.push(StemEdit::Deleted(Box::new(taken)));
+                Some(format!("Redone: tree {id} deleted"))
+            }
+            StemEdit::Deleted(_) => None,
+        }
+    }
+
+    /// Forget the stem edits: the trees or their labels were made anew, and
+    /// what was recorded no longer fits them.
+    pub fn forget_stem_edits(&mut self) {
+        self.stem_undo.clear();
+        self.stem_redo.clear();
     }
 
     /// Remove a product; what was removed, for the log, or None where the
@@ -522,6 +676,7 @@ impl Layer {
             Product::Points => return None,
             Product::Terrain => self.dtm.take().map(|_| "the terrain model".to_string()),
             Product::Stems if !self.trees.is_empty() => {
+                self.forget_stem_edits();
                 let n = self.trees.len();
                 self.trees.clear();
                 self.crowns.clear();

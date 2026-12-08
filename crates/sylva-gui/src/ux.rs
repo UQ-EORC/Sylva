@@ -60,7 +60,14 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
     ),
     (
         "Files",
-        &[("Ctrl+O", "open point clouds"), ("Ctrl+S", "save the selected layer"), ("Drop files on the window", "open them"), ("Double-click a layer", "fit the view to it")],
+        &[
+            ("Ctrl+O", "open point clouds"),
+            ("Ctrl+S", "save the selected layer"),
+            ("Drop files on the window", "open them"),
+            ("Double-click a layer", "fit the view to it"),
+            ("Ctrl+Z", "undo the last stem added or deleted by hand"),
+            ("Ctrl+Shift+Z, Ctrl+Y", "redo it"),
+        ],
     ),
     (
         "Editing the segmentation: tools",
@@ -123,6 +130,15 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
             self.save_dialog();
+        }
+        // Stems added and deleted by hand; the segmentation editor has its own undo on the same keys.
+        if self.editing.is_none() && !ctx.egui_wants_keyboard_input() {
+            let redo = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)));
+            if redo {
+                self.stem_history(false);
+            } else if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z))) {
+                self.stem_history(true);
+            }
         }
     }
 

@@ -426,7 +426,18 @@ impl App {
     fn delete_tree(&mut self, id: u64, tree_id: i64) {
         let Some(layer) = self.viewer.layer_mut(id) else { return };
         if let Some(freed) = layer.delete_tree(tree_id) {
-            let text = if freed > 0 { format!("Deleted tree {tree_id}: its {} points belong to no tree now", count(freed)) } else { format!("Deleted tree {tree_id}") };
+            let text = if freed > 0 { format!("Deleted tree {tree_id}: its {} points belong to no tree now (Ctrl+Z puts it back)", count(freed)) } else { format!("Deleted tree {tree_id} (Ctrl+Z puts it back)") };
+            self.note(false, text);
+        }
+    }
+
+    /// Undo, or redo, the last stem added or deleted by hand on the selected layer.
+    fn stem_history(&mut self, undo: bool) {
+        if self.jobs.busy() {
+            return;
+        }
+        let Some(layer) = self.selected.and_then(|id| self.viewer.layer_mut(id)) else { return };
+        if let Some(text) = if undo { layer.undo_stem() } else { layer.redo_stem() } {
             self.note(false, text);
         }
     }
@@ -1262,12 +1273,21 @@ impl App {
         let mean_dbh = measured.iter().sum::<f64>() / measured.len().max(1) as f64;
         let mut export = false;
         let mut delete = false;
+        let (can_undo, can_redo) = layer.stem_edits();
+        let mut history = None;
         ui.horizontal(|ui| {
             ui.strong(format!("{} trees", trees.len()));
             ui.label(format!("mean DBH {:.1} cm, basal area {basal:.3} m²", mean_dbh * 100.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 export = ui.button("Export CSV…").clicked();
                 delete = ui.add_enabled(selected.is_some() && !self.jobs.busy(), egui::Button::new("Delete tree")).on_disabled_hover_text("Click a tree in the table first").on_hover_text("For a stem that is not a tree: the selected tree goes, with its crown and its structure model, and its points belong to no tree. A stem the detection missed is added from a point picked on it").clicked();
+                let idle = !self.jobs.busy();
+                if ui.add_enabled(can_redo && idle, egui::Button::new("Redo")).on_hover_text("Do again the stem edit last undone (Ctrl+Shift+Z)").clicked() {
+                    history = Some(false);
+                }
+                if ui.add_enabled(can_undo && idle, egui::Button::new("Undo")).on_hover_text("Undo the last stem added or deleted by hand (Ctrl+Z). Finding the stems, segmenting or pruning the trees again starts the list afresh").clicked() {
+                    history = Some(true);
+                }
             });
         });
         let mut clicked = None;
@@ -1340,6 +1360,9 @@ impl App {
         }
         if let (true, Some(tree_id)) = (delete, selected) {
             self.delete_tree(id, tree_id);
+        }
+        if let Some(undo) = history {
+            self.stem_history(undo);
         }
         if export {
             if let Some(path) = rfd::FileDialog::new().set_file_name("trees.csv").add_filter("CSV", &["csv"]).save_file() {
@@ -1773,6 +1796,17 @@ mod tests {
         assert!(l.trees.len() == n_trees - 1 && l.trees.iter().all(|t| t.tree_id != gone.tree_id) && l.unsaved);
         assert_eq!(labelled(&app, gone.tree_id), 0);
         assert_eq!(l.qsm.as_ref().unwrap().table.len(), had_models - 1);
+        // The deletion is undone and done again: the tree, its points and its model come and go whole.
+        app.selected = Some(id);
+        app.stem_history(true);
+        let l = app.viewer.layer(id).unwrap();
+        assert_eq!((l.trees.len(), l.trees[0].tree_id, labelled(&app, gone.tree_id), l.qsm.as_ref().unwrap().table.len()), (n_trees, gone.tree_id, had_points, had_models));
+        assert!(l.qsm.as_ref().unwrap().table.windows(2).all(|w| w[0].tree_id < w[1].tree_id), "the models stay in order");
+        assert_eq!(l.stem_edits(), (false, true));
+        app.stem_history(false);
+        let l = app.viewer.layer(id).unwrap();
+        assert_eq!((l.trees.len(), labelled(&app, gone.tree_id), l.qsm.as_ref().unwrap().table.len()), (n_trees - 1, 0, had_models - 1));
+        assert_eq!(l.stem_edits(), (true, false));
         let on_bark = {
             let h = l.cloud.attr_f64("height").unwrap();
             let i = (0..l.cloud.len()).find(|&i| (h[i] - 1.3).abs() < 0.1 && ((l.cloud.xyz[i][0] - gone.x).hypot(l.cloud.xyz[i][1] - gone.y) - 0.5 * gone.dbh).abs() < 0.03).expect("a point on the stem");
@@ -1784,8 +1818,27 @@ mod tests {
         assert_eq!(l.trees.len(), n_trees);
         assert!(added.tree_id > gone.tree_id && l.selected_tree == Some(added.tree_id), "a new number, and selected");
         assert!((added.x - gone.x).hypot(added.y - gone.y) < 0.03 && (added.dbh - gone.dbh).abs() < 0.03, "added {added:?}, was {gone:?}");
+        // Adding is undone and redone too, and both edits unwind in turn to where the plot began.
+        let added = added.clone();
+        app.stem_history(true);
+        assert!(app.viewer.layer(id).unwrap().trees.iter().all(|t| t.tree_id != added.tree_id));
+        app.stem_history(false);
+        assert_eq!(app.viewer.layer(id).unwrap().trees.last().unwrap().tree_id, added.tree_id);
+        app.stem_history(true);
+        app.stem_history(true);
+        let l = app.viewer.layer(id).unwrap();
+        assert_eq!((l.trees.len(), l.trees[0].tree_id, labelled(&app, gone.tree_id), l.stem_edits()), (n_trees, gone.tree_id, had_points, (false, true)));
+        app.stem_history(true);
+        assert_eq!(app.viewer.layer(id).unwrap().trees.len(), n_trees, "nothing is left to undo");
+        // A new edit drops what could be redone; finding the trees anew drops the list.
+        app.delete_tree(id, gone.tree_id);
+        assert_eq!(app.viewer.layer(id).unwrap().stem_edits(), (true, false));
+        app.add_stem(id, on_bark);
+        let trees = app.viewer.layer(id).unwrap().trees.clone();
+        app.viewer.apply(Outcome::Update { layer: id, attrs: Vec::new(), colour_by: None, trees: Some(trees), dtm: None, note: String::new() });
+        assert_eq!(app.viewer.layer(id).unwrap().stem_edits(), (false, false));
         // Where there is no stem, none is added.
-        let (lo, hi) = l.bounds.unwrap();
+        let (lo, hi) = app.viewer.layer(id).unwrap().bounds.unwrap();
         app.add_stem(id, [lo[0] - 50.0, lo[1] - 50.0, hi[2]]);
         assert_eq!(app.viewer.layer(id).unwrap().trees.len(), n_trees);
         assert!(app.alert.take().is_some_and(|a| a.contains("no stem")));
