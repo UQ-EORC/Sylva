@@ -206,6 +206,78 @@ def _cmd_trees(args):
         print(f"{len(found)} trees -> {args.output}")
 
 
+def _segmented(path):
+    """A segmented cloud and its labels, holding no more than the edit
+    commands need when the file can be streamed."""
+    cloud = io.read(path, attrs=["height", "tree_id"] if _is_las(path) else None)
+    if "tree_id" not in cloud.attrs:
+        raise ValueError(f"{path} has no tree_id attribute: segment it first "
+                         "(sylva trees --segment)")
+    return cloud, np.nan_to_num(np.asarray(cloud.attrs["tree_id"], dtype=float)).astype(np.int64)
+
+
+def _cmd_trees_edit(args):
+    import json
+    with open(args.edits) as f:
+        edits = f.read()
+    cloud, labels = _segmented(args.input)
+    old = None
+    if args.stems:
+        with open(args.stems, newline="") as f:
+            rows = list(csv.DictReader(f))
+        known = set(trees.Tree(0, 0.0, 0.0).as_dict())
+        num = lambda v: float(v) if v not in ("", None) else float("nan")  # noqa: E731
+        old = []
+        for r in rows:
+            t = trees.Tree(int(r["tree_id"]), float(r["x"]), float(r["y"]))
+            for k, v in r.items():
+                if k in ("tree_id", "x", "y"):
+                    continue
+                if k in ("n_points", "n_slices"):
+                    setattr(t, k, int(float(v or 0)))
+                elif k in known:
+                    setattr(t, k, num(v))
+            old.append(t)
+    try:
+        labels, found, log = trees.apply_edits(cloud, labels, edits, trees=old)
+    except ValueError as e:
+        raise ValueError(f"{args.edits}: {e}") from None
+    tree_id = labels.astype(np.int32)
+    if _is_las(args.input) and _is_las(args.output):
+        io.write_annotated(args.input, args.output, {"tree_id": tree_id}, origin=cloud.bounds[0])
+    else:
+        full = io.read(args.input) if _is_las(args.input) else cloud
+        io.write(full.with_attrs(tree_id=tree_id), args.output)
+    for k, entry in enumerate(log, 1):
+        r = entry["result"]
+        made = f", new {r['new_trees']}" if r["new_trees"] else ""
+        gone = f", emptied {r['emptied']}" if r["emptied"] else ""
+        print(f"{k:>3} {entry['edit']['op']:<12} {r['changed']} points{made}{gone}")
+    if args.log:
+        with open(args.log, "w") as f:
+            json.dump(log, f, indent=1)
+    if args.trees:
+        with open(args.trees, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(trees.Tree(0, 0.0, 0.0).as_dict()),
+                               extrasaction="ignore")
+            w.writeheader()
+            w.writerows(t.as_dict() for t in found)
+    print(f"{len(log)} edits, {len(found)} trees -> {args.output}")
+
+
+def _cmd_trees_report(args):
+    import json
+    cloud, labels = _segmented(args.input)
+    report = trees.segmentation_report(cloud, labels, contact=args.contact)
+    if args.output and args.output != "-":
+        with open(args.output, "w") as f:
+            json.dump(report, f, indent=1)
+        print(f"{len(report['trees'])} trees, {len(report['contacts'])} contacts -> {args.output}")
+    else:
+        json.dump(report, sys.stdout, indent=1)
+        print()
+
+
 def _cmd_chm(args):
     args.output = args.output or _beside(args.input, "_chm", ".asc")
     cloud = io.read(args.input)
@@ -557,6 +629,26 @@ def main(argv=None):
                         "its points lies within 10 cm of it (a stem that is part of another tree holds a "
                         "piece of that tree's crown); 0 turns the step off")
     s.set_defaults(func=_cmd_trees)
+
+    s = sub.add_parser("trees-edit", help="apply written corrections to a segmented cloud", **fmt)
+    s.add_argument("input", help="segmented cloud (with a tree_id attribute)")
+    s.add_argument("output", help="the corrected cloud")
+    s.add_argument("--edits", required=True, metavar="JSON",
+                   help="the corrections: a list of edits, or {\"edits\": [...]} "
+                        "(delete, merge, split_seeds, split_height, split_plane, reassign)")
+    s.add_argument("--stems", metavar="CSV",
+                   help="the CSV of `sylva trees` for the input: trees that keep points keep "
+                        "their stem records")
+    s.add_argument("--trees", metavar="CSV", help="write the tree table after the edits")
+    s.add_argument("--log", metavar="JSON", help="write what each edit did")
+    s.set_defaults(func=_cmd_trees_edit)
+
+    s = sub.add_parser("trees-report", help="describe a segmented cloud for review, as JSON", **fmt)
+    s.add_argument("input", help="segmented cloud (with a tree_id attribute)")
+    s.add_argument("-o", "--output", help="JSON file (default: stdout)")
+    s.add_argument("--contact", type=float, default=0.1,
+                   help="trees with points in a common cell of this size (m) touch")
+    s.set_defaults(func=_cmd_trees_report)
 
     s = sub.add_parser("chm", help="canopy height model from a height-normalised cloud", **fmt)
     s.add_argument("input", help="cloud with a height attribute")

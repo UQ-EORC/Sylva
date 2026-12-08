@@ -305,6 +305,68 @@ def test_coreg_project_without_scans_is_an_error(tmp_path, capsys):
     assert err == f"sylva: error: no scans found in {root}\n"
 
 
+def _segmented_file(path):
+    k = np.arange(400)
+    ring = np.column_stack([0.15 * np.cos(0.7 * k), 0.15 * np.sin(0.7 * k), 12.0 * k / 399])
+    xyz = np.vstack([ring, ring + [3.0, 0.0, 0.0]])
+    tree_id = np.r_[np.full(400, 1), np.full(400, 2)].astype(np.int32)
+    cloud = PointCloud(xyz, {"height": xyz[:, 2].copy(), "tree_id": tree_id,
+                             "intensity": np.arange(800).astype(np.uint16)})
+    io.write(cloud, path)
+    return cloud
+
+
+@pytest.mark.parametrize("ext", ["laz", "ply"])
+def test_trees_edit_applies_a_file_of_corrections(tmp_path, capsys, ext):
+    import json
+    cloud = _segmented_file(tmp_path / f"plot.{ext}")
+    (tmp_path / "edits.json").write_text(json.dumps({"edits": [
+        {"op": "split_height", "tree": 2, "height": 6.0},
+        {"op": "merge", "trees": [3], "into": 1}]}))
+    (tmp_path / "stems.csv").write_text("tree_id,x,y,dbh,height,n_points,n_slices\n"
+                                        "1,0,0,0.31,12,400,8\n2,3,0,0.29,12,400,7\n")
+    out = tmp_path / f"fixed.{ext}"
+    run("trees-edit", tmp_path / f"plot.{ext}", out, "--edits", tmp_path / "edits.json",
+        "--stems", tmp_path / "stems.csv", "--trees", tmp_path / "trees.csv",
+        "--log", tmp_path / "log.json")
+    said = capsys.readouterr().out
+    assert "split_height" in said and "new [3]" in said and "2 edits, 2 trees" in said
+    fixed = io.read(out)
+    tree_id = np.asarray(fixed.attrs["tree_id"])
+    high = cloud.xyz[:, 2] > 6.0
+    assert (tree_id[:400] == 1).all() and (tree_id[400:][high[400:]] == 1).all()
+    assert (tree_id[400:][~high[400:]] == 2).all()
+    assert np.array_equal(np.asarray(fixed.attrs["intensity"]), np.arange(800)), "attributes are kept"
+    log = json.loads((tmp_path / "log.json").read_text())
+    assert [e["result"]["changed"] for e in log] == [200, 200]
+    rows = (tmp_path / "trees.csv").read_text().splitlines()
+    assert rows[0].startswith("tree_id,x,y,dbh") and len(rows) == 3
+    assert rows[2].split(",")[3] == "0.29", "the stem record of a tree that keeps points is kept"
+
+
+def test_trees_edit_writes_nothing_when_an_edit_fails(tmp_path, capsys):
+    _segmented_file(tmp_path / "plot.laz")
+    edits = tmp_path / "edits.json"
+    edits.write_text('[{"op": "merge", "trees": [2], "into": 1}, {"op": "delete", "tree": 7}]')
+    err = fails(capsys, "trees-edit", tmp_path / "plot.laz", tmp_path / "fixed.laz", "--edits", edits)
+    assert "edit 2 (delete): there is no tree 7" in err and "edits.json" in err
+    assert not (tmp_path / "fixed.laz").exists()
+    io.write(PointCloud(np.zeros((3, 3))), tmp_path / "bare.ply")
+    err = fails(capsys, "trees-edit", tmp_path / "bare.ply", tmp_path / "x.ply", "--edits", edits)
+    assert "no tree_id attribute" in err
+
+
+def test_trees_report_describes_the_segmentation(tmp_path, capsys):
+    import json
+    _segmented_file(tmp_path / "plot.laz")
+    run("trees-report", tmp_path / "plot.laz")
+    report = json.loads(capsys.readouterr().out)
+    assert [t["tree_id"] for t in report["trees"]] == [1, 2] and report["n_points"] == 800
+    run("trees-report", tmp_path / "plot.laz", "-o", tmp_path / "report.json", "--contact", 0.5)
+    assert "2 trees, 0 contacts" in capsys.readouterr().out
+    assert json.loads((tmp_path / "report.json").read_text())["contact_cell"] == 0.5
+
+
 def test_qsm_plot_reports_the_trees_it_skips(tmp_path, capsys):
     from test_cli import _two_tree_plot
 

@@ -15,7 +15,7 @@ sylva voxel plot.parquet plot.vox --voxel 0.25 --ground-class 2
 ```
 
 The binary covers the single-cloud commands (`info`, `convert`, `ground`,
-`trees`, `chm`, `pad`, `shots`, `voxel`, `qsm`); the Python package's `sylva`
+`trees`, `trees-report`, `trees-edit`, `chm`, `pad`, `shots`, `voxel`, `qsm`); the Python package's `sylva`
 command adds coregistration, tiles, airborne lidar, change and fusion.
 Documentation: <https://uq-eorc.github.io/Sylva/> (the [command line
 guide](https://uq-eorc.github.io/Sylva/guide/cli/) describes every command

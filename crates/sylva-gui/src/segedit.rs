@@ -490,44 +490,8 @@ fn median(v: &mut [f64]) -> f64 {
 /// there where the points allow it, else their middle and no diameter).
 /// Heights and point counts are taken afresh for every tree.
 pub fn refresh_trees(xyz: &[Point], heights: Option<&[f64]>, labels: &[i32], old: &[Tree]) -> Vec<Tree> {
-    let mut members: std::collections::BTreeMap<i32, Vec<u32>> = std::collections::BTreeMap::new();
-    for (i, &l) in labels.iter().enumerate() {
-        if l > 0 {
-            members.entry(l).or_default().push(i as u32);
-        }
-    }
-    let floor = xyz.iter().map(|p| p[2]).filter(|z| z.is_finite()).fold(f64::INFINITY, f64::min);
-    let height_of = |i: u32| heights.map_or(xyz[i as usize][2] - floor, |h| h[i as usize]);
-    let mut trees: Vec<Tree> = members
-        .iter()
-        .map(|(&id, idx)| {
-            if let Some(t) = old.iter().find(|t| t.tree_id == id as i64) {
-                return t.clone();
-            }
-            // Points around breast height; failing that, the lowest tenth of the tree.
-            let mut band: Vec<u32> = idx.iter().copied().filter(|&i| (1.0..=1.6).contains(&height_of(i))).collect();
-            if band.len() < 5 {
-                let mut hs: Vec<f64> = idx.iter().map(|&i| height_of(i)).filter(|h| h.is_finite()).collect();
-                hs.sort_unstable_by(f64::total_cmp);
-                let cut = hs.get(hs.len() / 10).copied().unwrap_or(f64::INFINITY);
-                band = idx.iter().copied().filter(|&i| height_of(i) <= cut).collect();
-            }
-            let xy: Vec<[f64; 2]> = band.iter().map(|&i| [xyz[i as usize][0], xyz[i as usize][1]]).collect();
-            let (mut x, mut y, mut dbh, mut rmse) = (median(&mut xy.iter().map(|p| p[0]).collect::<Vec<_>>()), median(&mut xy.iter().map(|p| p[1]).collect::<Vec<_>>()), f64::NAN, f64::NAN);
-            if xy.len() >= 10 {
-                if let Ok((cx, cy, r, e)) = sylva_rs::trees::fit_circle(&xy) {
-                    if (0.01..=1.5).contains(&r) && e < 0.05 && (cx - x).hypot(cy - y) < 1.0 {
-                        (x, y, dbh, rmse) = (cx, cy, 2.0 * r, e);
-                    }
-                }
-            }
-            Tree { tree_id: id as i64, x, y, dbh, height: f64::NAN, n_points: idx.len(), inlier_fraction: f64::NAN, n_slices: 0, rmse, lean_deg: f64::NAN, quality: 0.0 }
-        })
-        .collect();
-    let wide: Vec<i64> = labels.iter().map(|&l| if l > 0 { l as i64 } else { -1 }).collect();
-    let h: Vec<f64> = (0..xyz.len() as u32).map(height_of).collect();
-    sylva_rs::trees::tree_heights(&h, &wide, &mut trees, 100.0);
-    trees
+    let wide: Vec<i64> = labels.iter().map(|&l| l as i64).collect();
+    sylva_rs::trees::edit::refresh_trees(xyz, heights, &wide, old)
 }
 
 #[cfg(test)]

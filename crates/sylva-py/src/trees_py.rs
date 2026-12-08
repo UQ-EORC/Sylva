@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Tim Devereux, The University of Queensland.
 // Free software under the GNU General Public License v3.0 or later;
 // see the LICENSE file. There is no warranty, to the extent permitted by law.
-//! Bindings for pruning tree lists, merging trees that touch, basal area
-//! and buttress detection.
+//! Bindings for pruning tree lists, merging trees that touch, corrections
+//! to a segmentation, basal area and buttress detection.
 //!
 //! Backs sylva.trees (also used by sylva.qsm.plot, sylva.als.tiles_trees and
 //! the CLI) with sylva_rs::trees::prune, sylva_rs::trees::touch and
@@ -17,6 +17,7 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use sylva_rs::qsm::buttress_detect as bd;
+use sylva_rs::trees::edit as te;
 use sylva_rs::trees::prune as tp;
 use sylva_rs::trees::touch as tt;
 
@@ -89,9 +90,46 @@ fn detect_buttress<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: Py
     Ok(d)
 }
 
+/// The labels after the edits of the JSON text `edits`, what each edit did
+/// (a JSON list) and the tree records that follow from the new labels.
+#[pyfunction]
+#[pyo3(signature = (xyz, labels, edits, heights=None, trees_list=None))]
+fn apply_tree_edits<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, labels: PyReadonlyArray1<i64>, edits: &str, heights: Option<PyReadonlyArray1<f64>>, trees_list: Option<&Bound<'_, PyList>>) -> PyResult<(Bound<'py, PyArray1<i64>>, String, Bound<'py, PyList>)> {
+    let p = xyz_from_py(xyz)?;
+    let ops = te::parse_edits(edits).map_err(err)?;
+    let h = heights.as_ref().map(crate::slice_from_py);
+    let mut lab = crate::slice_from_py(&labels).into_owned();
+    let old = trees_list.map(trees_from_py).transpose()?.unwrap_or_default();
+    let (log, found) = py
+        .detach(|| {
+            let done = te::apply_all(&p, h.as_deref(), &mut lab, &ops)?;
+            let found = te::refresh_trees(&p, h.as_deref(), &lab, &old);
+            Ok::<_, sylva_rs::Error>((te::log_json(&ops, &done).to_string(), found))
+        })
+        .map_err(err)?;
+    let list = PyList::empty(py);
+    for t in &found {
+        list.append(tree_to_py(py, t)?)?;
+    }
+    Ok((lab.into_pyarray(py), log, list))
+}
+
+/// The review report of a segmentation, as JSON text.
+#[pyfunction]
+#[pyo3(signature = (xyz, labels, heights=None, contact=0.1))]
+fn segmentation_report(py: Python<'_>, xyz: PyReadonlyArray2<f64>, labels: PyReadonlyArray1<i64>, heights: Option<PyReadonlyArray1<f64>>, contact: f64) -> PyResult<String> {
+    let p = xyz_from_py(xyz)?;
+    let h = heights.as_ref().map(crate::slice_from_py);
+    let lab = crate::slice_from_py(&labels);
+    if lab.len() != p.len() || h.as_ref().is_some_and(|h| h.len() != p.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("the points, heights and labels differ in length"));
+    }
+    py.detach(|| te::report_json(&p, h.as_deref(), &lab, contact)).map(|v| v.to_string()).map_err(err)
+}
+
 /// Adds this file's functions to the `_core` module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    for f in [wrap_pyfunction!(prune_trees, m)?, wrap_pyfunction!(merge_touching, m)?, wrap_pyfunction!(basal_area, m)?, wrap_pyfunction!(count_ridges, m)?, wrap_pyfunction!(detect_buttress, m)?] {
+    for f in [wrap_pyfunction!(prune_trees, m)?, wrap_pyfunction!(merge_touching, m)?, wrap_pyfunction!(basal_area, m)?, wrap_pyfunction!(count_ridges, m)?, wrap_pyfunction!(detect_buttress, m)?, wrap_pyfunction!(apply_tree_edits, m)?, wrap_pyfunction!(segmentation_report, m)?] {
         m.add_function(f)?;
     }
     Ok(())

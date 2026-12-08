@@ -271,3 +271,91 @@ def test_segment_with_classified_ground_labels_the_base(rng):
         trees.segment_trees(pc, tree, ground=np.zeros(3, bool))
     with pytest.raises(ValueError):
         trees.segment_trees(pc.without("classification"), tree, ground="classification")
+
+
+# --------------------------------------------------------------------------- #
+# corrections to a segmentation
+# --------------------------------------------------------------------------- #
+
+
+def _two_stems():
+    """Two upright stems 3 m apart, rings of 0.15 m radius up to 12 m, and a
+    clump beside the second that carries the first one's label."""
+    k = np.arange(400)
+    ring = np.column_stack([0.15 * np.cos(0.7 * k), 0.15 * np.sin(0.7 * k), 12.0 * k / 399])
+    clump = np.column_stack([3.5 + 0.01 * np.arange(30), np.zeros(30), np.full(30, 4.0)])
+    xyz = np.vstack([ring, ring + [3.0, 0.0, 0.0], clump])
+    labels = np.r_[np.full(400, 1), np.full(400, 2), np.full(30, 1)]
+    return PointCloud(xyz, {"height": xyz[:, 2].copy()}), labels
+
+
+def test_edits_merge_delete_split_and_reassign():
+    cloud, labels = _two_stems()
+    stems = [trees.Tree(1, 0.0, 0.0, dbh=0.31, n_slices=8, extra={"species": "E. tetrodonta"})]
+    out, found, log = trees.apply_edits(cloud, labels, [
+        {"op": "reassign", "region": {"shape": "cluster", "seed": [3.6, 0.0, 4.0], "gap": 0.05},
+         "to": 2, "note": "the clump belongs to the nearer stem"},
+        {"op": "split_height", "tree": 2, "height": 8.0},
+        {"op": "delete", "tree": 3, "to": "noise"},
+    ], trees=stems)
+    assert out.dtype == np.int64 and (labels[:400] == 1).all(), "the input labels are left alone"
+    assert (out[800:] == 2).all() and (out[:400] == 1).all()
+    assert [e["result"]["changed"] for e in log] == [30, 133, 133]
+    assert log[1]["result"]["new_trees"] == [3] and log[2]["result"]["emptied"] == [3]
+    assert (out == -1).sum() == 133
+    # The tree that was known keeps its stem record; the other gets one from its points.
+    assert [t.tree_id for t in found] == [1, 2]
+    assert found[0].dbh == 0.31 and found[0].n_points == 400
+    assert found[0].extra == {"species": "E. tetrodonta"}
+    assert found[1].dbh == pytest.approx(0.30, abs=0.01)
+    assert found[1].x == pytest.approx(3.0, abs=0.01)
+    assert found[1].height == pytest.approx(8.0, abs=0.05)
+
+    merge = '{"edits": [{"op": "merge", "trees": [1, 2], "into": 1}]}'
+    merged, found, _ = trees.apply_edits(cloud, labels, merge)
+    assert (merged == 1).all() and len(found) == 1
+
+
+def test_edits_apply_all_or_none_and_name_the_mistake():
+    cloud, labels = _two_stems()
+    with pytest.raises(ValueError, match=r"edit 2 \(delete\): there is no tree 9"):
+        trees.apply_edits(cloud, labels, [{"op": "merge", "trees": [2], "into": 1},
+                                          {"op": "delete", "tree": 9}])
+    with pytest.raises(ValueError, match="unknown field `tre`"):
+        trees.apply_edits(cloud, labels, [{"op": "delete", "tree": 1, "tre": 1}])
+    with pytest.raises(ValueError, match="one value per point"):
+        trees.apply_edits(cloud, labels[:5], [])
+    bare = PointCloud(cloud.xyz)
+    with pytest.raises(ValueError, match="no heights above ground"):
+        trees.apply_edits(bare, labels, [{"op": "split_height", "tree": 1, "height": 3.0}])
+
+
+def test_edits_split_two_stems_under_one_label():
+    k = np.arange(300)
+    stem = np.column_stack([np.zeros(300), np.zeros(300), 6.0 * k / 299])
+    bridge = np.column_stack([np.linspace(0.02, 0.98, 49), np.zeros(49), np.full(49, 6.0)])
+    cloud = PointCloud(np.vstack([stem, stem + [1.0, 0.0, 0.0], bridge]))
+    out, found, log = trees.apply_edits(cloud, np.ones(len(cloud), dtype=int), [
+        {"op": "split_seeds", "tree": 1, "seeds": [[0, 0, 1.3], [1, 0, 1.3]], "voxel": 0.02,
+         "max_gap": 0.2}])
+    assert log[0]["result"]["new_trees"] == [2] and len(found) == 2
+    assert (out[:300] == 1).all() and (out[300:600] == 2).all()
+    x = cloud.xyz[600:, 0]
+    assert (out[600:][x < 0.4] == 1).all() and (out[600:][x > 0.6] == 2).all()
+
+
+def test_segmentation_report_lists_trees_and_contacts():
+    cloud, labels = _two_stems()
+    report = trees.segmentation_report(cloud, labels)
+    assert [t["tree_id"] for t in report["trees"]] == [1, 2]
+    one, two = report["trees"]
+    assert one["n_points"] == 430 and two["n_points"] == 400
+    assert two["highest"] == pytest.approx(12.0) and two["crown_radius"] < 0.31
+    # The clump stands 3.5 m from the first stem and is part of it: its extent shows it.
+    assert one["max"][0] == pytest.approx(3.79) and two["offset"] < 0.2
+    assert report["contacts"] == [] and report["unassigned"] == 0 and report["heights_above_ground"]
+    # Hand the clump to a tree that stands in the same place as the second and the two touch.
+    labels = labels.copy()
+    labels[400:800:2] = 3
+    touching = trees.segmentation_report(cloud, labels, contact=0.5)["contacts"]
+    assert [(c["a"], c["b"]) for c in touching] == [(2, 3)] and touching[0]["shared_cells"] >= 1

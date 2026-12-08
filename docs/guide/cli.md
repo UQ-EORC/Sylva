@@ -143,6 +143,39 @@ layers with a circle fit of that poor a quality, which is what the
 understorey clumps that pass the slenderness rule look like: a few layers, a
 poor circle, half the arc covered.
 
+### `trees-report` and `trees-edit`
+
+`sylva trees-report INPUT [-o JSON] [--contact 0.1]`
+
+`sylva trees-edit INPUT OUTPUT --edits JSON [--stems CSV] [--trees CSV] [--log JSON]`
+
+Correct a segmented cloud (one with a `tree_id` attribute) from a written
+list of edits. `trees-report` describes the segmentation as JSON: for each
+tree its point count, bounding box, base position, lowest and highest height
+above ground, crown radius and the offset of its points from its base, and
+the pairs of trees that touch (points in a common cell of `--contact`
+metres), with the place where they touch. `trees-edit` applies the edits of a
+JSON file and writes the corrected cloud; every other attribute of the input
+is kept.
+
+```json
+{"edits": [
+  {"op": "delete", "tree": 14, "to": "noise", "note": "a shrub"},
+  {"op": "merge", "trees": [3, 7], "into": 3},
+  {"op": "split_seeds", "tree": 5, "seeds": [[12.1, 40.3, 1.3], [13.0, 40.1, 1.3]]},
+  {"op": "split_height", "tree": 9, "height": 12.0, "to": "new"},
+  {"op": "reassign", "region": {"shape": "cluster", "seed": [4.0, 2.0, 6.5], "gap": 0.1}, "to": 8},
+  {"op": "reassign", "region": {"shape": "sphere", "centre": [4, 2, 6], "radius": 1.0}, "from": [8], "to": "none"}
+]}
+```
+
+The edits and regions are those of `trees.apply_edits` (see [Corrections as
+a file of edits](trees.md#corrections-as-a-file-of-edits)). They apply in
+order, all or none: if one fails the command says which and why, and writes
+nothing. `--stems` takes the CSV of `sylva trees`, so that trees which keep
+points keep their stem records; `--trees` writes the tree table after the
+edits and `--log` what each edit changed.
+
 ### `chm`
 
 `sylva chm INPUT OUTPUT [--resolution 0.5]`: writes the canopy height model

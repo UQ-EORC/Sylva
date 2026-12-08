@@ -234,6 +234,61 @@ they mean unassigned (Sylva's reading) or noise, and remembers the answer
 with the project; answer **Unassigned**. Points with no tree come back as
 `-1`, so there is nothing to map either way.
 
+### Corrections as a file of edits
+
+A correction can also be written down. `trees.apply_edits` takes a list of
+edits, each one acting on a whole object (a tree, or the points of a region)
+and applies them to the labels; `trees.segmentation_report` describes the
+segmentation so that the trees worth a look can be found without opening the
+cloud. Together they let a script, or a program that reviews the
+segmentation, correct it, and they leave a record of what was changed that
+can be read, checked and applied again.
+
+```python
+report = trees.segmentation_report(cloud, labels)
+#   report["trees"]:    per tree: n_points, min, max, base, lowest, highest, crown_radius, offset
+#   report["contacts"]: pairs of trees that touch, with where: {"a", "b", "shared_cells", "at"}
+
+labels, stems, log = trees.apply_edits(cloud, labels, [
+    {"op": "delete", "tree": 14, "to": "noise"},                       # a shrub found as a tree
+    {"op": "merge", "trees": [3, 7], "into": 3},                       # a fork found as two trees
+    {"op": "split_seeds", "tree": 5,                                   # two stems under one label
+     "seeds": [[12.1, 40.3, 1.3], [13.0, 40.1, 1.3]]},
+    {"op": "reassign", "to": 8,                                        # a branch given to the wrong tree
+     "region": {"shape": "cluster", "seed": [4.0, 2.0, 6.5], "gap": 0.1}},
+], trees=stems)
+```
+
+| Edit | What it does |
+|---|---|
+| `delete` | the tree's points become no tree (`"to": "none"`, the default) or `"noise"` |
+| `merge` | the trees of `trees` become the tree `into` |
+| `split_seeds` | divides a tree between two or more stems: each point goes to the seed nearest to it along the tree itself. The first seed keeps the label |
+| `split_height` | the points higher above ground than `height` go to `to` |
+| `split_plane` | the points on the side of the plane (`point`, `normal`) that the normal points to go to `to` |
+| `reassign` | the points of a `region` go to `to`; with `from`, only those of the labels listed |
+
+`to` is a tree id, `"new"`, `"none"` or `"noise"`. A region is a `box`
+(`min`, `max`), a `sphere` (`centre`, `radius`), a `cylinder` (`centre` in
+plan, `radius`, optional `z_min` and `z_max`), a `height_band` (`min`, `max`
+above ground) or a `cluster`: the connected patch at a `seed` point, that is
+the nearest point to it and every point of the same label reached from it by
+steps no longer than `gap`.
+
+The edits apply in order, all or none. An edit that cannot be carried out (a
+tree that is not there, a region with no points, a seed more than 0.5 m from
+the tree) raises a `ValueError` that names it, and so does a field the edit
+does not know; the labels are then left as they were. `log` holds, for each
+edit, the number of points relabelled and the trees made and emptied. The
+tree records returned follow the new labels: a tree that keeps points keeps
+its stem record, and a new tree gets a position and a DBH from a circle
+fitted near breast height where its points allow one.
+
+Edits treat every label that is not positive as no tree. The points an edit
+releases are written as `0` and noise as `-1`, so after an edit select the
+trees with `labels > 0`. From the command line the same is `sylva
+trees-report` and `sylva trees-edit` (see the [command line guide](cli.md)).
+
 ## 4. Crowns and the tree table
 
 ```python

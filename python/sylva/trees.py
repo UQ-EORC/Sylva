@@ -15,6 +15,7 @@ from .pointcloud import PointCloud
 
 __all__ = [
     "Tree", "fit_circle", "fit_circle_ransac", "detect_stems", "prune_trees", "basal_area",
+    "apply_edits", "segmentation_report",
     "dbh_profile",
     "merge_branches", "segment_trees", "merge_touching", "tree_heights", "crown_metrics", "crown_metrics_all",
     "convex_hull_area", "crown_shape", "detect_buttress",
@@ -679,6 +680,151 @@ def merge_branches(cloud: PointCloud, trees: list[Tree], height_attr: str = "hei
                                         trunk_min=trunk_min, search_radius=search_radius,
                                         **graph_params)
     return [Tree._from_core(t) for t in kept], merged
+
+
+def _edit_inputs(cloud: PointCloud, labels: np.ndarray, height_attr: str):
+    lab = np.ascontiguousarray(labels, dtype=np.int64)
+    if lab.shape != (len(cloud),):
+        raise ValueError(f"labels must have one value per point ({len(cloud)}), "
+                         f"got shape {lab.shape}")
+    h = None
+    if height_attr in cloud.attrs:
+        h = np.ascontiguousarray(cloud.attrs[height_attr], dtype=float)
+    return np.ascontiguousarray(cloud.xyz, dtype=float), lab, h
+
+
+def apply_edits(cloud: PointCloud, labels: np.ndarray, edits, trees: list[Tree] | None = None,
+                height_attr: str = "height") -> tuple[np.ndarray, list[Tree], list[dict]]:
+    """Correct a segmentation with a list of written edits.
+
+    Each edit is a dict with an ``op`` and that operation's fields. The
+    edits apply in order, all or none: if one cannot be carried out (a tree
+    that is not there, a region with no points, a seed off the tree) a
+    ``ValueError`` names it and nothing changes. A field an edit does not
+    know is an error too; ``note`` is free text and is ignored.
+
+    ``{"op": "delete", "tree": 14, "to": "noise"}``
+        The tree is no tree. ``to`` is ``"none"`` (default) or ``"noise"``.
+    ``{"op": "merge", "trees": [3, 7], "into": 3}``
+        The trees become one.
+    ``{"op": "split_seeds", "tree": 5, "seeds": [[x, y, z], [x, y, z]]}``
+        Two or more stems under one label: each point goes to the seed
+        nearest to it along the tree (shortest path through its points,
+        thinned to ``voxel``, 0.05 m, and linked over gaps up to
+        ``max_gap``, 0.5 m). The first seed keeps the label; the others
+        make new trees. Seeds must lie within 0.5 m of the tree.
+    ``{"op": "split_height", "tree": 9, "height": 12.0, "to": "new"}``
+        The points higher above ground than ``height`` go to ``to``.
+    ``{"op": "split_plane", "tree": 9, "point": [x, y, z], "normal": [nx, ny, nz], "to": "new"}``
+        The points on the side of the plane the normal points to go to ``to``.
+    ``{"op": "reassign", "region": {...}, "from": [8], "to": 2}``
+        The points of a region go to ``to``; with ``from``, only those
+        carrying one of the listed labels (0 for the points of no tree).
+
+    ``to`` is a tree id, ``"new"`` (the first unused id), ``"none"`` or
+    ``"noise"``. A region is one of::
+
+        {"shape": "box", "min": [x, y, z], "max": [x, y, z]}
+        {"shape": "sphere", "centre": [x, y, z], "radius": r}
+        {"shape": "cylinder", "centre": [x, y], "radius": r, "z_min": z0, "z_max": z1}
+        {"shape": "height_band", "min": h0, "max": h1}
+        {"shape": "cluster", "seed": [x, y, z], "gap": 0.1}
+
+    ``cluster`` is the connected patch at the seed: the nearest point to it
+    (within 0.5 m) and every point of the same label reached from it by
+    steps no longer than ``gap``. Coordinates are in the cloud's frame;
+    heights are above ground and need the ``height_attr`` attribute.
+
+    Parameters
+    ----------
+    cloud
+        The segmented cloud.
+    labels
+        Tree label per point. A positive label is a tree; everything else
+        is no tree.
+    edits
+        A list of edit dicts, a dict with an ``edits`` list, or either as
+        JSON text.
+    trees
+        The tree records of the segmentation, if there are any: a tree that
+        keeps points keeps its stem record (position, DBH, fit quality).
+    height_attr
+        Height above ground, used where it exists.
+
+    Returns
+    -------
+    labels : numpy.ndarray
+        The corrected labels (int64). Points released from a tree are 0 and
+        noise is -1, the convention of the segmentation editor; labels that
+        were not touched keep their values.
+    trees : list of Tree
+        One record per tree that holds points, by id, with height and point
+        count taken afresh. A new tree gets its position and DBH from a
+        circle fitted near breast height where the points allow it.
+    results : list of dict
+        For each edit, ``{"edit": ..., "result": {"changed", "new_trees",
+        "emptied"}}``: the points relabelled, the trees made and the trees
+        left without a point.
+
+    Examples
+    --------
+    >>> labels, stems, log = trees.apply_edits(cloud, labels, [             # doctest: +SKIP
+    ...     {"op": "merge", "trees": [3, 7], "into": 3},
+    ...     {"op": "delete", "tree": 14, "to": "noise"}], trees=stems)
+    """
+    import json
+    xyz, lab, h = _edit_inputs(cloud, labels, height_attr)
+    text = edits if isinstance(edits, str) else json.dumps(edits)
+    old = None if trees is None else [t._to_core() for t in trees]
+    out, log, found = _core.apply_tree_edits(xyz, lab, text, h, old)
+    extra = {t.tree_id: t.extra for t in trees or []}
+    records = []
+    for d in found:
+        t = Tree._from_core(d)
+        t.extra = dict(extra.get(t.tree_id, {}))
+        records.append(t)
+    return out, records, json.loads(log)
+
+
+def segmentation_report(cloud: PointCloud, labels: np.ndarray, height_attr: str = "height",
+                        contact: float = 0.1) -> dict:
+    """Describe a segmentation for review.
+
+    The report is what a reviewer, a person or a program, needs in order to
+    decide which trees to look at and what to change with
+    :func:`apply_edits`.
+
+    Parameters
+    ----------
+    cloud
+        The segmented cloud.
+    labels
+        Tree label per point; positive labels are trees.
+    height_attr
+        Height above ground, used where it exists; without it heights are
+        measured from the lowest point of the cloud.
+    contact
+        Two trees touch when they have points in a common cell of this
+        size (m).
+
+    Returns
+    -------
+    dict
+        ``n_points``, ``unassigned`` and ``noise`` counts; ``trees``, one
+        entry per tree with ``tree_id``, ``n_points``, the bounding box
+        ``min`` and ``max``, ``base`` (the plan position of its lowest
+        points), ``lowest`` and ``highest`` (heights above ground),
+        ``crown_radius`` (the distance from the base that 95 % of the
+        points lie within) and ``offset`` (the distance from the base to
+        the middle of the points); and ``contacts``, the pairs of trees
+        that touch, most shared cells first, each with ``a``, ``b``,
+        ``shared_cells`` and ``at`` (where they touch). A tree whose
+        ``lowest`` is well off the ground has no stem of its own; a large
+        ``offset`` marks a leaning tree or two trees under one label.
+    """
+    import json
+    xyz, lab, h = _edit_inputs(cloud, labels, height_attr)
+    return json.loads(_core.segmentation_report(xyz, lab, h, float(contact)))
 
 
 def tree_heights(cloud: PointCloud, labels: np.ndarray, trees: list[Tree],

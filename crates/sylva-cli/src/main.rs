@@ -75,6 +75,36 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         short_slices: i64,
     },
+    /// Apply a file of corrections to a segmented cloud (one with a
+    /// tree_id attribute): trees deleted, merged and split, and regions
+    /// handed from one tree to another. All the edits apply, or none.
+    TreesEdit {
+        input: PathBuf,
+        output: PathBuf,
+        /// The corrections, as JSON: a list of edits, or {"edits": [...]}.
+        #[arg(long)]
+        edits: PathBuf,
+        /// The CSV of `sylva trees` for the input: trees that keep points
+        /// keep their stem records from it.
+        #[arg(long)]
+        stems: Option<PathBuf>,
+        /// Write the tree table after the edits to this CSV.
+        #[arg(long)]
+        trees: Option<PathBuf>,
+        /// Write what each edit did to this JSON file.
+        #[arg(long)]
+        log: Option<PathBuf>,
+    },
+    /// Describe a segmented cloud for review, as JSON: each tree's extent,
+    /// base, height range and crown radius, and the pairs of trees that touch.
+    TreesReport {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Trees with points in a common cell of this size (m) touch.
+        #[arg(long, default_value_t = 0.1)]
+        contact: f64,
+    },
     /// Canopy height model (ESRI ASCII grid) from a height-normalised cloud.
     Chm {
         input: PathBuf,
@@ -178,6 +208,52 @@ fn heights(cloud: &PointCloud, path: &Path) -> Vec<f64> {
     cloud.heights("height")
 }
 
+/// The heights above ground of a segmented cloud, if it has them.
+fn heights_if_any(c: &PointCloud) -> Option<Vec<f64>> {
+    c.attrs.contains_key("height").then(|| c.heights("height"))
+}
+
+/// The tree labels of a segmented cloud.
+fn tree_labels(c: &PointCloud, path: &Path) -> Result<Vec<i64>> {
+    let a = c.attr_f64("tree_id").with_context(|| format!("{} has no tree_id attribute: segment it first (sylva trees --segment)", path.display()))?;
+    Ok(a.iter().map(|&v| if v.is_finite() { v as i64 } else { 0 }).collect())
+}
+
+fn is_las(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("las") || e.eq_ignore_ascii_case("laz"))
+}
+
+/// The tree table as the CSV of `sylva trees`.
+fn trees_csv(found: &[trees::Tree]) -> String {
+    let mut text = String::from("tree_id,x,y,dbh,height,n_points,coverage,n_slices,quality\n");
+    for t in found {
+        text += &format!("{},{:.4},{:.4},{:.4},{:.3},{},{:.3},{},{:.3}\n", t.tree_id, t.x, t.y, t.dbh, t.height, t.n_points, t.inlier_fraction, t.n_slices, t.quality);
+    }
+    text
+}
+
+/// Read the CSV of `sylva trees` back into tree records, by column name.
+fn read_trees_csv(path: &Path) -> Result<Vec<trees::Tree>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header: Vec<&str> = lines.next().context("the stems file is empty")?.split(',').map(str::trim).collect();
+    let column = |name: &str| header.iter().position(|h| *h == name);
+    let need = |name: &str| column(name).with_context(|| format!("{} has no {name} column", path.display()));
+    let (id, x, y, dbh) = (need("tree_id")?, need("x")?, need("y")?, need("dbh")?);
+    let (height, n_points, coverage, n_slices, quality) = (column("height"), column("n_points"), column("coverage").or(column("inlier_fraction")), column("n_slices"), column("quality"));
+    let (rmse, lean) = (column("rmse"), column("lean_deg"));
+    lines
+        .enumerate()
+        .map(|(n, line)| {
+            let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+            let number = |k: usize| cells.get(k).and_then(|c| c.parse::<f64>().ok());
+            let or_nan = |k: Option<usize>| k.and_then(number).unwrap_or(f64::NAN);
+            let must = |k: usize| number(k).with_context(|| format!("{}: row {} is not a row of numbers", path.display(), n + 2));
+            Ok(trees::Tree { tree_id: must(id)? as i64, x: must(x)?, y: must(y)?, dbh: or_nan(Some(dbh)), height: or_nan(height), n_points: or_nan(n_points).max(0.0) as usize, inlier_fraction: or_nan(coverage), n_slices: or_nan(n_slices).max(0.0) as usize, rmse: or_nan(rmse), lean_deg: or_nan(lean), quality: or_nan(quality).max(0.0) })
+        })
+        .collect()
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -247,16 +323,59 @@ fn main() -> Result<()> {
                     io::write(&c, &p)?;
                 }
             }
-            let mut text = String::from("tree_id,x,y,dbh,height,n_points,coverage,n_slices,quality\n");
-            for t in &found {
-                text += &format!("{},{:.4},{:.4},{:.4},{:.3},{},{:.3},{},{:.3}\n", t.tree_id, t.x, t.y, t.dbh, t.height, t.n_points, t.inlier_fraction, t.n_slices, t.quality);
-            }
+            let text = trees_csv(&found);
             match output {
                 Some(p) => {
                     std::fs::write(&p, text)?;
                     println!("{} trees -> {}", found.len(), p.display());
                 }
                 None => print!("{text}"),
+            }
+        }
+        Command::TreesEdit { input, output, edits, stems, trees: table, log } => {
+            let ops = trees::edit::parse_edits(&std::fs::read_to_string(&edits).with_context(|| format!("reading {}", edits.display()))?).with_context(|| format!("in {}", edits.display()))?;
+            // Between LAS files only the labels and heights are held, and
+            // the other attributes reach the output by streaming the input.
+            let stream = is_las(&input) && is_las(&output);
+            let mut c = if stream { io::read_attrs(&input, Some(&["height", "tree_id"]))? } else { io::read(&input)? };
+            let h = heights_if_any(&c);
+            let mut labels = tree_labels(&c, &input)?;
+            let old = stems.as_deref().map(read_trees_csv).transpose()?.unwrap_or_default();
+            let done = trees::edit::apply_all(&c.xyz, h.as_deref(), &mut labels, &ops)?;
+            let found = trees::edit::refresh_trees(&c.xyz, h.as_deref(), &labels, &old);
+            let tree_id = Attr::I32(labels.iter().map(|&l| l as i32).collect());
+            if stream {
+                let lo = c.bounds().map(|b| b.0);
+                let extra = std::collections::BTreeMap::from([("tree_id".to_string(), tree_id)]);
+                io::write_annotated(&input, &output, &io::WriteOptions::default(), &extra, lo)?;
+            } else {
+                c.attrs.insert("tree_id".into(), tree_id);
+                io::write(&c, &output)?;
+            }
+            for (k, (op, a)) in ops.iter().zip(&done).enumerate() {
+                let made = if a.new_trees.is_empty() { String::new() } else { format!(", new {:?}", a.new_trees) };
+                let gone = if a.emptied.is_empty() { String::new() } else { format!(", emptied {:?}", a.emptied) };
+                println!("{:>3} {:<12} {} points{made}{gone}", k + 1, op.name(), a.changed);
+            }
+            if let Some(p) = log {
+                let entries: Vec<String> = ops.iter().zip(&done).map(|(op, a)| format!("  {{\"edit\": {}, \"result\": {}}}", op.to_json(), a.to_json())).collect();
+                std::fs::write(&p, format!("[\n{}\n]\n", entries.join(",\n")))?;
+            }
+            if let Some(p) = table {
+                std::fs::write(&p, trees_csv(&found))?;
+            }
+            println!("{} edits, {} trees -> {}", ops.len(), found.len(), output.display());
+        }
+        Command::TreesReport { input, output, contact } => {
+            let c = if is_las(&input) { io::read_attrs(&input, Some(&["height", "tree_id"]))? } else { io::read(&input)? };
+            let labels = tree_labels(&c, &input)?;
+            let report = trees::edit::report_json(&c.xyz, heights_if_any(&c).as_deref(), &labels, contact)?.to_string();
+            match output {
+                Some(p) => {
+                    std::fs::write(&p, report + "\n")?;
+                    println!("report -> {}", p.display());
+                }
+                None => println!("{report}"),
             }
         }
         Command::Chm { input, output, resolution } => {
