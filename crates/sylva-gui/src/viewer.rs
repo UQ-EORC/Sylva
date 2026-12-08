@@ -53,6 +53,16 @@ pub struct Pick {
     pub point: [f64; 3],
 }
 
+/// What a click in the view lands on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Point(Pick),
+    /// A tree, by its stem or by its structure model.
+    Tree { layer: u64, tree_id: i64, product: Product },
+    /// Something a layer holds that is drawn over its points.
+    Product { layer: u64, product: Product },
+}
+
 pub struct Viewer {
     pub renderer: Option<Renderer>,
     pub layers: Vec<Layer>,
@@ -341,7 +351,8 @@ impl Viewer {
     }
 
     /// The structure models of a layer as shaded triangles, one list per tree.
-    fn qsm_triangles(&self, layer: &Layer) -> Vec<Vec<LineVertex>> {
+    /// With `only`, the lists of the other trees are left empty.
+    fn qsm_triangles(&self, layer: &Layer, only: Option<&[i64]>) -> Vec<Vec<LineVertex>> {
         let Some(set) = &layer.qsm else { return Vec::new() };
         let light = crate::camera::normalize([0.35, 0.25, 0.9]);
         let by_tree = self.settings.qsm_by_tree;
@@ -358,20 +369,23 @@ impl Viewer {
             }
             out
         };
-        set.models
-            .models
-            .par_iter()
-            .map(|(id, rows)| {
-                let (vertices, faces, owner) = sylva_rs::qsm::ops::mesh(rows, 8, false);
-                let tree = crate::colour::label(*id);
-                let orders = sylva_rs::qsm::ops::order_colors(rows, &owner).unwrap_or_default();
-                let mut out = shaded(&vertices, &faces, &|k| if by_tree { tree } else { orders.get(k).copied().unwrap_or(tree) });
-                if let Some((_, b)) = set.models.buttresses.iter().find(|(t, _)| t == id) {
-                    out.extend(shaded(&b.vertices, &b.faces, &|_| if by_tree { tree } else { sylva_rs::qsm::ops::BUTTRESS_COLOR }));
-                }
-                out
-            })
-            .collect()
+        let one = |id: &i64, rows: &Vec<sylva_rs::qsm::ops::Row>| -> Vec<LineVertex> {
+            let (vertices, faces, owner) = sylva_rs::qsm::ops::mesh(rows, 8, false);
+            let tree = crate::colour::label(*id);
+            let orders = sylva_rs::qsm::ops::order_colors(rows, &owner).unwrap_or_default();
+            // The model of the selected tree stands out in the colour its stem ring takes.
+            let marked = layer.selected_tree == Some(*id);
+            let mark = |c: [u8; 3]| if marked { [SELECTED_COLOUR[0], SELECTED_COLOUR[1], SELECTED_COLOUR[2]] } else { c };
+            let mut out = shaded(&vertices, &faces, &|k| mark(if by_tree { tree } else { orders.get(k).copied().unwrap_or(tree) }));
+            if let Some((_, b)) = set.models.buttresses.iter().find(|(t, _)| t == id) {
+                out.extend(shaded(&b.vertices, &b.faces, &|_| mark(if by_tree { tree } else { sylva_rs::qsm::ops::BUTTRESS_COLOR })));
+            }
+            out
+        };
+        match only {
+            Some(ids) => set.models.models.iter().map(|(id, rows)| if ids.contains(id) { one(id, rows) } else { Vec::new() }).collect(),
+            None => set.models.models.par_iter().map(|(id, rows)| one(id, rows)).collect(),
+        }
     }
 
     /// Corners of the visible layers in scene coordinates.
@@ -467,9 +481,29 @@ impl Viewer {
                 changed = true;
             }
             if self.layers[i].qsm_stale {
-                let meshes = self.qsm_triangles(&self.layers[i]);
+                let meshes = self.qsm_triangles(&self.layers[i], None);
                 self.layers[i].qsm_gpu = meshes.iter().filter_map(|m| renderer.upload_lines(m)).collect();
                 self.layers[i].qsm_stale = false;
+                self.layers[i].qsm_marked = self.layers[i].selected_tree;
+                changed = true;
+            } else if self.layers[i].qsm.is_some() && self.layers[i].qsm_marked != self.layers[i].selected_tree {
+                // Another tree was selected: only its model and the one that was marked are made again.
+                let layer = &self.layers[i];
+                let ids: Vec<i64> = [layer.qsm_marked, layer.selected_tree].into_iter().flatten().collect();
+                let n_models = layer.qsm.as_ref().map_or(0, |set| set.models.models.len());
+                if layer.qsm_gpu.len() == n_models {
+                    let meshes = self.qsm_triangles(layer, Some(&ids));
+                    for (k, mesh) in meshes.iter().enumerate().filter(|(_, m)| !m.is_empty()) {
+                        if let Some(gpu) = renderer.upload_lines(mesh) {
+                            self.layers[i].qsm_gpu[k] = gpu;
+                        }
+                    }
+                } else {
+                    // A model without a mesh put the lists out of step: make them all.
+                    let meshes = self.qsm_triangles(layer, None);
+                    self.layers[i].qsm_gpu = meshes.iter().filter_map(|m| renderer.upload_lines(m)).collect();
+                }
+                self.layers[i].qsm_marked = self.layers[i].selected_tree;
                 changed = true;
             }
             if self.layers[i].leaves_stale {
@@ -558,6 +592,145 @@ impl Viewer {
     /// The shown point under the pixel `at` of a view `size` pixels wide and
     /// high: of those within `radius` pixels, the one nearest the eye.
     pub fn pick(&self, at: [f32; 2], size: [f32; 2], radius: f32) -> Option<Pick> {
+        self.pick_point(at, size, radius).map(|(_, p)| p)
+    }
+
+    /// What is under the pixel `at`: a point, or an object drawn over the
+    /// points (a stem, a structure model, a leaf, a scan position, the
+    /// terrain model). Of those within `radius` pixels, the one nearest the eye.
+    pub fn pick_any(&self, at: [f32; 2], size: [f32; 2], radius: f32) -> Option<Target> {
+        let point = self.pick_point(at, size, radius);
+        let object = self.pick_object(at, size, radius);
+        match (point, object) {
+            (Some((dp, _)), Some((d, target))) if d <= dp => Some(target),
+            (Some((_, p)), _) => Some(Target::Point(p)),
+            (None, object) => object.map(|(_, target)| target),
+        }
+    }
+
+    /// The object drawn over the points that lies under a pixel, with its depth along the view.
+    fn pick_object(&self, at: [f32; 2], size: [f32; 2], radius: f32) -> Option<(f32, Target)> {
+        let vp = self.camera.view(size[0] / size[1]).view_proj;
+        let origin = self.origin.unwrap_or([0.0; 3]);
+        let ortho = self.camera.ortho;
+        // A position on the screen (pixels) and its depth along the view; None behind the eye.
+        let screen = |p: [f64; 3]| -> Option<([f32; 2], f32)> {
+            let c = project(&vp, [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32]);
+            if c[3] <= 0.0 || c[2] < 0.0 {
+                return None;
+            }
+            Some(([(c[0] / c[3] * 0.5 + 0.5) * size[0], (0.5 - c[1] / c[3] * 0.5) * size[1]], if ortho { c[2] } else { c[3] }))
+        };
+        // Pixels a length of `r` metres takes at `p`, across the view: a step
+        // along it changes the depth, and near the eye the place on the screen with it.
+        let (right, up, forward) = self.camera.axes();
+        let pixels = |p: [f64; 3], r: f64| -> f32 {
+            let Some((a, _)) = screen(p) else { return 0.0 };
+            [right, up].iter().filter_map(|d| screen([p[0] + r * d[0] as f64, p[1] + r * d[1] as f64, p[2] + r * d[2] as f64])).map(|(b, _)| (b[0] - a[0]).hypot(b[1] - a[1])).fold(0.0, f32::max)
+        };
+        // Distance on the screen from the pixel to a point, and to a segment with the depth where it comes nearest.
+        let to_point = |p: [f64; 3]| screen(p).map(|(s, depth)| ((s[0] - at[0]).hypot(s[1] - at[1]), depth));
+        let to_segment = |a: [f64; 3], b: [f64; 3]| -> Option<(f32, f32)> {
+            let ((sa, da), (sb, db)) = (screen(a)?, screen(b)?);
+            let (dx, dy) = (sb[0] - sa[0], sb[1] - sa[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 { (((at[0] - sa[0]) * dx + (at[1] - sa[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            Some(((sa[0] + t * dx - at[0]).hypot(sa[1] + t * dy - at[1]), da + t * (db - da)))
+        };
+        let mut best: Option<(f32, Target)> = None;
+        let mut offer = |depth: f32, target: Target| {
+            if best.as_ref().is_none_or(|(d, _)| depth < *d) {
+                best = Some((depth, target));
+            }
+        };
+        let s = &self.settings;
+        for layer in self.layers.iter().filter(|l| l.visible) {
+            let id = layer.id;
+            if s.show_stems && layer.shown(Product::Stems) && layer.review.is_none() {
+                for t in &layer.trees {
+                    let c = Self::tree_position(layer, t);
+                    let top = if t.height.is_finite() && t.height > 1.3 { c[2] - 1.3 + t.height } else { c[2] + 0.5 };
+                    let axis = to_segment([c[0], c[1], c[2] - 1.3], [c[0], c[1], top]).filter(|(d, _)| *d <= radius);
+                    let ring = to_point(c).filter(|(d, _)| *d <= radius.max(pixels(c, 0.5 * t.dbh)));
+                    if let Some((_, depth)) = axis.or(ring) {
+                        offer(depth, Target::Tree { layer: id, tree_id: t.tree_id, product: Product::Stems });
+                    }
+                }
+            }
+            if let (true, Some(set)) = (s.show_qsm && layer.shown(Product::Models), &layer.qsm) {
+                let hit = set
+                    .models
+                    .models
+                    .par_iter()
+                    .filter_map(|(tree_id, rows)| {
+                        rows.iter()
+                            .filter_map(|r| {
+                                let a = [r[0], r[1], r[2]];
+                                let b = [r[0] + r[3] * r[6], r[1] + r[4] * r[6], r[2] + r[5] * r[6]];
+                                let (d, _) = to_segment(a, b)?;
+                                // What is seen is the near side of the cylinder, a radius in front of its axis:
+                                // the line of a stem runs inside its model and is hidden by it.
+                                let near = |p: [f64; 3]| [p[0] - r[7] * forward[0] as f64, p[1] - r[7] * forward[1] as f64, p[2] - r[7] * forward[2] as f64];
+                                let depth = to_segment(near(a), near(b)).map_or(f32::INFINITY, |(_, depth)| depth);
+                                // Within the cylinder as it is drawn, or a few pixels of a thin one.
+                                (d <= pixels(a, r[7]).max(0.5 * radius) && depth.is_finite()).then_some(depth)
+                            })
+                            .min_by(f32::total_cmp)
+                            .map(|depth| (depth, *tree_id))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((depth, tree_id)) = hit {
+                    offer(depth, Target::Tree { layer: id, tree_id, product: Product::Models });
+                }
+            }
+            if let (true, Some(mesh)) = (s.show_qsm && layer.shown(Product::Leaves), &layer.leaves) {
+                let n = mesh.n_leaves().max(1);
+                let per_leaf = mesh.faces.len() / n;
+                let step = n.div_ceil(Self::MAX_LEAVES_DRAWN);
+                let hit = (0..n)
+                    .into_par_iter()
+                    .step_by(step)
+                    .filter_map(|leaf| {
+                        let f = mesh.faces.get(leaf * per_leaf)?;
+                        let v = |k: usize| mesh.vertices[f[k] as usize];
+                        let (a, b, c) = (v(0), v(1), v(2));
+                        let (d, depth) = to_point([(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0])?;
+                        (d <= radius).then_some(depth)
+                    })
+                    .min_by(f32::total_cmp);
+                if let Some(depth) = hit {
+                    offer(depth, Target::Product { layer: id, product: Product::Leaves });
+                }
+            }
+            if let (true, Some(survey)) = (s.show_stems && layer.shown(Product::Survey), &layer.survey) {
+                for p in survey.scanners.iter().flatten() {
+                    if let Some((_, depth)) = to_point(*p).filter(|(d, _)| *d <= radius.max(pixels(*p, 0.4))) {
+                        offer(depth, Target::Product { layer: id, product: Product::Survey });
+                    }
+                }
+            }
+            if let (true, Some(dtm)) = (s.show_stems && layer.shown(Product::Terrain), &layer.dtm) {
+                // The nodes of the net as it is drawn.
+                let step = (dtm.nrows.max(dtm.ncols)).div_ceil(150).max(1);
+                for row in (0..dtm.nrows).step_by(step) {
+                    for col in (0..dtm.ncols).step_by(step) {
+                        let z = dtm.get(row, col);
+                        if !z.is_finite() {
+                            continue;
+                        }
+                        let node = [dtm.xmin + (col as f64 + 0.5) * dtm.resolution, dtm.ymin + (row as f64 + 0.5) * dtm.resolution, z];
+                        if let Some((_, depth)) = to_point(node).filter(|(d, _)| *d <= radius) {
+                            offer(depth, Target::Product { layer: id, product: Product::Terrain });
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The shown point under a pixel, with its depth along the view.
+    fn pick_point(&self, at: [f32; 2], size: [f32; 2], radius: f32) -> Option<(f32, Pick)> {
         let vp = self.camera.view(size[0] / size[1]).view_proj;
         let origin = self.origin.unwrap_or([0.0; 3]);
         let mut best: Option<(f32, Pick)> = None;
@@ -590,7 +763,7 @@ impl Viewer {
                 }
             }
         }
-        best.map(|(_, p)| p)
+        best
     }
 
     /// Render the scene to RGBA pixels at `size`, with every point.

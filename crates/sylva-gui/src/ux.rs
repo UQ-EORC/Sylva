@@ -53,6 +53,8 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
             ("Scroll, pinch", "zoom"),
             ("Double-click a point", "make it the pivot"),
             ("Click a point", "show its coordinates and attributes; select its tree"),
+            ("Click a stem or a structure model", "select its tree, in the view and in the table"),
+            ("Click a leaf, a scan position, the terrain net", "select that product of its layer"),
             ("F", "fit everything"),
             ("T", "look straight down"),
             ("Esc", "clear the selected point and the measurement"),

@@ -31,6 +31,12 @@ Files can also be opened from the File menu or dropped on the window.
   cross removes it. Removing a product leaves the points and the attributes
   written to them (`height`, `tree_id`, `wood`) as they are, and asks first
   where the product takes long to make again.
+  A click in the view takes whatever is drawn under it and nearest the eye:
+  a point (its coordinates and attributes are shown, and its tree selected),
+  a stem or a structure model (its tree is selected, in the view, where its
+  model takes the colour of the selection, and in the table), or a leaf, a
+  scan position or the terrain net (that product of its layer is selected).
+  Hide the points of a layer to reach what lies within them.
 - **Appearance and display** (left): colour by elevation, RGB or any
   attribute, as a colour ramp with a range or as labels (tree ids, classes);
   point size, eye-dome lighting and background.
@@ -69,7 +75,7 @@ Files can also be opened from the File menu or dropped on the window.
 | Pan | right-drag, middle-drag or Shift-drag |
 | Zoom | scroll or pinch |
 | Set the pivot | double-click a point |
-| Select a point | click |
+| Select a point, a stem, a structure model or another drawn product | click it |
 | Fit everything, top view | `F`, `T` |
 | Fit the view to a layer | double-click it in the list |
 | Open, save the selected layer | `Ctrl+O`, `Ctrl+S` |

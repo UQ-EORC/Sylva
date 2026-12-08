@@ -1388,6 +1388,38 @@ impl App {
         }
     }
 
+    /// Take up what a click in the view landed on: a point with its tree, a
+    /// tree by its stem or its structure model, or another product of a
+    /// layer. A click on nothing clears the point.
+    fn click_target(&mut self, target: Option<crate::viewer::Target>) {
+        use crate::viewer::Target;
+        match target {
+            Some(Target::Point(p)) => {
+                self.selected = Some(p.layer);
+                self.product = Some((p.layer, Product::Points));
+                let tree = self.viewer.layer(p.layer).and_then(|l| l.cloud.attr("tree_id").map(|a| a.get_f64(p.index) as i64)).filter(|t| *t > 0);
+                if let Some(tree_id) = tree {
+                    self.select_tree(p.layer, tree_id, false);
+                }
+                self.pick = Some(p);
+            }
+            Some(Target::Tree { layer, tree_id, product }) => {
+                self.pick = None;
+                self.choose_product(layer, product);
+                if let Some(l) = self.viewer.layer_mut(layer) {
+                    // A model may stand for a tree that is not in the list (a layer modelled whole).
+                    l.selected_tree = Some(tree_id);
+                    l.overlay_stale = true;
+                }
+            }
+            Some(Target::Product { layer, product }) => {
+                self.pick = None;
+                self.choose_product(layer, product);
+            }
+            None => self.pick = None,
+        }
+    }
+
     // ------------------------------------------------------------------ view
 
     fn view(&mut self, ui: &mut egui::Ui) {
@@ -1444,23 +1476,17 @@ impl App {
                 self.viewer.camera.target = self.viewer.local(p.point);
             }
         } else if response.clicked() {
-            let hit = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0));
             if self.measuring {
-                if let Some(p) = &hit {
+                // A distance is measured between points, whatever is drawn over them.
+                if let Some(p) = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0)) {
                     if self.measure.len() >= 2 {
                         self.measure.clear();
                     }
                     self.measure.push(p.point);
                 }
             } else {
-                if let Some(p) = &hit {
-                    self.selected = Some(p.layer);
-                    let tree = self.viewer.layer(p.layer).and_then(|l| l.cloud.attr("tree_id").map(|a| a.get_f64(p.index) as i64)).filter(|t| *t > 0);
-                    if let Some(tree_id) = tree {
-                        self.select_tree(p.layer, tree_id, false);
-                    }
-                }
-                self.pick = hit;
+                let target = response.interact_pointer_pos().and_then(|pos| self.viewer.pick_any(at(pos), size_points, 8.0));
+                self.click_target(target);
             }
         }
 
@@ -1783,6 +1809,74 @@ mod tests {
         app.tab = Tab::Pictures;
         let _ = ctx.run_ui(input(), |ui| app.ui(ui));
         assert!(app.picture_texture.is_some());
+
+        // A click in the view takes what is drawn there. Seen from the side through the stem of a
+        // tree, with the points off, the click lands on its structure model; with the models off
+        // too, on its stem; with the points on, on a point, which is nearer the eye than either.
+        let tree = app.viewer.layer(id).unwrap().trees[2].clone();
+        let size = [800.0f32, 600.0];
+        let aim = |app: &mut App, height: f64| {
+            let l = app.viewer.layer(id).unwrap();
+            let mut p = Viewer::tree_position(l, &tree);
+            p[2] += height - 1.3;
+            app.viewer.camera.target = app.viewer.local(p);
+            // Close to the stem and level with it, so that nothing else lies between.
+            app.viewer.camera.distance = 2.0;
+            app.viewer.camera.pitch = 0.0;
+            app.viewer.camera.ortho = false;
+        };
+        aim(&mut app, 1.3);
+        let centre = [size[0] * 0.5, size[1] * 0.5];
+        use crate::viewer::Target;
+        let first = app.viewer.pick_any(centre, size, 8.0);
+        assert!(matches!(first, Some(Target::Point(_))), "the points are in front, not {first:?}");
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Points, false);
+        let on_model = app.viewer.pick_any(centre, size, 8.0);
+        assert_eq!(on_model, Some(Target::Tree { layer: id, tree_id: tree.tree_id, product: Product::Models }));
+        app.click_target(on_model);
+        assert!(app.tab == Tab::Models && app.product == Some((id, Product::Models)) && app.pick.is_none());
+        assert_eq!(app.viewer.layer(id).unwrap().selected_tree, Some(tree.tree_id));
+        // The model of the tree chosen is drawn marked, and only it is made again.
+        app.viewer.sync();
+        assert_eq!(app.viewer.layer(id).unwrap().qsm_marked, Some(tree.tree_id));
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Models, false);
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Leaves, false);
+        let on_stem = app.viewer.pick_any(centre, size, 8.0);
+        assert_eq!(on_stem, Some(Target::Tree { layer: id, tree_id: tree.tree_id, product: Product::Stems }));
+        app.click_target(on_stem);
+        assert!(app.tab == Tab::Trees && app.product == Some((id, Product::Stems)));
+        // With the stems hidden as well nothing of this layer is left to click on (another
+        // layer's points may lie behind), and a click on nothing clears the point.
+        app.viewer.layer_mut(id).unwrap().set_shown(Product::Stems, false);
+        let behind = app.viewer.pick_any(centre, size, 8.0);
+        assert!(match &behind {
+            None => true,
+            Some(Target::Point(p)) => p.layer != id,
+            Some(Target::Tree { layer, .. } | Target::Product { layer, .. }) => *layer != id,
+        }, "{behind:?}");
+        app.pick = Some(crate::viewer::Pick { layer: id, index: 0, point: [0.0; 3] });
+        app.click_target(None);
+        assert!(app.pick.is_none());
+        // Leaves are taken in the crown, and a point selects its own tree as before.
+        for product in [Product::Stems, Product::Leaves] {
+            app.viewer.layer_mut(id).unwrap().set_shown(product, true);
+        }
+        aim(&mut app, 0.8 * tree.height);
+        app.viewer.camera.distance = 3.0;
+        let leaf = (0..40).flat_map(|i| (0..30).map(move |j| [i as f32 * 20.0, j as f32 * 20.0])).find_map(|at| app.viewer.pick_any(at, size, 8.0).filter(|t| matches!(t, Target::Product { product: Product::Leaves, .. })));
+        assert!(leaf.is_some(), "no leaf under any of the pixels tried");
+        app.click_target(leaf);
+        assert_eq!(app.product, Some((id, Product::Leaves)));
+        for product in [Product::Points, Product::Models] {
+            app.viewer.layer_mut(id).unwrap().set_shown(product, true);
+        }
+        aim(&mut app, 1.3);
+        let on_point = app.viewer.pick_any(centre, size, 8.0);
+        app.click_target(on_point);
+        assert!(app.pick.is_some() && app.product == Some((id, Product::Points)));
+        assert_eq!(app.viewer.layer(id).unwrap().selected_tree, Some(tree.tree_id), "a point of the stem selects its tree");
+        app.viewer.fit();
+        let _ = ctx.run_ui(input(), |ui| app.ui(ui));
 
         // Stems by hand. One is deleted, with its points let go and its model; picking a point
         // on its bark and adding a stem there finds it again, to within a centimetre or two.

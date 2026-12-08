@@ -142,6 +142,8 @@ pub struct Layer {
     pub qsm: Option<Box<crate::analysis::QsmSet>>,
     pub qsm_gpu: Vec<GpuLines>,
     pub qsm_stale: bool,
+    /// The tree whose model is drawn marked as selected.
+    pub qsm_marked: Option<i64>,
     /// Crown area, base height, depth and diameter per tree.
     pub crowns: std::collections::BTreeMap<i64, [f64; 4]>,
     /// Charts computed from this layer, the latest of each kind.
@@ -222,6 +224,7 @@ impl Layer {
             qsm: None,
             qsm_gpu: Vec::new(),
             qsm_stale: false,
+            qsm_marked: None,
             crowns: Default::default(),
             charts: Vec::new(),
             survey: None,
