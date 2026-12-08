@@ -80,6 +80,9 @@ struct Params {
     epochs: crate::epochs::Settings,
 }
 
+// Where the circle to crop to and the scanner stand belongs to the cloud in hand, not to the next one.
+crate::store_fields!(Params { voxel_size, random_points, outlier_k, outlier_ratio, clean, crop_radius, expression, use_pmf, csf, pmf, dtm_resolution, chm_resolution, stems, segment, height_percentile, prune, qsm, wood, angles, canopy, quality, icp, icp_voxel, distance_limit, m3c2, survey, scan, gap, hemi, voxels, vox_file, leaves, epochs } skip { crop_centre, scan_origin });
+
 impl Default for Params {
     fn default() -> Self {
         Params {
@@ -356,7 +359,11 @@ impl App {
 
     /// What to remember for the next run.
     pub fn saved(&self) -> crate::saved::Saved {
-        crate::saved::Saved::new(&self.viewer.settings, self.viewer.camera.ortho, self.recent.clone())
+        use crate::store::Store;
+        let mut saved = crate::saved::Saved::new(&self.viewer.settings, self.viewer.camera.ortho, self.recent.clone());
+        saved.tools = self.params.store();
+        saved.rxp = self.rxp.store();
+        saved
     }
 
     /// Take up what the last run remembered.
@@ -364,6 +371,17 @@ impl App {
         self.viewer.settings = saved.settings();
         self.viewer.camera.ortho = saved.ortho;
         self.recent = saved.recent.clone();
+        use crate::store::Store;
+        self.params.recall(&saved.tools);
+        self.rxp.recall(&saved.rxp);
+    }
+
+    /// Put the settings of every tool back to what the application starts with.
+    fn reset_tools(&mut self) {
+        let (crop_centre, scan_origin) = (self.params.crop_centre, self.params.scan_origin);
+        self.params = Params { crop_centre, scan_origin, ..Default::default() };
+        self.rxp = crate::pulses::RxpSettings { matrix: self.rxp.matrix.take(), ..Default::default() };
+        self.note(false, "The settings of every tool are back to what the application starts with".into());
     }
 
     /// Read files as pulses, `.rxp` scans as `settings` says.
@@ -645,6 +663,10 @@ impl App {
                     self.viewer.restyle_qsm();
                 }
                 ui.separator();
+                if ui.button("Reset all tool settings").on_hover_text("The settings of the tools are remembered from one run to the next; this puts them all back to what the application starts with").clicked() {
+                    self.reset_tools();
+                    ui.close();
+                }
                 ui.checkbox(&mut self.show_log, "Messages");
             });
             ui.menu_button("Help", |ui| {
@@ -1697,7 +1719,16 @@ mod tests {
         app.viewer.settings.point_size = 5.0;
         app.viewer.camera.ortho = true;
         app.recent = vec![PathBuf::from("/data/plot.laz")];
+        // The settings of the tools are remembered with them, and can all be put back.
+        app.params.stems.min_slices = 8;
+        app.params.survey.config.icp.voxel_sizes = vec![0.2];
+        app.rxp.options.shot_stride = 4;
         let remembered = crate::saved::Saved::from_json(&app.saved().to_json());
+        app.reset_tools();
+        assert_eq!((app.params.stems.min_slices, app.rxp.options.shot_stride), (5, 1));
+        app.restore(&remembered);
+        assert_eq!((app.params.stems.min_slices, app.params.survey.config.icp.voxel_sizes.clone(), app.rxp.options.shot_stride), (8, vec![0.2], 4));
+        app.reset_tools();
         app.viewer.settings.point_size = 2.0;
         app.viewer.camera.ortho = false;
         app.recent.clear();

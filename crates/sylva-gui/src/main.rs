@@ -17,6 +17,7 @@ mod render;
 mod saved;
 mod segedit;
 mod settings;
+mod store;
 mod survey;
 mod tips;
 mod usage;

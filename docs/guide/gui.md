@@ -95,7 +95,11 @@ functions under the names they have there (`min_slices`, `max_edge`,
 used unchanged in Python, and the arguments the tool passes beside them.
 Hovering over a name gives what the library says of it. A value the library
 leaves unset reads *not set* and takes a box or a button to give; *Reset*
-puts the settings of that tool back to what the application starts with.
+puts the settings of that tool back to what the application starts with. The
+settings of the tools are remembered from one run to the next; *View > Reset
+all tool settings* puts them all back. Where a circle is cropped, where a
+scanner stands and the matrix of a scan belong to the data in hand and are
+not carried over.
 
 | Tool | Result |
 |---|---|

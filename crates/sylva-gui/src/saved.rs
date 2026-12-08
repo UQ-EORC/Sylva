@@ -3,7 +3,7 @@
 // Free software under the GNU General Public License v3.0 or later;
 // see the LICENSE file. There is no warranty, to the extent permitted by law.
 //! What is remembered from one run of the window to the next: how the scene
-//! is displayed, and the files opened last. The layout of the window (its
+//! is displayed, the settings of the tools, and the files opened last. The layout of the window (its
 //! size, the widths of the panels, which sections are open) is kept by the
 //! windowing library beside it.
 
@@ -33,6 +33,10 @@ pub struct Saved {
     pub ortho: bool,
     /// Files opened, the latest first.
     pub recent: Vec<PathBuf>,
+    /// The settings of the tools and of the scan reader, each under its
+    /// name ([`crate::store`]); null where none were stored.
+    pub tools: serde_json::Value,
+    pub rxp: serde_json::Value,
 }
 
 impl Default for Saved {
@@ -43,7 +47,7 @@ impl Default for Saved {
 
 impl Saved {
     pub fn new(s: &Settings, ortho: bool, recent: Vec<PathBuf>) -> Saved {
-        Saved { point_size: s.point_size, edl: s.edl, edl_strength: s.edl_strength, background: s.background, budget: s.budget, show_bounds: s.show_bounds, show_stems: s.show_stems, show_qsm: s.show_qsm, qsm_by_tree: s.qsm_by_tree, ortho, recent }
+        Saved { point_size: s.point_size, edl: s.edl, edl_strength: s.edl_strength, background: s.background, budget: s.budget, show_bounds: s.show_bounds, show_stems: s.show_stems, show_qsm: s.show_qsm, qsm_by_tree: s.qsm_by_tree, ortho, recent, tools: serde_json::Value::Null, rxp: serde_json::Value::Null }
     }
 
     /// The display settings, with anything out of range brought back in: a
