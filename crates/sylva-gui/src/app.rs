@@ -135,6 +135,47 @@ impl Default for Params {
     }
 }
 
+/// The colour of a tool's heading in the tools panel: one to a tool, so that
+/// the eye finds where one ends and the next begins, and each bright enough
+/// to read on the dark panel.
+fn tool_colour(title: &str) -> Color32 {
+    let [r, g, b] = match title {
+        "Plot workflow" => [235, 235, 235],
+        "Ground and heights" => [214, 170, 110],
+        "Trees" => [120, 210, 120],
+        "Subsample and clean" => [150, 185, 215],
+        "Crop and filter" => [110, 165, 245],
+        "Structure models (QSM)" => [245, 160, 80],
+        "Pulse data" => [190, 150, 245],
+        "Leaves and wood" => [175, 220, 90],
+        "Canopy" => [80, 205, 190],
+        "Understorey" => [200, 195, 100],
+        "Register and merge" => [245, 140, 190],
+        "Change" => [245, 120, 110],
+        "Scan quality" => [240, 215, 90],
+        _ => [220, 220, 220],
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+/// The heading of a tool in the tools panel, in the tool's own colour.
+fn tool_section(title: &str) -> egui::CollapsingHeader {
+    egui::CollapsingHeader::new(egui::RichText::new(title).size(15.0).strong().color(tool_colour(title))).id_salt(title)
+}
+
+/// A rule in a tool's colour across the panel, above its heading.
+fn tool_rule(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), Sense::hover());
+    ui.painter().rect_filled(rect, 1.0, tool_colour(title).gamma_multiply(0.7));
+    ui.add_space(1.0);
+}
+
+/// The name of one part of a tool, in the tool's colour but lighter in weight.
+fn tool_part(ui: &mut egui::Ui, tool: &str, title: &str) {
+    ui.label(egui::RichText::new(title).small().color(tool_colour(tool).gamma_multiply(0.85)));
+}
+
 /// A processing step on one layer, with the settings of the panels.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Next {
@@ -1144,7 +1185,9 @@ impl App {
         let mut step = None;
         let mut whole = false;
 
-        egui::CollapsingHeader::new("Plot workflow").default_open(true).show(ui, |ui| {
+        tool_rule(ui, "Plot workflow");
+
+        tool_section("Plot workflow").default_open(true).show(ui, |ui| {
             ui.label("Ground, heights, stems, tree segmentation and pruning in one go, with the settings below.");
             whole = ui.add_enabled(idle, egui::Button::new("Run all steps")).on_disabled_hover_text("Wait for the running step to finish").clicked();
             // Where this layer stands in the workflow.
@@ -1157,7 +1200,9 @@ impl App {
             });
         });
 
-        egui::CollapsingHeader::new("Ground and heights").default_open(true).show(ui, |ui| {
+        tool_rule(ui, "Ground and heights");
+
+        tool_section("Ground and heights").default_open(true).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut p.use_pmf, false, "Cloth simulation");
                 ui.selectable_value(&mut p.use_pmf, true, "Morphological");
@@ -1206,7 +1251,10 @@ impl App {
             });
         });
 
-        egui::CollapsingHeader::new("Trees").default_open(true).show(ui, |ui| {
+        tool_rule(ui, "Trees");
+
+        tool_section("Trees").default_open(true).show(ui, |ui| {
+            tool_part(ui, "Trees", "STEMS");
             egui::Grid::new("stems").num_columns(2).show(ui, |ui| {
                 row(ui, "Lowest slice (m)", egui::DragValue::new(&mut p.stems.slice_min).range(0.1..=20.0).speed(0.05));
                 row(ui, "Highest slice (m)", egui::DragValue::new(&mut p.stems.slice_max).range(0.5..=40.0).speed(0.05));
@@ -1224,6 +1272,7 @@ impl App {
                 step = Some(Next::Stems);
             }
             ui.separator();
+            tool_part(ui, "Trees", "SEGMENTATION");
             egui::Grid::new("segment").num_columns(2).show(ui, |ui| {
                 row(ui, "Graph voxel (m)", egui::DragValue::new(&mut p.segment.voxel_size).range(0.01..=1.0).speed(0.005));
                 row(ui, "Longest edge (m)", egui::DragValue::new(&mut p.segment.max_edge).range(0.05..=10.0).speed(0.05));
@@ -1240,6 +1289,7 @@ impl App {
                 step = Some(Next::Segment);
             }
             ui.separator();
+            tool_part(ui, "Trees", "PRUNING");
             egui::Grid::new("prune").num_columns(2).show(ui, |ui| {
                 row(ui, "Lowest tree kept (m)", egui::DragValue::new(&mut p.prune.min_height).range(0.0..=50.0).speed(0.1));
                 row(ui, "Least height / diameter", egui::DragValue::new(&mut p.prune.min_slenderness).range(0.0..=200.0).speed(0.5));
@@ -1259,7 +1309,9 @@ impl App {
             }
         });
 
-        egui::CollapsingHeader::new("Subsample and clean").show(ui, |ui| {
+        tool_rule(ui, "Subsample and clean");
+
+        tool_section("Subsample and clean").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut p.voxel_size).range(0.001..=10.0).speed(0.005).suffix(" m")).on_hover_text("One point is kept in each cube of this edge");
                 if ui.add_enabled(idle, egui::Button::new("Voxel downsample")).clicked() {
@@ -1284,7 +1336,9 @@ impl App {
             });
         });
 
-        egui::CollapsingHeader::new("Crop and filter").show(ui, |ui| {
+        tool_rule(ui, "Crop and filter");
+
+        tool_section("Crop and filter").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Centre");
                 ui.add(egui::DragValue::new(&mut p.crop_centre[0]).speed(0.1).prefix("x ")).on_hover_text("Easting of the centre of the circle; click a point in the view and choose 'Use as crop centre' to set it");

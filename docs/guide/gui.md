@@ -49,6 +49,8 @@ Files can also be opened from the File menu or dropped on the window.
   attribute, as a colour ramp with a range or as labels (tree ids, classes);
   point size, eye-dome lighting and background.
 - **Tools** (right): the processing steps, each with its main parameters.
+  Every tool has a heading in a colour of its own under a rule of that
+  colour, so that it is plain where one ends and the next begins.
 - **Results** (below): the tree table, structure models, charts and coregistration of the selected layer. A click
   on a row turns the camera to the tree; the headings order the table.
 - **Messages**: the last message is shown in the status bar, and a click on

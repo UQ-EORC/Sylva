@@ -38,7 +38,9 @@ impl App {
         let idle = !self.jobs.busy();
         let mut step = None;
 
-        egui::CollapsingHeader::new("Structure models (QSM)").show(ui, |ui| {
+        super::tool_rule(ui, "Structure models (QSM)");
+
+        super::tool_section("Structure models (QSM)").show(ui, |ui| {
             let p = &mut self.params.qsm;
             ui.label(if segmented { "A cylinder model of every segmented tree, anchored on its stem diameter." } else { "The layer has no tree labels: it is modelled as a single tree." });
             egui::Grid::new("qsm").num_columns(2).show(ui, |ui| {
@@ -79,7 +81,9 @@ impl App {
             });
         });
 
-        egui::CollapsingHeader::new("Pulse data").show(ui, |ui| {
+        super::tool_rule(ui, "Pulse data");
+
+        super::tool_section("Pulse data").show(ui, |ui| {
             let (shots, grid) = self.viewer.layer(id).map_or((None, None), |l| (l.shots.clone(), l.voxels.clone()));
             if let Some(grid) = grid {
                 ui.label("This layer holds the sampled voxels of a ray-traced grid.");
@@ -171,7 +175,9 @@ impl App {
             }
         });
 
-        egui::CollapsingHeader::new("Leaves and wood").show(ui, |ui| {
+        super::tool_rule(ui, "Leaves and wood");
+
+        super::tool_section("Leaves and wood").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.params.wood.voxel_size).range(0.0..=0.2).speed(0.001).suffix(" m")).on_hover_text("Each tree is thinned to this spacing before leaves and wood are separated; 0 uses every point");
                 if ui.add_enabled(idle, egui::Button::new("Separate leaves and wood")).on_hover_text("Graph-based separation, tree by tree; writes the attribute 'wood'").clicked() {
@@ -192,7 +198,9 @@ impl App {
             }
         });
 
-        egui::CollapsingHeader::new("Canopy").show(ui, |ui| {
+        super::tool_rule(ui, "Canopy");
+
+        super::tool_section("Canopy").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.params.canopy.pad.voxel_size).range(0.05..=5.0).speed(0.01).suffix(" m")).on_hover_text("Edge of the voxels the plant area density is estimated in, and thickness of the layers of the profile");
                 if ui.add_enabled(idle && has_height, egui::Button::new("Plant area profile")).on_disabled_hover_text("Needs heights: run Ground and heights first").clicked() {
@@ -207,7 +215,9 @@ impl App {
             }
         });
 
-        egui::CollapsingHeader::new("Understorey").show(ui, |ui| {
+        super::tool_rule(ui, "Understorey");
+
+        super::tool_section("Understorey").show(ui, |ui| {
             ui.label(if segmented { "The low vegetation that is in no tree." } else { "The low vegetation that is on no stem. Segment the trees first to keep their low branches out of it." });
             let p = &mut self.params.understorey;
             egui::Grid::new("understorey").num_columns(2).show(ui, |ui| {
@@ -224,7 +234,9 @@ impl App {
             }
         });
 
-        egui::CollapsingHeader::new("Register and merge").show(ui, |ui| {
+        super::tool_rule(ui, "Register and merge");
+
+        super::tool_section("Register and merge").show(ui, |ui| {
             if ui.button("Coregister scan positions…").on_hover_text("Marker-free coregistration of the scans of a survey").clicked() {
                 self.show_coreg = true;
             }
@@ -265,7 +277,9 @@ impl App {
             });
         });
 
-        egui::CollapsingHeader::new("Change").show(ui, |ui| {
+        super::tool_rule(ui, "Change");
+
+        super::tool_section("Change").show(ui, |ui| {
             ui.label("Between this layer and another epoch of it, registered to it.");
             let other = self.other_layer(ui, id, "Other epoch");
             ui.horizontal(|ui| {
@@ -322,7 +336,9 @@ impl App {
             }
         });
 
-        egui::CollapsingHeader::new("Scan quality").show(ui, |ui| {
+        super::tool_rule(ui, "Scan quality");
+
+        super::tool_section("Scan quality").show(ui, |ui| {
             ui.label("Range noise and the offset of each scan, from circles fitted to the stems.");
             if settings::section(ui, "quality", |ui| settings::quality_settings(ui, &mut self.params.quality)) {
                 self.params.quality = Default::default();
