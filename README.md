@@ -5,8 +5,7 @@
 [![Documentation](https://img.shields.io/badge/docs-uq--eorc.github.io%2FSylva-blue)](https://uq-eorc.github.io/Sylva/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23718985.svg)](https://doi.org/10.5281/zenodo.23718985)
 
-Terrestrial and airborne laser scanning processing for forest ecology and
-remote sensing. A Rust core (the `sylva-rs` crate) holds every computation and file
+LiDAR processing for forest ecology and remote sensing research. A Rust core (the `sylva-rs` crate) holds every computation and file
 format; Python gets a numpy-friendly API (`import sylva`) and a `sylva`
 command over it.
 
