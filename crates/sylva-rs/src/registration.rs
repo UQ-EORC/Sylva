@@ -112,6 +112,7 @@ pub fn icp(source: &PointCloud, target: &PointCloud, init: Option<Transform>, p:
         let moved: Vec<Point> = source.xyz.iter().map(|q| t.apply(q)).collect();
         let mut corr: Vec<(usize, usize, f64)> = moved
             .par_iter()
+            .panic_fuse()
             .enumerate()
             .filter_map(|(i, q)| tree.nearest(q).filter(|(_, d)| *d <= p.max_correspondence_distance).map(|(j, d)| (i, j, d)))
             .collect();

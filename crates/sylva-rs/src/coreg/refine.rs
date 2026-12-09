@@ -247,6 +247,7 @@ fn assemble(poses: &[Mat4], corr: &[Corr], stems_by_pair: &StemPairs, n: usize, 
     let mut out_scales: Scales = scales.cloned().unwrap_or_default();
     let mut pair_weight: Vec<((usize, usize), f64)> = Vec::new();
     for c in corr {
+        crate::util::progress::check();
         let xa = transform_points(&poses[c.a], &c.p);
         let xb = transform_points(&poses[c.b], &c.q);
         let nw = transform_vectors(&poses[c.b], &c.nq);
@@ -441,6 +442,7 @@ pub fn refine_joint_held(points: &[Vec<Point>], poses: &[Mat4], edges: &[(usize,
         // redone each round because moving the scans changes what lies nearest
         // what.
         for round_no in 0..p.rounds {
+            crate::util::progress::check();
             // Everything is paired in world coordinates, so each scan's points
             // and normals are carried there by its current pose.
             let world: Vec<Vec<Point>> = (0..n).map(|k| transform_points(&poses[k], &levels[k].pts)).collect();

@@ -84,12 +84,17 @@ Files can also be opened from the File menu or dropped on the window.
   first. *File > Save layer as* (`Ctrl+S`) clears the mark, and so does
   saving the [project](#projects), which holds every layer.
 - **A running step** is named in the status bar and over the view, with
-  the share done where the computation counts it. *Cancel* stops it and
-  drops the steps queued behind it. Tree segmentation, structure models,
-  leaf placement, ray-traced voxels and coregistration stop at their next
-  checkpoint, usually within a second; a step without checkpoints (ground
-  classification, for one) runs to its end and its result is discarded.
-  Nothing else starts until the cancelled step has let go.
+  the share done where the computation counts it. *Cancel* ends it at once
+  as far as the interface goes: the step is reported cancelled and the steps
+  queued behind it are dropped. The computation itself lets go at its next
+  checkpoint, and every step has checkpoints within its loops: on a plot of
+  23 million points each let go within 0.3 s of being asked, most within
+  0.1 s. What cannot be interrupted is one long call: the building of the
+  search tree of a cloud (1.5 s for 23 million points), the decoding of a
+  block of a compressed file, a read through RiVLib. A step started before
+  the cancelled computation has let go waits for it, and the status bar
+  says so. A LAS or LAZ file being written when its step is cancelled is
+  removed, not left holding part of the cloud.
 - **Parameters** are explained where they are: rest the pointer on a
   parameter or its label to read what it is and which way to move it.
 - **Processor and memory** (right of the status bar): how busy the machine

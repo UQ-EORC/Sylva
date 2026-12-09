@@ -195,6 +195,7 @@ pub fn scan(cloud: &PointCloud, origin: Point, resolution_deg: f64, max_zenith_d
     let mut cell = vec![0i64; n];
     let mut ok = Vec::with_capacity(n);
     for i in 0..n {
+        crate::util::progress::check_every(i);
         let r = range[i];
         let rm = if r.is_nan() || r >= 1e-12 { r } else { 1e-12 };
         let zen = (d[i][2] / rm).clamp(-1.0, 1.0).acos() * to_deg;
@@ -207,12 +208,17 @@ pub fn scan(cloud: &PointCloud, origin: Point, resolution_deg: f64, max_zenith_d
         }
     }
     // Nearest first within each cell; ties keep point order.
-    ok.sort_by(|&a, &b| cell[a].cmp(&cell[b]).then(range[a].partial_cmp(&range[b]).unwrap_or(std::cmp::Ordering::Equal)));
+    // The sort is most of the work on a large cloud: it looks at the flag as it compares.
+    ok.sort_by(|&a, &b| {
+        crate::util::progress::check();
+        cell[a].cmp(&cell[b]).then(range[a].partial_cmp(&range[b]).unwrap_or(std::cmp::Ordering::Equal))
+    });
     let n_cells = (n_zen.max(0) * n_az.max(0)) as usize;
     let mut count = vec![0u32; n_cells];
     let mut echo_points = Vec::new();
     let (mut last_cell, mut last_range, mut taken) = (-1i64, 0.0f64, 0usize);
-    for &i in &ok {
+    for (turn, &i) in ok.iter().enumerate() {
+        crate::util::progress::check_every(turn);
         let c = cell[i];
         if c != last_cell {
             (last_cell, taken, last_range) = (c, 0, f64::NEG_INFINITY);
@@ -227,6 +233,7 @@ pub fn scan(cloud: &PointCloud, origin: Point, resolution_deg: f64, max_zenith_d
     let start = packed_starts(&count);
     let mut direction = Vec::with_capacity(n_cells);
     for iz in 0..n_zen.max(0) {
+        crate::util::progress::check();
         let z = (iz as f64 + 0.5) * resolution_deg * to_rad;
         for ia in 0..n_az.max(0) {
             let a = (ia as f64 + 0.5) * resolution_deg * to_rad;
@@ -234,6 +241,7 @@ pub fn scan(cloud: &PointCloud, origin: Point, resolution_deg: f64, max_zenith_d
         }
     }
     for c in 0..n_cells {
+        crate::util::progress::check_every(c);
         if count[c] > 0 {
             let far = echo_points[start[c] + count[c] as usize - 1];
             direction[c] = div(&d[far], range[far]);

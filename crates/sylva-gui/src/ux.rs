@@ -364,13 +364,19 @@ impl App {
 
     /// The step that is running, named over the view where it is seen.
     pub(super) fn busy_chip(&self, painter: &egui::Painter, rect: Rect) {
-        let Some((name, t)) = self.jobs.current() else { return };
         let more = self.jobs.queued();
-        let share = match self.jobs.progress() {
-            Some((_, Some(fraction))) => format!("  {:.0} %", 100.0 * fraction),
-            _ => String::new(),
+        let text = match (self.jobs.current(), self.jobs.letting_go()) {
+            (Some((name, t)), _) => {
+                let share = match self.jobs.progress() {
+                    Some((_, Some(fraction))) => format!("  {:.0} %", 100.0 * fraction),
+                    _ => String::new(),
+                };
+                format!("{name}…  {:.0} s{share}{}", t.as_secs_f64(), if more > 0 { format!("   +{more} queued") } else { String::new() })
+            }
+            // A step started after a cancel waits for the cancelled computation to let go.
+            (None, Some((name, t))) if more > 0 => format!("Waiting for {name} to stop…  {:.0} s   +{more} queued", t.as_secs_f64()),
+            _ => return,
         };
-        let text = if self.jobs.stopping() { format!("Stopping {name}…  {:.0} s", t.as_secs_f64()) } else { format!("{name}…  {:.0} s{share}{}", t.as_secs_f64(), if more > 0 { format!("   +{more} queued") } else { String::new() }) };
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
         let frame = Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 40.0), galley.size() + egui::vec2(16.0, 8.0));
         painter.rect_filled(frame, 4.0, Color32::from_rgba_unmultiplied(20, 70, 110, 220));

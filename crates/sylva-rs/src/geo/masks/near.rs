@@ -46,6 +46,7 @@ fn query<const K: usize>(points: &[Point], other: &[[f64; K]], d2: f64, key: imp
     }
     let tree: ImmutableKdTree<f64, K> = ImmutableKdTree::new_from_slice_parallel(other).expect("kd-tree build");
     out.par_chunks_mut(CHUNK).zip(points.par_chunks(CHUNK)).for_each(|(o, p)| {
+        crate::util::progress::check();
         for (o, p) in o.iter_mut().zip(p) {
             let q = key(p);
             if q.iter().all(|v| v.is_finite()) {

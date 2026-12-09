@@ -105,7 +105,8 @@ pub fn voxelize(points: &[Point], voxel_size: f64, origin: Option<Point>, shape:
         s
     });
     let mut grid = VoxelGrid { origin, voxel_size, shape, counts: vec![0; shape[0] * shape[1] * shape[2]] };
-    for p in points {
+    for (turn, p) in points.iter().enumerate() {
+        crate::util::progress::check_every(turn);
         let mut idx = [0usize; 3];
         let mut ok = true;
         for k in 0..3 {
@@ -176,6 +177,7 @@ pub fn pad_profile_voxel(points: &[Point], heights: &[f64], voxel_size: f64, max
     let mut pad = vec![0.0; nz];
     let mut alive = vec![true; shape[0] * shape[1]];
     for k in (0..nz).rev() {
+        crate::util::progress::check();
         let n_alive = alive.iter().filter(|&&a| a).count();
         if n_alive == 0 {
             break;
@@ -386,6 +388,7 @@ impl DensityGrid {
     /// Accumulate all shots.
     pub fn add_shots(&mut self, shots: &Shots) {
         for s in 0..shots.n_shots() {
+            crate::util::progress::check_every(s);
             let o = shots.origin[s];
             let d = shots.direction[s];
             let a = shots.echo_start[s];
@@ -528,6 +531,7 @@ impl PgapHistogram {
         let n_rings = self.n_rings();
         let (na, nh) = (self.n_azimuth, self.n_heights);
         for s in 0..shots.n_shots() {
+            crate::util::progress::check_every(s);
             let d = shots.direction[s];
             let zen = d[2].clamp(-1.0, 1.0).acos().to_degrees();
             let Some(ring) = self.ring_of(zen) else { continue };

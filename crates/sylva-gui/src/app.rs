@@ -1503,11 +1503,14 @@ impl App {
     // ---------------------------------------------------------- bottom panel
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        if self.jobs.stopping() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
         ui.horizontal(|ui| {
             if let Some((name, t)) = self.jobs.current().map(|(n, t)| (n.to_string(), t)) {
                 ui.spinner();
                 let stopping = self.jobs.stopping();
-                if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).small()).on_hover_text("Stop this step and drop the steps queued behind it. A long computation stops at its next checkpoint; one without checkpoints runs to its end and its result is discarded").clicked() {
+                if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).small()).on_hover_text("Stop this step and drop the steps queued behind it. The step is cancelled at once; its computation lets go at its next checkpoint, usually within a few tenths of a second, and a step started before it has waits for it").clicked() {
                     self.jobs.cancel();
                     self.workflow.clear();
                 }
@@ -1520,13 +1523,19 @@ impl App {
                 let last = self.log.last().filter(|(_, text)| text.starts_with("  ")).map(|(_, text)| format!("  |  {}", text.trim())).unwrap_or_default();
                 ui.add(egui::Label::new(format!("{name}… {:.0} s{}{stage}{last}", t.as_secs_f64(), if more > 0 { format!("  (+{more} queued)") } else { String::new() })).truncate());
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            } else if let Some((name, t)) = self.jobs.letting_go().map(|(n, t)| (n.to_string(), t)).filter(|(_, t)| t.as_secs_f64() > 0.5 || self.jobs.queued() > 0) {
+                // Cancelled as far as the interface goes; the computation has yet to reach a checkpoint.
+                let more = self.jobs.queued();
+                ui.spinner();
+                ui.add(egui::Label::new(format!("{name} was cancelled; its computation is letting go… {:.0} s{}", t.as_secs_f64(), if more > 0 { format!("  ({more} queued behind it)") } else { String::new() })).truncate()).on_hover_text("A computation stops at its next checkpoint. What cannot be interrupted is one long call: the building of a cloud's search tree, the decoding of a block of a compressed file, a read through RiVLib. Nothing else starts until it has let go");
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             } else if let Some((error, text)) = self.log.last() {
                 let label = egui::Label::new(if *error { egui::RichText::new(text).color(Color32::from_rgb(240, 110, 100)) } else { egui::RichText::new(text) }).truncate();
                 if ui.add(label.sense(Sense::click())).on_hover_text("Show all messages").clicked() {
                     self.show_log = true;
                 }
             } else {
-                ui.weak("Drag to turn, right-drag or Shift-drag to pan, scroll to zoom, double-click to set the pivot.");
+                ui.weak("Drag to turn, right-drag or Shift-drag to pan, scroll to zoom, click a point to turn about it.");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.usage_meter(ui);

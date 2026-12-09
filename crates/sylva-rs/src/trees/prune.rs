@@ -134,9 +134,21 @@ pub fn prune_trees(trees: &[Tree], labels: &[i64], p: &PruneParams) -> Result<Pr
         lut[wrap_index(old, size as usize)?] = new_id.values[&target];
     }
     let last = lut.len() as i64 - 1;
-    let out_labels: Vec<i64> = labels.iter().map(|&l| if l >= 0 { lut[l.clamp(0, last) as usize] } else { -1 }).collect();
+    let out_labels: Vec<i64> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, &l)| {
+            crate::util::progress::check_every(i);
+            if l >= 0 {
+                lut[l.clamp(0, last) as usize]
+            } else {
+                -1
+            }
+        })
+        .collect();
     let mut counts: HashMap<i64, usize> = HashMap::new();
-    for &l in &out_labels {
+    for (i, &l) in out_labels.iter().enumerate() {
+        crate::util::progress::check_every(i);
         *counts.entry(l).or_insert(0) += 1;
     }
     let out = survivors

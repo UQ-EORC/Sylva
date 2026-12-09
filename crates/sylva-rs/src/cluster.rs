@@ -181,7 +181,10 @@ impl<'a> Graph<'a> {
         // table of k + 1 per node holds every list; u32::MAX marks an empty slot.
         let slots = k + 1;
         let mut found = vec![u32::MAX; n * slots];
-        found.par_chunks_mut(slots).enumerate().for_each(|(i, row)| {
+        // `panic_fuse`: a search that is cancelled unwinds, and the fuse keeps the
+        // rest of the loop from each unwinding in turn, which for millions of
+        // points takes seconds.
+        found.par_chunks_mut(slots).panic_fuse().enumerate().for_each(|(i, row)| {
             let mut m = 0;
             for (j, d) in tree.knn(&points[i], k + 1) {
                 if j != i && d <= max_distance {
@@ -195,6 +198,7 @@ impl<'a> Graph<'a> {
         // Degree of each node: what it found plus what found it, and the bridges.
         let mut degree = vec![0usize; n];
         for (i, row) in found.chunks(slots).enumerate() {
+            crate::util::progress::check_every(i);
             for &j in row {
                 if j == u32::MAX {
                     break;
@@ -216,6 +220,7 @@ impl<'a> Graph<'a> {
         // Forward entries first, in each node's run, then the reverse ones.
         let mut cursor: Vec<usize> = offsets[..n].to_vec();
         for (i, row) in found.chunks(slots).enumerate() {
+            crate::util::progress::check_every(i);
             for &j in row {
                 if j == u32::MAX {
                     break;
@@ -225,6 +230,7 @@ impl<'a> Graph<'a> {
             }
         }
         for (i, row) in found.chunks(slots).enumerate() {
+            crate::util::progress::check_every(i);
             for &j in row {
                 if j == u32::MAX {
                     break;
@@ -248,6 +254,7 @@ impl<'a> Graph<'a> {
             let mut runs: Vec<&mut [u32]> = Vec::with_capacity(n);
             let mut rest: &mut [u32] = &mut neighbors;
             for i in 0..n {
+                crate::util::progress::check_every(i);
                 let (run, tail) = rest.split_at_mut(degree[i]);
                 runs.push(run);
                 rest = tail;
@@ -269,6 +276,7 @@ impl<'a> Graph<'a> {
         let mut write = 0;
         let mut start = 0;
         for i in 0..n {
+            crate::util::progress::check_every(i);
             if write != start {
                 neighbors.copy_within(start..start + kept[i], write);
             }
@@ -334,6 +342,7 @@ fn bridges(points: &[Point], found: &[u32], slots: usize, max_distance: f64) -> 
     // chains of components take a few passes, and the count is bounded by
     // the number of components, which halves at least each pass.
     for _ in 0..64 {
+        crate::util::progress::check();
         let comp: Vec<u32> = (0..n as u32).map(|i| find(&mut parent, i)).collect();
         if comp.iter().all(|&c| c == comp[0]) {
             break;
@@ -486,7 +495,9 @@ impl<'a> BoxTree<'a> {
         }
         pairs
             .par_iter()
+            .panic_fuse()
             .fold(ClosestPairs::new, |mut best, &(a, b)| {
+                crate::util::progress::check();
                 self.search(a, b, comp, &flag, limit, &mut best);
                 best
             })
@@ -643,6 +654,7 @@ pub fn knn_graph(points: &[Point], k: usize, max_distance: f64) -> Graph<'static
     let tree = KdTree::new(points);
     let adj: Vec<Vec<(u32, f64)>> = points
         .par_iter()
+        .panic_fuse()
         .enumerate()
         .map(|(i, p)| {
             tree.knn(p, k + 1)
@@ -669,7 +681,7 @@ pub fn knn_graph(points: &[Point], k: usize, max_distance: f64) -> Graph<'static
 /// with a message saying what it needs.
 pub fn radius_graph(points: &[Point], radius: f64) -> Graph<'static> {
     let tree = KdTree::new(points);
-    let edges: u128 = points.par_iter().map(|p| tree.count_within(p, radius).saturating_sub(1) as u128).sum();
+    let edges: u128 = points.par_iter().panic_fuse().map(|p| tree.count_within(p, radius).saturating_sub(1) as u128).sum();
     if let Err(e) = crate::util::limits::check_cells(edges, 40, &format!("a graph of {edges} edges within {radius} m over {} points", points.len()), "a smaller radius or a thinned cloud (filters.voxel_downsample)") {
         // As for the k-neighbour graphs: refusing loudly is better than the
         // machine going down.
@@ -677,6 +689,7 @@ pub fn radius_graph(points: &[Point], radius: f64) -> Graph<'static> {
     }
     let adj: Vec<Vec<(u32, f64)>> = points
         .par_iter()
+        .panic_fuse()
         .enumerate()
         .map(|(i, p)| {
             tree.within(p, radius)
@@ -701,7 +714,9 @@ pub fn connected_components(graph: &Graph) -> (usize, Vec<usize>) {
         }
         label[s] = count;
         stack.push(s);
+        crate::util::progress::check_every(s);
         while let Some(i) = stack.pop() {
+            crate::util::progress::check_every(i);
             for (j, _) in graph.edges(i) {
                 if label[j] == usize::MAX {
                     label[j] = count;
@@ -733,7 +748,7 @@ pub fn radius_components(points: &[Point], radius: f64) -> (usize, Vec<usize>) {
     let mut start = 0;
     while start < n {
         let end = (start + BATCH).min(n);
-        let found: Vec<Vec<u32>> = (start..end).into_par_iter().map(|i| tree.within(&points[i], radius).into_iter().filter(|&(j, _)| j > i).map(|(j, _)| j as u32).collect()).collect();
+        let found: Vec<Vec<u32>> = (start..end).into_par_iter().panic_fuse().map(|i| tree.within(&points[i], radius).into_iter().filter(|&(j, _)| j > i).map(|(j, _)| j as u32).collect()).collect();
         for (k, list) in found.into_iter().enumerate() {
             let a = find(&mut parent, (start + k) as u32);
             for j in list {
@@ -848,7 +863,11 @@ pub fn dijkstra_reach(graph: &Graph, sources: &[usize], seed_xy: Option<&[[f64; 
             heap.push(HeapItem { dist: 0.0, node: s });
         }
     }
+    let mut turn = 0;
     while let Some(HeapItem { dist: d, node: i }) = heap.pop() {
+        // The search is one long loop over the nodes: the flag is looked at as it goes.
+        crate::util::progress::check_every(turn);
+        turn += 1;
         if d > dist[i] {
             continue;
         }

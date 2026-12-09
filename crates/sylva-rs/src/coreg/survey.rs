@@ -1120,6 +1120,7 @@ pub fn merge_clouds(inputs: &[ScanInput], poses: &[Mat4], levellings: &[Mat4], r
     let mut xyz: Vec<Point> = Vec::new();
     let mut ids: Vec<i32> = Vec::new();
     for (k, input) in inputs.iter().enumerate() {
+        crate::util::progress::check();
         let out_of_range = || PrepareError::Core(Error::invalid("list index out of range"));
         if only_registered && !*registered.get(k).ok_or_else(out_of_range)? {
             continue;

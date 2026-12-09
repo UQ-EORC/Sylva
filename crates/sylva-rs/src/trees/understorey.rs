@@ -70,6 +70,7 @@ pub fn classify_understorey(points: &[Point], heights: &[f64], ground: Option<&[
             if p.min_tree_height > 0.0 {
                 let mut tops: HashMap<i64, f64> = HashMap::new();
                 for i in 0..n {
+                    crate::util::progress::check_every(i);
                     if labels[i] > 0 && heights[i].is_finite() && !tree_height.contains_key(&labels[i]) {
                         let top = tops.entry(labels[i]).or_insert(f64::NEG_INFINITY);
                         *top = top.max(heights[i]);
@@ -79,6 +80,7 @@ pub fn classify_understorey(points: &[Point], heights: &[f64], ground: Option<&[
             }
             Ok((0..n)
                 .map(|i| {
+                    crate::util::progress::check_every(i);
                     if !candidate(i) {
                         false
                     } else if labels[i] > 0 {
@@ -91,7 +93,12 @@ pub fn classify_understorey(points: &[Point], heights: &[f64], ground: Option<&[
         }
         None => {
             let stems: Vec<(f64, f64, f64)> = trees.iter().map(|t| (t.x, t.y, if t.dbh.is_finite() { 0.5 * t.dbh } else { 0.0 } + p.stem_margin)).collect();
-            Ok((0..n).map(|i| candidate(i) && heights[i] <= p.max_height && !stems.iter().any(|&(x, y, r)| (points[i][0] - x).hypot(points[i][1] - y) <= r)).collect())
+            Ok((0..n)
+                .map(|i| {
+                    crate::util::progress::check_every(i);
+                    candidate(i) && heights[i] <= p.max_height && !stems.iter().any(|&(x, y, r)| (points[i][0] - x).hypot(points[i][1] - y) <= r)
+                })
+                .collect())
         }
     }
 }

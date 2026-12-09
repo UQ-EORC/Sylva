@@ -610,6 +610,7 @@ fn fit_layer(xy: &[[f64; 2]], height: f64, p: &StemParams, rng: &mut Rng) -> Vec
     };
     let mut clusters: Vec<(Vec<[f64; 2]>, u64)> = Vec::new();
     for idx in cluster(xy, p.cluster_cell) {
+        crate::util::progress::check();
         let idx = canonical(idx);
         let cluster_xy: Vec<[f64; 2]> = idx.iter().map(|&i| xy[i]).collect();
         if extent(&cluster_xy) <= p.max_cluster_extent {
@@ -632,6 +633,8 @@ fn fit_layer(xy: &[[f64; 2]], height: f64, p: &StemParams, rng: &mut Rng) -> Vec
         }
     }
     for (cluster, seed) in clusters {
+        // A layer of a large plot holds thousands of clusters: one look at the flag for each.
+        crate::util::progress::check();
         let mut own = Rng::new(seed);
         let rng: &mut Rng = if p.cluster_seeds { &mut own } else { &mut *rng };
         let mut remaining = cluster;

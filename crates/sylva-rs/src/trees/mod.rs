@@ -546,6 +546,8 @@ pub fn label_points_masked(points: &[Point], heights: &[f64], work: &[Point], la
     let base: std::collections::HashMap<i64, (f64, f64, f64)> = trees.iter().map(|t| (t.tree_id, (t.x, t.y, p.low_radius.max(1.5 * t.dbh)))).collect();
     (0..points.len())
         .into_par_iter()
+        // A cancelled search unwinds; the fuse keeps the rest of the loop from each unwinding in turn.
+        .panic_fuse()
         .map(|i| {
             let (q, h) = (&points[i], heights[i]);
             // `!(h >= cut)` rather than `h < cut`: a NaN height (a point
@@ -704,7 +706,8 @@ pub fn tree_heights(heights: &[f64], labels: &[i64], trees: &mut [Tree], percent
         slot.entry(t.tree_id).or_insert(k);
     }
     let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); trees.len()];
-    for (&l, &h) in labels.iter().zip(heights) {
+    for (i, (&l, &h)) in labels.iter().zip(heights).enumerate() {
+        crate::util::progress::check_every(i);
         if let Some(&k) = slot.get(&l) {
             buckets[k].push(h);
         }
@@ -891,6 +894,7 @@ pub fn crown_shape(points: &[Point], base_xy: Option<[f64; 2]>, z_min: f64, slic
 pub fn crown_metrics_all(points: &[Point], heights: &[f64], labels: &[i64], crown_base_fraction: f64) -> Vec<(i64, [f64; 4])> {
     let mut groups: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, &l) in labels.iter().enumerate() {
+        crate::util::progress::check_every(i);
         if l >= 0 {
             groups.entry(l).or_default().push(i);
         }
@@ -898,7 +902,10 @@ pub fn crown_metrics_all(points: &[Point], heights: &[f64], labels: &[i64], crow
     let mut ids: Vec<i64> = groups.keys().cloned().collect();
     ids.sort_unstable();
     ids.par_iter()
-        .filter_map(|&id| crown_metrics_indices(points, heights, &groups[&id], crown_base_fraction).map(|m| (id, m)))
+        .filter_map(|&id| {
+            crate::util::progress::check();
+            crown_metrics_indices(points, heights, &groups[&id], crown_base_fraction).map(|m| (id, m))
+        })
         .collect()
 }
 
