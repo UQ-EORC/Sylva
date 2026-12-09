@@ -6,6 +6,10 @@ Rust with [egui](https://github.com/emilk/egui) and
 [wgpu](https://wgpu.rs), and calls the Sylva core directly, so every result
 is the one the library and the `sylva` command give.
 
+Each [release of Sylva](https://github.com/UQ-EORC/Sylva/releases) carries
+the viewer as a binary for Linux, macOS and Windows; unpack it and run
+`sylva-gui`. Or build it:
+
 ```bash
 cargo run --release -p sylva-gui -- plot.laz      # from the repository
 cargo install --path crates/sylva-gui             # or install the sylva-gui command

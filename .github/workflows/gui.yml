@@ -1,0 +1,124 @@
+name: gui
+
+# Binaries of the desktop viewer (sylva-gui) for a release.
+#
+# Publishing the GitHub release of a version (docs/release.md, step 4) starts
+# this: the viewer is built and tested on each platform, packed with the
+# licence and the notices, and attached to that release with a file of
+# SHA-256 sums. The viewer is not on crates.io, so these archives are how it
+# is had without a Rust toolchain.
+#
+# Run by hand (Run workflow) it builds the same archives and keeps them as
+# artifacts of the run, which is the way to try a platform before a release.
+# Given the tag of a release that exists, it attaches them there: to add the
+# viewer to a release made before this workflow, or to build it again.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of an existing release to build and attach the binaries to (empty: build this branch, attach nothing)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu runners: a binary built there runs on any Linux
+          # with glibc 2.35 or later. The window, keyboard and graphics
+          # libraries are found on the user's machine when the viewer starts,
+          # so nothing but the C library is linked in.
+          - {os: ubuntu-22.04, target: x86_64-unknown-linux-gnu}
+          - {os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu}
+          - {os: macos-15-intel, target: x86_64-apple-darwin}
+          - {os: macos-15, target: aarch64-apple-darwin}
+          - {os: windows-latest, target: x86_64-pc-windows-msvc}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui-${{ matrix.target }}
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ -n "$TAG" ] && [ "$TAG" != "v$version" ]; then
+            echo "the tag is $TAG but Cargo.toml says $version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=sylva-gui-$version-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+      # The tests that draw need a graphics adapter and skip themselves where
+      # the runner has none. They gate the release on x86-64 Linux, where
+      # they are known to pass; on the other platforms they have not run
+      # before, so until they have been seen green there a failure is
+      # reported without stopping the build (the start of the binary below
+      # does stop it).
+      - name: Tests
+        continue-on-error: ${{ matrix.target != 'x86_64-unknown-linux-gnu' }}
+        run: cargo test --release -p sylva-gui
+      - run: cargo build --release -p sylva-gui
+      - name: The binary starts
+        shell: bash
+        run: |
+          bin=target/release/sylva-gui; [ -x "$bin" ] || bin=target/release/sylva-gui.exe
+          "$bin" --version
+          "$bin" --help > /dev/null
+      - name: Pack
+        shell: bash
+        run: |
+          name="${{ steps.version.outputs.name }}"
+          mkdir -p "dist/$name"
+          bin=target/release/sylva-gui; [ -x "$bin" ] || bin=target/release/sylva-gui.exe
+          cp "$bin" LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md "dist/$name/"
+          cp crates/sylva-gui/README.md "dist/$name/README.md"
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.name }}
+          path: dist
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name == 'release' || inputs.tag != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sums
+        run: |
+          cd dist
+          sha256sum sylva-gui-* > "sylva-gui-${TAG#v}-SHA256SUMS.txt"
+          cat "sylva-gui-${TAG#v}-SHA256SUMS.txt"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/* --clobber

@@ -9,7 +9,17 @@ directly, so its results are those of the library.
 
 ## Running it
 
-The viewer is built from the repository; it needs the Rust toolchain only:
+Each [release](https://github.com/UQ-EORC/Sylva/releases) carries the viewer
+as a binary for Linux (x86-64 and arm64), macOS (Intel and Apple silicon)
+and Windows: `sylva-gui-X.Y.Z-<platform>.tar.gz` (`.zip` for Windows), with
+a file of SHA-256 sums. Unpack it and run `sylva-gui`; nothing is installed.
+The binaries are not signed: on macOS, lift the quarantine of a downloaded
+binary with `xattr -d com.apple.quarantine sylva-gui`; on Windows,
+SmartScreen asks before the first run. On Linux the binary needs glibc 2.35
+or later and uses the machine's own window system and graphics driver
+(Vulkan or OpenGL).
+
+It is also built from the repository, which needs the Rust toolchain only:
 
 ```bash
 cargo run --release -p sylva-gui -- plot.laz
