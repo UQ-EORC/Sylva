@@ -78,62 +78,31 @@ pub(super) fn starting_box(lo: [f64; 3], hi: [f64; 3]) -> Shape {
     Shape::Box { min: [lo[0] + inset(0), lo[1] + inset(1), lo[2]], max: [hi[0] - inset(0), hi[1] - inset(1), hi[2]] }
 }
 
-/// The crop tool's part of the tools panel, for a layer with `bounds`.
+/// The part of the tools panel for a shape drawn over the view. (The box
+/// is placed from the bar of tools over the view, which has what it offers.)
 /// True when the crop to the shape in hand is asked for.
-pub(super) fn panel(ui: &mut egui::Ui, crop: &mut Option<Tool>, outside: &mut bool, bounds: Option<([f64; 3], [f64; 3])>, idle: bool) -> bool {
+pub(super) fn panel(ui: &mut egui::Ui, crop: &mut Option<Tool>, outside: &mut bool, idle: bool) -> bool {
     ui.horizontal(|ui| {
-        let boxed = matches!(crop, Some(Tool { shape: Shape::Box { .. }, .. }));
         let polygon = matches!(crop, Some(Tool { shape: Shape::Polygon(_), .. }));
-        if ui.selectable_label(boxed, "Box…").on_hover_text("Place a box in the view and crop to it").clicked() {
-            *crop = match bounds {
-                Some((lo, hi)) if !boxed => Some(Tool { shape: starting_box(lo, hi), grab: None, anchor: None }),
-                _ => None,
-            };
-        }
-        if ui.selectable_label(polygon, "Polygon…").on_hover_text("Draw a polygon over the view and crop to everything behind it").clicked() {
+        if ui.selectable_label(polygon, "Outline over the view…").on_hover_text("Draw an outline over the view as it stands and crop to everything behind it, from any side: to cut along a line seen from the side, say. For an outline on the map that is kept, draw a polygon with the Polygon tool over the view and crop to its layer").clicked() {
             *crop = (!polygon).then_some(Tool { shape: Shape::Polygon(None), grab: None, anchor: None });
         }
-        ui.checkbox(outside, "keep what is outside").on_hover_text("Cut the shape out of the cloud instead of keeping what is in it");
+        if polygon {
+            ui.checkbox(outside, "keep what is outside").on_hover_text("Cut the outline out of the cloud instead of keeping what is in it");
+        }
     });
     let (mut apply, mut cancel) = (false, false);
-    match crop.as_mut().map(|t| &mut t.shape) {
-        Some(Shape::Box { min, max }) => {
-            ui.weak("Drag the squares on the faces of the box in the view, or set its corners here.");
-            egui::Grid::new("crop box").num_columns(3).show(ui, |ui| {
-                for (k, axis) in ["x", "y", "z"].into_iter().enumerate() {
-                    ui.label(axis);
-                    ui.add(egui::DragValue::new(&mut min[k]).speed(0.05).max_decimals(2).prefix("from "));
-                    ui.add(egui::DragValue::new(&mut max[k]).speed(0.05).max_decimals(2).prefix("to "));
-                    ui.end_row();
-                    if max[k] < min[k] + 0.01 {
-                        max[k] = min[k] + 0.01;
-                    }
-                }
-            });
-            ui.weak(format!("{:.2} × {:.2} × {:.2} m", max[0] - min[0], max[1] - min[1], max[2] - min[2]));
-            ui.horizontal(|ui| {
-                apply = ui.add_enabled(idle, egui::Button::new("Crop to box")).clicked();
-                if ui.button("Whole layer").on_hover_text("Set the box to the bounds of the layer").clicked() {
-                    if let Some((lo, hi)) = bounds {
-                        (*min, *max) = (lo, hi);
-                    }
-                }
-                cancel = ui.button("Cancel").clicked();
-            });
-        }
-        Some(Shape::Polygon(drawn)) => {
-            let corners = drawn.as_ref().map_or(0, |d| d.points.len());
-            ui.weak("Click in the view to place corners. Backspace takes the last one back; Enter or a double click crops; Escape puts the tool away. The view is held while a polygon is drawn: turn it first, to the top view for a polygon on the ground.");
-            ui.label(format!("{corners} corners"));
-            ui.horizontal(|ui| {
-                apply = ui.add_enabled(idle && corners >= 3, egui::Button::new("Crop to polygon")).clicked();
-                if ui.add_enabled(corners > 0, egui::Button::new("Clear")).clicked() {
-                    *drawn = None;
-                }
-                cancel = ui.button("Cancel").clicked();
-            });
-        }
-        None => {}
+    if let Some(Shape::Polygon(drawn)) = crop.as_mut().map(|t| &mut t.shape) {
+        let corners = drawn.as_ref().map_or(0, |d| d.points.len());
+        ui.weak("Click in the view to place corners. Backspace takes the last one back; Enter or a double click crops; Escape puts the tool away. The view is held while the outline is drawn: turn it first.");
+        ui.label(format!("{corners} corners"));
+        ui.horizontal(|ui| {
+            apply = ui.add_enabled(idle && corners >= 3, egui::Button::new("Crop to outline")).clicked();
+            if ui.add_enabled(corners > 0, egui::Button::new("Clear")).clicked() {
+                *drawn = None;
+            }
+            cancel = ui.button("Cancel").clicked();
+        });
     }
     if cancel {
         *crop = None;
@@ -143,7 +112,7 @@ pub(super) fn panel(ui: &mut egui::Ui, crop: &mut Option<Tool>, outside: &mut bo
 
 impl App {
     /// Put a tool on show, for a picture of the interface: the batch window,
-    /// or the crop box on the selected layer.
+    /// or a tool of the view at work on the selected layer.
     pub fn show_tool(&mut self, what: &str) {
         let bounds = self.selected_layer().and_then(|l| l.bounds);
         match (what, bounds) {
@@ -151,7 +120,29 @@ impl App {
                 self.batch_plan.inputs = ["plot_a.laz", "plot_b.laz", "plot_c.laz"].iter().map(|n| std::path::PathBuf::from("/data/survey").join(n)).collect();
                 self.show_batch = true;
             }
-            ("crop-box", Some((lo, hi))) => self.crop = Some(Tool { shape: starting_box(lo, hi), grab: None, anchor: None }),
+            ("crop-box", Some((lo, hi))) => {
+                self.take_tool(super::tools::ViewTool::Box);
+                self.crop = Some(Tool { shape: starting_box(lo, hi), grab: None, anchor: None });
+            }
+            ("polygon", Some((lo, hi))) => {
+                let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+                let id = self.viewer.add_shapes("Polygons 1".into());
+                if let Some(layer) = self.viewer.shape_layer_mut(id) {
+                    layer.polygons.push(crate::shapes::Outline { exterior: vec![[lo[0] + 2.0, lo[1] + 2.0, lo[2]], [mid[0], lo[1] + 4.0, lo[2]], [mid[0] - 2.0, mid[1], lo[2]], [lo[0] + 3.0, mid[1] + 3.0, lo[2]]], holes: Vec::new() });
+                }
+                self.take_tool(super::tools::ViewTool::Polygon);
+                self.tools.chosen = Some(id);
+                self.tools.ring = vec![[mid[0] + 3.0, mid[1] + 2.0, lo[2]], [hi[0] - 3.0, mid[1] + 4.0, lo[2]], [hi[0] - 5.0, hi[1] - 4.0, lo[2]]];
+            }
+            ("section", Some((lo, hi))) => {
+                self.take_tool(super::tools::ViewTool::Section);
+                let y = 0.5 * (lo[1] + hi[1]);
+                self.viewer.section = Some(crate::shapes::Section { a: [lo[0], y], b: [hi[0], y], thickness: 4.0 });
+            }
+            ("tiles", Some(_)) => {
+                self.take_tool(super::tools::ViewTool::Tiling);
+                self.tools.tiles = crate::shapes::Tiling { size: 10.0, buffer: 0.0 };
+            }
             _ => {}
         }
     }

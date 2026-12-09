@@ -44,6 +44,15 @@ mod commands;
 #[path = "batch.rs"]
 mod batch;
 
+#[path = "session.rs"]
+mod session;
+
+#[path = "tools.rs"]
+mod tools;
+
+#[path = "filter.rs"]
+mod filter;
+
 /// Points drawn while the camera moves; the full cloud follows when it rests.
 const MOVING_POINTS: usize = 4_000_000;
 
@@ -231,6 +240,7 @@ enum TreeColumn {
 struct Drawn {
     camera: Camera,
     settings: Settings,
+    section: Option<crate::shapes::Section>,
     size: [u32; 2],
     fraction: f32,
     visible: Vec<(u64, bool)>,
@@ -245,7 +255,10 @@ pub struct App {
     drawn: Option<Drawn>,
     selected: Option<u64>,
     pick: Option<Pick>,
-    measuring: bool,
+    /// The tools of the view: the one in hand and what it has under way.
+    tools: tools::State,
+    /// The thresholds the tables of results are shown under.
+    filters: filter::Filters,
     measure: Vec<[f64; 3]>,
     params: Params,
     log: Vec<(bool, String)>,
@@ -321,7 +334,21 @@ pub struct App {
     survey_source: Option<Arc<crate::survey::Source>>,
     /// Scene options from the command line, applied once the first clouds are in.
     start_view: Option<ViewOptions>,
+    /// The project file of the session: where it was opened from or last saved to.
+    project_path: Option<PathBuf>,
+    /// The title the window was last given.
+    window_title: String,
     tree_sort: (TreeColumn, bool),
+}
+
+/// The columns of the tree table a threshold can be set on; the last three
+/// are there once the crowns are measured.
+const TREE_COLUMNS: [&str; 8] = ["DBH (cm)", "Height (m)", "Points", "Lean (°)", "Quality", "Crown area (m²)", "Crown width (m)", "Crown base (m)"];
+
+/// The values of a tree in [`TREE_COLUMNS`], in the units the table shows.
+fn tree_values(t: &sylva_rs::trees::Tree, crown: Option<&[f64; 4]>) -> [f64; 8] {
+    let crown = crown.copied().unwrap_or([f64::NAN; 4]);
+    [t.dbh * 100.0, t.height, t.n_points as f64, t.lean_deg, t.quality, crown[0], crown[3], crown[1]]
 }
 
 fn count(n: usize) -> String {
@@ -349,7 +376,8 @@ impl App {
             drawn: None,
             selected: None,
             pick: None,
-            measuring: false,
+            tools: Default::default(),
+            filters: Default::default(),
             measure: Vec::new(),
             params: Params::default(),
             log: Vec::new(),
@@ -401,6 +429,8 @@ impl App {
             show_batch: false,
             survey_source: None,
             start_view: Some(view),
+            project_path: None,
+            window_title: "Sylva".to_string(),
             tree_sort: (TreeColumn::Id, true),
         };
         for path in files {
@@ -446,6 +476,9 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        if crate::project::is_project(&path) {
+            return self.open_project(path);
+        }
         self.jobs.push(format!("Reading {}", ops::file_name(&path)), move || ops::load(&path));
     }
 
@@ -778,6 +811,11 @@ impl App {
                 continue;
             }
             match done.result {
+                Ok(Outcome::Project(opened)) => {
+                    let note = self.take_project(*opened);
+                    self.note(false, format!("{note} ({secs:.1} s)"));
+                    self.record_step(&done.name, secs, true, false, note);
+                }
                 Ok(outcome) => {
                     let new_layer = matches!(outcome, Outcome::Layer { .. } | Outcome::Pulses { .. });
                     let from_file = matches!(outcome, Outcome::Layer { .. });
@@ -795,6 +833,9 @@ impl App {
                     // A file written is as much a recent file as one read.
                     if let Outcome::Saved { path, .. } = &outcome {
                         crate::saved::remember(&mut self.recent, path);
+                    }
+                    if let Outcome::ProjectSaved { path, .. } = &outcome {
+                        self.project_saved(path);
                     }
                     let (id, note) = self.viewer.apply(outcome);
                     if let Some(path) = id.filter(|_| from_file).and_then(|id| self.viewer.layer(id)).and_then(|l| l.path.clone()) {
@@ -910,6 +951,21 @@ impl App {
                     self.show_coreg = true;
                 }
                 ui.separator();
+                if ui.button("Open project…").on_hover_text("A session saved with Save project: its layers with everything measured on them, the view, the settings of the tools and the steps that ran. It takes the place of what is open").clicked() {
+                    ui.close();
+                    self.open_project_dialog();
+                }
+                let blocked = self.project_blocked();
+                let save_to = self.project_path.as_ref().map_or_else(|| "Choose a file and save the whole session to it: every layer with its points, attributes and pulses, what was measured on it, the view, the settings of the tools and the steps that ran".to_string(), |p| format!("Save the whole session to {}", p.display()));
+                if ui.add_enabled(blocked.is_none(), egui::Button::new("Save project").shortcut_text("Ctrl+Shift+S")).on_hover_text(save_to).on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
+                    ui.close();
+                    self.save_project(false);
+                }
+                if ui.add_enabled(blocked.is_none(), egui::Button::new("Save project as…")).on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
+                    ui.close();
+                    self.save_project(true);
+                }
+                ui.separator();
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save layer as…").shortcut_text("Ctrl+S")).on_hover_text("The points with every attribute computed, the tree labels among them").clicked() {
                     ui.close();
                     self.save_dialog();
@@ -1000,7 +1056,6 @@ impl App {
                 }
             });
             ui.separator();
-            ui.toggle_value(&mut self.measuring, "Measure").on_hover_text("Click two points to measure the distance between them");
             let mut editing = self.editing.is_some();
             if ui.add_enabled(self.selected.is_some() && (!self.jobs.busy() || editing), egui::Button::selectable(editing, "Edit segmentation")).on_hover_text("Review the trees of the selected layer one at a time and correct their labels by hand").on_disabled_hover_text(if self.selected.is_none() { "Open a point cloud first" } else { "Wait for the running step to finish" }).clicked() {
                 editing = !editing;
@@ -1008,9 +1063,6 @@ impl App {
                     (true, Some(id)) => self.start_editing(id),
                     _ => self.finish_editing(),
                 }
-            }
-            if !self.measuring {
-                self.measure.clear();
             }
         });
     }
@@ -1113,6 +1165,7 @@ impl App {
         if let Some(id) = remove {
             self.ask_remove_layer(id);
         }
+        self.shapes_panel(ui);
 
         ui.add_space(8.0);
         ui.heading("Appearance");
@@ -1246,7 +1299,6 @@ impl App {
         let mut step = None;
         let mut whole = false;
         let mut crop_now = false;
-        let bounds = self.viewer.layer(id).and_then(|l| l.bounds);
 
         tool_rule(ui, "Plot workflow");
 
@@ -1422,7 +1474,7 @@ impl App {
                     jobs.push("Cropping", move || ops::crop_cylinder(&name, &cloud, c, r, z));
                 }
             });
-            crop_now = crop::panel(ui, &mut self.crop, &mut self.crop_outside, bounds, idle);
+            crop_now = crop::panel(ui, &mut self.crop, &mut self.crop_outside, idle);
             ui.separator();
             ui.label("Keep the points for which this holds:");
             ui.add(egui::TextEdit::singleline(&mut p.expression).hint_text("height > 2 & classification != 2").desired_width(f32::INFINITY));
@@ -1534,6 +1586,10 @@ impl App {
         });
         let selected = layer.selected_tree;
         let crowns = layer.crowns.clone();
+        // Only the trees that pass the thresholds set on the table are shown, counted and exported.
+        let all = trees.len();
+        let filter = self.filters.trees.clone();
+        trees.retain(|t| filter.keeps(&tree_values(t, crowns.get(&t.tree_id))));
         // A tree made by hand may have no diameter.
         let measured: Vec<f64> = trees.iter().map(|t| t.dbh).filter(|d| d.is_finite()).collect();
         let basal: f64 = measured.iter().map(|d| std::f64::consts::PI * 0.25 * d * d).sum();
@@ -1543,10 +1599,10 @@ impl App {
         let (can_undo, can_redo) = layer.stem_edits();
         let mut history = None;
         ui.horizontal(|ui| {
-            ui.strong(format!("{} trees", trees.len()));
+            ui.strong(filter.count(trees.len(), all, "trees"));
             ui.label(format!("mean DBH {:.1} cm, basal area {basal:.3} m²", mean_dbh * 100.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                export = ui.button("Export CSV…").clicked();
+                export = ui.button("Export CSV…").on_hover_text(if filter.is_set() { "The trees shown: those that pass the thresholds set on the table" } else { "Every tree of the layer" }).clicked();
                 delete = ui.add_enabled(selected.is_some() && !self.jobs.busy(), egui::Button::new("Delete tree")).on_disabled_hover_text("Click a tree in the table first").on_hover_text("For a stem that is not a tree: the selected tree goes, with its crown and its structure model, and its points belong to no tree. A stem the detection missed is added from a point picked on it").clicked();
                 let idle = !self.jobs.busy();
                 if ui.add_enabled(can_redo && idle, egui::Button::new("Redo")).on_hover_text("Do again the stem edit last undone (Ctrl+Shift+Z)").clicked() {
@@ -1557,6 +1613,7 @@ impl App {
                 }
             });
         });
+        self.filters.trees.bar(ui, "trees", if crowns.is_empty() { &TREE_COLUMNS[..5] } else { &TREE_COLUMNS[..] });
         let mut clicked = None;
         let mut sort = self.tree_sort;
         let mut header = |ui: &mut egui::Ui, text: &str, col: TreeColumn| {
@@ -1634,7 +1691,9 @@ impl App {
         }
         if export {
             if let Some(path) = rfd::FileDialog::new().set_file_name("trees.csv").add_filter("CSV", &["csv"]).save_file() {
-                let (trees, crowns) = self.viewer.layer(id).map(|l| (l.trees.clone(), l.crowns.clone())).unwrap_or_default();
+                // In the order of the layer, whatever the table is sorted by.
+                let (mut trees, crowns) = self.viewer.layer(id).map(|l| (l.trees.clone(), l.crowns.clone())).unwrap_or_default();
+                trees.retain(|t| filter.keeps(&tree_values(t, crowns.get(&t.tree_id))));
                 self.jobs.push("Exporting trees", move || ops::export_trees(&trees, &crowns, &path));
             }
         }
@@ -1744,51 +1803,33 @@ impl App {
             }
             // While editing the keys belong to the editor.
             if !editing && !ui.ctx().text_edit_focused() {
-                let (fit, top, escape) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::T), i.key_pressed(egui::Key::Escape)));
+                let (fit, top) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::T)));
                 if top {
                     self.viewer.camera.top();
                 }
                 if fit || top {
                     self.viewer.fit();
                 }
-                if escape {
-                    self.pick = None;
-                    self.measure.clear();
-                }
             }
         }
 
-        // Picking.
-        let at = |pos: Pos2| [pos.x - rect.left(), pos.y - rect.top()];
+        // What a click does belongs to the tool in hand.
         if editing {
             self.edit_input(ui, &response, rect);
         } else if self.crop_takes_clicks() {
-            // The clicks place the corners of the polygon.
-        } else if response.double_clicked() {
-            if let Some(p) = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0)) {
-                self.viewer.camera.target = self.viewer.local(p.point);
-            }
-        } else if response.clicked() {
-            if self.measuring {
-                // A distance is measured between points, whatever is drawn over them.
-                if let Some(p) = response.interact_pointer_pos().and_then(|pos| self.viewer.pick(at(pos), size_points, 8.0)) {
-                    if self.measure.len() >= 2 {
-                        self.measure.clear();
-                    }
-                    self.measure.push(p.point);
-                }
-            } else {
-                let target = response.interact_pointer_pos().and_then(|pos| self.viewer.pick_any(at(pos), size_points, 8.0));
-                self.click_target(target);
-            }
+            // The clicks place the corners of the shape drawn over the view.
+        } else {
+            self.tool_input(ui, &response, rect);
         }
 
         // Draw the scene if anything it depends on changed.
         let shown: usize = self.viewer.layers.iter().filter(|l| l.visible && l.show_points).map(|l| l.order.len()).sum();
         let moving = self.drawn.as_ref().is_some_and(|d| d.camera != self.viewer.camera) || response.dragged();
-        let fraction = if moving && shown > MOVING_POINTS { MOVING_POINTS as f32 / shown as f32 } else { 1.0 };
+        // While the segmentation is edited every point stays in view as the camera moves: a tree is
+        // judged by its thin parts, and a lasso is drawn round what is seen.
+        let fraction = if moving && !editing && shown > MOVING_POINTS { MOVING_POINTS as f32 / shown as f32 } else { 1.0 };
         let stale = self.viewer.sync();
-        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), size, fraction, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| (l.id, l.show_points)).collect() };
+        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), section: self.viewer.section, size, fraction, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| (l.id, l.show_points)).collect() };
         if stale || self.drawn.as_ref() != Some(&now) {
             self.viewer.draw(size, fraction);
             self.drawn = Some(now);
@@ -1830,6 +1871,9 @@ impl App {
             self.overlays(&painter, rect);
             self.edit_overlays(&painter, rect);
             self.crop_overlays(&painter, rect);
+            if self.editing.is_none() {
+                self.tool_overlays(&painter, rect, ui.ctx().pointer_hover_pos());
+            }
             self.scale_bar(&painter, rect);
             self.view_buttons(ui.ctx(), rect);
         }
@@ -1872,7 +1916,7 @@ impl App {
             let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
             let label = format!("{:.3} m  (horizontal {:.3}, vertical {:.3})", (dx * dx + dy * dy + dz * dz).sqrt(), dx.hypot(dy), dz.abs());
             text(pts[0].lerp(pts[1], 0.5) + egui::vec2(0.0, -10.0), egui::Align2::CENTER_BOTTOM, label, Color32::WHITE);
-        } else if self.measuring {
+        } else if self.tools.tool == tools::ViewTool::Measure {
             text(rect.center_top() + egui::vec2(0.0, 10.0), egui::Align2::CENTER_TOP, format!("Measure: click the {} point", if self.measure.is_empty() { "first" } else { "second" }), Color32::WHITE);
         }
 
@@ -1880,7 +1924,12 @@ impl App {
         if self.viewer.settings.show_stems {
             for layer in self.viewer.layers.iter().filter(|l| l.visible && l.review.is_none() && !l.trees.is_empty() && l.trees.len() <= 400) {
                 for t in &layer.trees {
-                    if let Some(pos) = screen(Viewer::tree_position(layer, t)).filter(|p| rect.contains(*p)) {
+                    // A tree the section leaves out is not numbered either.
+                    let place = Viewer::tree_position(layer, t);
+                    if self.viewer.section.is_some_and(|s| !s.holds(place)) {
+                        continue;
+                    }
+                    if let Some(pos) = screen(place).filter(|p| rect.contains(*p)) {
                         let chosen = layer.selected_tree == Some(t.tree_id);
                         text(pos + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, t.tree_id.to_string(), if chosen { Color32::from_rgb(255, 120, 220) } else { Color32::from_rgb(255, 225, 120) });
                     }
@@ -1946,11 +1995,13 @@ impl App {
         self.poll_jobs(&ctx);
         self.shortcuts(&ctx);
         self.guard_close(&ctx);
+        self.title_window(&ctx);
         for path in ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()) {
             self.open(path);
         }
 
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        egui::Panel::top("view tools").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.selected_layer().is_some_and(|l| !l.trees.is_empty() || l.qsm.is_some() || !l.charts.is_empty() || l.survey.is_some() || !l.pictures.is_empty() || l.epochs.is_some()) {
             egui::Panel::bottom("results").resizable(true).default_size(230.0).min_size(100.0).show(ui, |ui| self.results(ui));
@@ -2051,7 +2102,7 @@ mod tests {
     use super::*;
 
     /// An interface with no window, and the frame a window would give it.
-    fn headless_app() -> Option<(App, egui::Context)> {
+    pub(super) fn headless_app() -> Option<(App, egui::Context)> {
         let Ok(headless) = Renderer::headless() else {
             eprintln!("no graphics adapter: skipped");
             return None;
@@ -2063,7 +2114,7 @@ mod tests {
     }
 
     /// Lay out frames until the work queued is done.
-    fn settle(app: &mut App, ctx: &egui::Context) {
+    pub(super) fn settle(app: &mut App, ctx: &egui::Context) {
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
         let (mut frames, mut settled) = (0, 0);
         while settled < 3 {
@@ -2123,14 +2174,14 @@ mod tests {
     }
 
     /// Frames with the pointer and keys doing `events`, one event a frame.
-    fn act(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    pub(super) fn act(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
         for event in events {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))), events: vec![event], ..Default::default() };
             let _ = ctx.run_ui(input, |ui| app.ui(ui));
         }
     }
 
-    fn click(at: Pos2) -> Vec<egui::Event> {
+    pub(super) fn click(at: Pos2) -> Vec<egui::Event> {
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         vec![egui::Event::PointerMoved(at), button(true), button(false)]
     }

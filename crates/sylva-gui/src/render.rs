@@ -36,6 +36,26 @@ struct Uniforms {
     ortho: u32,
     edl_radius: f32,
     background: [f32; 4],
+    /// The section: the unit normal across it with the centre's place along
+    /// that normal; the unit direction along it with the centre's place
+    /// along that; and half its thickness, half its length, and 1 if it is on.
+    section_across: [f32; 4],
+    section_along: [f32; 4],
+    section_half: [f32; 4],
+}
+
+/// A vertical slab of the scene outside which nothing is drawn, in the
+/// scene's own coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clip {
+    /// A point on the middle of the slab.
+    pub centre: [f32; 3],
+    /// Unit vector across the slab, and half its thickness that way (m).
+    pub across: [f32; 3],
+    pub half_thickness: f32,
+    /// Unit vector along the slab, and half its length that way (m).
+    pub along: [f32; 3],
+    pub half_length: f32,
 }
 
 /// One end of an overlay line segment.
@@ -104,6 +124,8 @@ pub struct Scene<'a> {
     pub lines: Vec<&'a GpuLines>,
     /// Triangle lists, three vertices a triangle, in the vertex layout of the lines.
     pub meshes: Vec<&'a GpuLines>,
+    /// Draw only what lies in this slab.
+    pub section: Option<Clip>,
 }
 
 pub struct Renderer {
@@ -343,6 +365,9 @@ impl Renderer {
             ortho: scene.view.ortho as u32,
             edl_radius: scene.edl_radius,
             background: [bg[0], bg[1], bg[2], scene.span],
+            section_across: scene.section.map_or([0.0; 4], |c| [c.across[0], c.across[1], c.across[2], crate::camera::dot(c.across, c.centre)]),
+            section_along: scene.section.map_or([0.0; 4], |c| [c.along[0], c.along[1], c.along[2], crate::camera::dot(c.along, c.centre)]),
+            section_half: scene.section.map_or([0.0; 4], |c| [c.half_thickness, c.half_length, 1.0, 0.0]),
         };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sylva frame") });

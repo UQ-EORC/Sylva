@@ -19,6 +19,12 @@ struct Uniforms {
     ortho: u32,
     edl_radius: f32,
     background: vec4<f32>,
+    // The section, a vertical slab outside which nothing is drawn: across
+    // it and along it, a unit direction with the centre's place along that
+    // direction; then half the thickness, half the length, and 1 if it is on.
+    section_across: vec4<f32>,
+    section_along: vec4<f32>,
+    section_half: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -48,6 +54,16 @@ fn view_depth(clip: vec4<f32>) -> f32 {
     return clamp(t, 0.0, 0.999999);
 }
 
+// 1 for a position outside the section, 0 inside it or when there is none.
+fn outside_section(pos: vec3<f32>) -> f32 {
+    if u.section_half.z < 0.5 {
+        return 0.0;
+    }
+    let across = abs(dot(u.section_across.xyz, pos) - u.section_across.w);
+    let along = abs(dot(u.section_along.xyz, pos) - u.section_along.w);
+    return select(0.0, 1.0, across > u.section_half.x || along > u.section_half.y);
+}
+
 fn pack_depth(t: f32) -> vec4<f32> {
     var enc = fract(t * vec3<f32>(1.0, 255.0, 65025.0));
     enc -= enc.yzz * vec3<f32>(1.0 / 255.0, 1.0 / 255.0, 0.0);
@@ -63,6 +79,10 @@ fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @locati
     out.color = color;
     out.corner = corner;
     out.depth = view_depth(clip);
+    if outside_section(pos) > 0.5 {
+        // Out of the view altogether: nothing is drawn of it.
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
     return out;
 }
 
@@ -79,6 +99,8 @@ struct LineOut {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) depth: f32,
+    // How far outside the section, from 0 (inside) to 1.
+    @location(2) outside: f32,
 }
 
 @vertex
@@ -89,11 +111,16 @@ fn vs_line(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> LineOu
     // Pulled a little towards the viewer so that a line lying on a surface is not buried in it.
     out.position.z -= 0.00002 * out.position.w;
     out.color = color;
+    out.outside = outside_section(pos);
     return out;
 }
 
 @fragment
 fn fs_line(in: LineOut) -> SceneOut {
+    // A line or a face that crosses the edge of the section is cut about half way across it.
+    if in.outside > 0.5 {
+        discard;
+    }
     return SceneOut(vec4<f32>(in.color.rgb, 1.0), pack_depth(in.depth));
 }
 

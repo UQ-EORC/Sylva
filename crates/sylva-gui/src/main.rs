@@ -13,11 +13,13 @@ mod epochs;
 mod jobs;
 mod layer;
 mod ops;
+mod project;
 mod pulses;
 mod render;
 mod saved;
 mod segedit;
 mod settings;
+mod shapes;
 mod store;
 mod survey;
 mod tips;
@@ -52,7 +54,7 @@ enum ViewArg {
 #[derive(Debug, Parser)]
 #[command(name = "sylva-gui", version)]
 struct Args {
-    /// Point clouds to open (LAS, LAZ, PLY, XYZ, CSV, PTS, RXP, RDBX).
+    /// Point clouds to open (LAS, LAZ, PLY, XYZ, CSV, PTS, RXP, RDBX), or a project (.sylva) saved from the window.
     files: Vec<PathBuf>,
     /// Open a small synthetic plot.
     #[arg(long)]
@@ -114,7 +116,7 @@ struct Args {
     /// Open the segmentation editor on the first layer in the snapshot.
     #[arg(long, hide = true)]
     edit: bool,
-    /// Show a tool in the snapshot: "batch" or "crop-box".
+    /// Show a tool in the snapshot: "batch", "crop-box", "polygon", "section" or "tiles".
     #[arg(long, hide = true)]
     show: Option<String>,
     /// Results tab to show in the snapshot: trees, models, charts or survey.

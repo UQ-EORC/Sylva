@@ -196,6 +196,34 @@ impl Camera {
         self.pitch = 0.0;
     }
 
+    /// The line of sight through the pixel `at` of a viewport of `size`
+    /// pixels (origin at the top left): a point on it and its direction, a
+    /// unit vector away from the eye.
+    pub fn ray(&self, at: [f32; 2], size: [f32; 2]) -> (Vec3, Vec3) {
+        let (r, u, f) = self.axes();
+        let (nx, ny) = (at[0] / size[0] * 2.0 - 1.0, 1.0 - at[1] / size[1] * 2.0);
+        let half = (self.fov * 0.5).tan();
+        let aspect = (size[0] / size[1]).max(1e-3);
+        if self.ortho {
+            let h = self.span() * 0.5;
+            (add(self.eye(), add(scale(r, nx * h * aspect), scale(u, ny * h))), f)
+        } else {
+            (self.eye(), normalize(add(f, add(scale(r, nx * half * aspect), scale(u, ny * half)))))
+        }
+    }
+
+    /// Where the line of sight through a pixel meets the horizontal plane at
+    /// height `z`; None when it runs along the plane or meets it behind the eye.
+    pub fn on_plane(&self, at: [f32; 2], size: [f32; 2], z: f32) -> Option<Vec3> {
+        let (from, dir) = self.ray(at, size);
+        if dir[2].abs() < 1e-4 {
+            return None;
+        }
+        let t = (z - from[2]) / dir[2];
+        // In orthographic the eye is only a place on the line of sight.
+        (self.ortho || t > 0.0).then(|| add(from, scale(dir, t)))
+    }
+
     /// Pixel position of a point in a viewport of `size` pixels with its
     /// origin at the top left, and its depth along the view direction;
     /// None for a point behind the eye.
@@ -246,6 +274,30 @@ mod tests {
         assert!(at(v.near).abs() < 1e-4);
         assert!((at(v.far) - 1.0).abs() < 1e-3);
         assert!(at(cam.distance) > 0.0 && at(cam.distance) < 1.0);
+    }
+
+    #[test]
+    fn a_line_of_sight_passes_through_its_pixel() {
+        let size = [800.0, 500.0];
+        for ortho in [false, true] {
+            let cam = Camera { target: [3.0, -2.0, 1.0], yaw: 0.7, pitch: 0.6, distance: 40.0, ortho, ..Default::default() };
+            for at in [[400.0, 250.0], [10.0, 20.0], [790.0, 480.0], [123.0, 456.0]] {
+                let (from, dir) = cam.ray(at, size);
+                assert!((dot(dir, dir) - 1.0).abs() < 1e-5);
+                for t in [5.0, 40.0, 90.0] {
+                    let (px, _) = cam.to_screen(add(from, scale(dir, t)), size).expect("the point is in front of the eye");
+                    assert!((px[0] - at[0]).abs() < 0.05 && (px[1] - at[1]).abs() < 0.05, "ortho {ortho}: {at:?} came back as {px:?}");
+                }
+                // And it meets the ground where the pixel shows it.
+                let hit = cam.on_plane(at, size, 0.0).expect("the view looks down");
+                assert!(hit[2].abs() < 1e-3);
+                let (px, _) = cam.to_screen(hit, size).unwrap();
+                assert!((px[0] - at[0]).abs() < 0.05 && (px[1] - at[1]).abs() < 0.05);
+            }
+        }
+        // A level view never meets the ground.
+        let level = Camera { pitch: 0.0, ..Default::default() };
+        assert!(level.on_plane([400.0, 250.0], size, 0.0).is_none());
     }
 
     #[test]

@@ -630,6 +630,20 @@ impl App {
                 }
             });
             let ui = &mut cols[1];
+            // The rows that pass the thresholds set on the table; the files exported hold every row.
+            let models: Vec<&sylva_rs::change::qsm::PlotRow> = change.models.iter().filter(|m| self.filters.model_change.keeps(&[m.volume_a, m.volume_b, m.change, m.trusted_change])).collect();
+            let trees: Vec<&crate::epochs::Row> = change.rows.iter().filter(|t| self.filters.change.keeps(&[t.dbh_a * 100.0, t.dbh_b * 100.0, t.d_dbh * 1000.0, t.d_dbh_se * 1000.0, t.d_height])).collect();
+            if self.epoch_models {
+                self.filters.model_change.bar(ui, "model change", &["Volume first (m³)", "Volume second (m³)", "Change (m³)", "Trusted (m³)"]);
+                if self.filters.model_change.is_set() {
+                    ui.weak(self.filters.model_change.count(models.len(), change.models.len(), "trees shown"));
+                }
+            } else {
+                self.filters.change.bar(ui, "tree change", &["DBH first (cm)", "DBH second (cm)", "DBH change (mm)", "s.e. (mm)", "Height change (m)"]);
+                if self.filters.change.is_set() {
+                    ui.weak(self.filters.change.count(trees.len(), change.rows.len(), "trees shown"));
+                }
+            }
             let builder = egui_extras::TableBuilder::new(ui).striped(true).cell_layout(egui::Layout::right_to_left(egui::Align::Center)).id_salt(self.epoch_models);
             if self.epoch_models {
                 builder
@@ -642,8 +656,8 @@ impl App {
                         }
                     })
                     .body(|body| {
-                        body.rows(18.0, change.models.len(), |mut r| {
-                            let m = &change.models[r.index()];
+                        body.rows(18.0, models.len(), |mut r| {
+                            let m = models[r.index()];
                             for text in [m.fate.as_str().to_string(), ident(m.id_a), ident(m.id_b), dash(m.volume_a, 3), dash(m.volume_b, 3), dash(m.change, 3), dash(m.trusted_change, 3)] {
                                 r.col(|ui| {
                                     ui.monospace(text);
@@ -662,8 +676,8 @@ impl App {
                         }
                     })
                     .body(|body| {
-                        body.rows(18.0, change.rows.len(), |mut r| {
-                            let t = &change.rows[r.index()];
+                        body.rows(18.0, trees.len(), |mut r| {
+                            let t = trees[r.index()];
                             let cells = [t.status.to_string(), ident(t.id_a), ident(t.id_b), dash(t.dbh_a * 100.0, 1), dash(t.dbh_b * 100.0, 1), dash(t.d_dbh * 1000.0, 1), dash(t.d_dbh_se * 1000.0, 1), dash(t.d_height, 2), t.dbh_change.replace('_', " ")];
                             for text in cells {
                                 r.col(|ui| {
@@ -681,9 +695,14 @@ impl App {
         let Some(set) = self.viewer.layer(id).and_then(|l| l.qsm.clone()) else { return };
         let selected = self.viewer.layer(id).and_then(|l| l.selected_tree);
         let idle = !self.jobs.busy();
+        // Only the models that pass the thresholds set on the table are shown, summed and exported with it.
+        let filter = self.filters.models.clone();
+        let values = |t: &sylva_rs::qsm::plot::TableRow| [t.points.map_or(f64::NAN, |n| n as f64), t.volume_m3, t.dbh_m * 100.0, t.height_m, t.n_cylinders as f64, t.measured_volume * 100.0, t.buttress_m3.unwrap_or(f64::NAN)];
+        let rows: Vec<sylva_rs::qsm::plot::TableRow> = set.table.iter().filter(|t| filter.keeps(&values(t))).cloned().collect();
+        let volume = if filter.is_set() { rows.iter().map(|t| t.volume_m3).sum() } else { set.volume };
         ui.horizontal(|ui| {
-            ui.strong(format!("{} models", set.table.len()));
-            ui.label(format!("{:.3} m³ of wood{}", set.volume, if set.models.skipped.is_empty() { String::new() } else { format!(", {} trees skipped", set.models.skipped.len()) }));
+            ui.strong(filter.count(rows.len(), set.table.len(), "models"));
+            ui.label(format!("{volume:.3} m³ of wood{}", if set.models.skipped.is_empty() { String::new() } else { format!(", {} trees skipped", set.models.skipped.len()) }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(idle, egui::Button::new("Export meshes…")).on_hover_text("One PLY mesh per tree, into a folder").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -697,14 +716,19 @@ impl App {
                         self.jobs.push("Exporting cylinders", move || analysis::export_qsm_cylinders(&set, &dir));
                     }
                 }
-                if ui.add_enabled(idle, egui::Button::new("Export table…")).clicked() {
+                if ui.add_enabled(idle, egui::Button::new("Export table…")).on_hover_text(if filter.is_set() { "The rows shown: those that pass the thresholds set on the table. The cylinders and meshes are exported for every model" } else { "One row a model" }).clicked() {
                     if let Some(path) = rfd::FileDialog::new().set_file_name("qsm.csv").add_filter("CSV", &["csv"]).save_file() {
-                        let set = set.clone();
+                        // The table is written from the models: those of the rows shown.
+                        let shown: std::collections::BTreeSet<i64> = rows.iter().map(|t| t.tree_id).collect();
+                        let mut models = set.models.clone();
+                        models.models.retain(|(id, _)| shown.contains(id));
+                        let set = analysis::QsmSet { models, table: rows.clone(), volume };
                         self.jobs.push("Exporting the model table", move || analysis::export_qsm_table(&set, &path));
                     }
                 }
             });
         });
+        self.filters.models.bar(ui, "models", &["Points", "Volume (m³)", "DBH (cm)", "Height (m)", "Cylinders", "Measured volume (%)", "Buttress (m³)"]);
         let mut clicked = None;
         egui_extras::TableBuilder::new(ui)
             .striped(true)
@@ -719,8 +743,8 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(18.0, set.table.len(), |mut r| {
-                    let t = &set.table[r.index()];
+                body.rows(18.0, rows.len(), |mut r| {
+                    let t = &rows[r.index()];
                     r.set_selected(selected == Some(t.tree_id));
                     let cells = [
                         t.tree_id.to_string(),

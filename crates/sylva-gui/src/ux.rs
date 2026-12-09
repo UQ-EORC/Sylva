@@ -17,6 +17,8 @@ use crate::ops;
 pub enum Confirm {
     RemoveLayer(u64),
     Quit,
+    /// Open this project in the place of a session that holds unsaved work.
+    OpenProject(std::path::PathBuf),
 }
 
 /// The longest round length (1, 2 or 5 times a power of ten) not above `max`.
@@ -49,13 +51,14 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
             ("Drag", "turn the view about the pivot"),
             ("Right-drag, middle-drag, Shift-drag", "slide the view"),
             ("Scroll, pinch", "zoom"),
-            ("Double-click a point", "make it the pivot"),
-            ("Click a point", "show its coordinates and attributes; select its tree"),
+            ("Click a point", "make it the centre the view turns about"),
+            ("Click a point with the Point tool", "show its coordinates and attributes; select its tree"),
             ("Click a stem or a structure model", "select its tree, in the view and in the table"),
             ("Click a leaf, a scan position, the terrain net", "select that product of its layer"),
             ("F", "fit everything"),
             ("T", "look straight down"),
-            ("Esc", "clear the selected point and the measurement"),
+            ("Esc", "put away what the tool in hand has under way; again, the tool"),
+            ("Enter, Backspace", "with the Polygon tool: close the polygon, take back its last corner"),
         ],
     ),
     (
@@ -63,6 +66,7 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
         &[
             ("Ctrl+O", "open point clouds"),
             ("Ctrl+S", "save the selected layer"),
+            ("Ctrl+Shift+S", "save the project: the whole session in one file"),
             ("Drop files on the window", "open them"),
             ("Double-click a layer", "fit the view to it"),
             ("Delete", "delete what is selected: the tree, its structure model, or the product chosen in the layer list"),
@@ -103,7 +107,7 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
 impl App {
     /// Ask for point clouds to open.
     pub(super) fn open_dialog(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new().add_filter("Point clouds", &CLOUD_EXTENSIONS).add_filter("All files", &["*"]).pick_files() {
+        if let Some(paths) = rfd::FileDialog::new().add_filter("Point clouds", &CLOUD_EXTENSIONS).add_filter("Sylva project", &[crate::project::EXTENSION]).add_filter("All files", &["*"]).pick_files() {
             for p in paths {
                 self.open(p);
             }
@@ -129,7 +133,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O))) {
             self.open_dialog();
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
+        // The longer shortcut first: the shorter one matches it too.
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S))) {
+            self.save_project(false);
+        } else if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
             self.save_dialog();
         }
         // Stems added and deleted by hand; the segmentation editor has its own undo on the same keys.
@@ -199,6 +206,10 @@ impl App {
                 let names = self.unsaved_layers();
                 ("Quit Sylva?", format!("These layers hold results that were not saved:\n{}", names.iter().map(|n| format!("  {n}")).collect::<Vec<_>>().join("\n")), "Quit without saving")
             }
+            Confirm::OpenProject(path) => {
+                let names = self.unsaved_layers();
+                ("Open the project?", format!("{} takes the place of what is open. These layers hold results that were not saved:\n{}", ops::file_name(path), names.iter().map(|n| format!("  {n}")).collect::<Vec<_>>().join("\n")), "Open without saving")
+            }
         };
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
@@ -228,6 +239,7 @@ impl App {
                         self.closing = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
+                    Confirm::OpenProject(path) => self.load_project(path),
                 }
             }
             Some(false) => self.confirm = None,
@@ -246,6 +258,9 @@ impl App {
             let size = egui::vec2(width, 32.0);
             if ui.add_sized(size, egui::Button::new("Open point clouds…").shortcut_text("Ctrl+O")).on_hover_text("LAS, LAZ, PLY, XYZ, CSV, PTS, RXP, RDBX; shots files open as pulses").clicked() {
                 self.open_dialog();
+            }
+            if ui.add_sized(size, egui::Button::new("Open a project…")).on_hover_text("A session saved with File > Save project, as it was left").clicked() {
+                self.open_project_dialog();
             }
             if ui.add_sized(size, egui::Button::new("Coregister the scans of a survey…")).on_hover_text("Register scan positions to one another and merge them").clicked() {
                 self.show_coreg = true;

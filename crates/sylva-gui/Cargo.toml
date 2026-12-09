@@ -29,5 +29,6 @@ pollster = "0.4"
 png = "0.18"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 serde = { version = "1", features = ["derive"] }
-serde_json.workspace = true
+# Numbers written to a project are read back as the same bits.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 clap.workspace = true

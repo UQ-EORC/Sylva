@@ -72,6 +72,10 @@ pub struct Viewer {
     pub settings: Settings,
     /// Scene origin in the clouds' frame; the GPU holds offsets from it.
     pub origin: Option<[f64; 3]>,
+    /// The layers of polygons.
+    pub shapes: Vec<crate::shapes::ShapeLayer>,
+    /// The section through the scene: only what lies in it is drawn and picked.
+    pub section: Option<crate::shapes::Section>,
     next_id: u64,
     bounds_lines: Option<GpuLines>,
     bounds_stale: bool,
@@ -87,7 +91,7 @@ const BOUNDS_COLOUR: [u8; 4] = [120, 124, 132, 255];
 
 impl Viewer {
     pub fn new(renderer: Option<Renderer>) -> Viewer {
-        Viewer { renderer, layers: Vec::new(), camera: Camera::default(), settings: Settings::default(), origin: None, next_id: 1, bounds_lines: None, bounds_stale: true }
+        Viewer { renderer, layers: Vec::new(), camera: Camera::default(), settings: Settings::default(), origin: None, shapes: Vec::new(), section: None, next_id: 1, bounds_lines: None, bounds_stale: true }
     }
 
     /// Scene coordinates of a point in the clouds' frame.
@@ -131,6 +135,30 @@ impl Viewer {
     pub fn remove_layer(&mut self, id: u64) {
         self.layers.retain(|l| l.id != id);
         self.bounds_stale = true;
+    }
+
+    /// Add an empty layer of polygons and return its id.
+    pub fn add_shapes(&mut self, name: String) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.shapes.push(crate::shapes::ShapeLayer::new(id, name));
+        id
+    }
+
+    pub fn shape_layer(&self, id: u64) -> Option<&crate::shapes::ShapeLayer> {
+        self.shapes.iter().find(|s| s.id == id)
+    }
+
+    pub fn shape_layer_mut(&mut self, id: u64) -> Option<&mut crate::shapes::ShapeLayer> {
+        self.shapes.iter_mut().find(|s| s.id == id)
+    }
+
+    /// The section as the renderer takes it: in the scene's own coordinates.
+    pub fn clip(&self) -> Option<crate::render::Clip> {
+        let s = self.section.filter(|s| s.thickness > 0.0 && s.length() > 0.0)?;
+        let (c, t, n) = (s.centre(), s.along(), s.across());
+        let centre = self.local([c[0], c[1], self.origin.map_or(0.0, |o| o[2])]);
+        Some(crate::render::Clip { centre, across: [n[0] as f32, n[1] as f32, 0.0], half_thickness: 0.5 * s.thickness as f32, along: [t[0] as f32, t[1] as f32, 0.0], half_length: 0.5 * s.length() as f32 })
     }
 
     /// Apply the result of a processing step; the id of the layer it concerns and a line for the log.
@@ -261,6 +289,19 @@ impl Viewer {
                 }
                 last
             }
+            Outcome::Project(opened) => {
+                let crate::project::Opened { project, path: _, note } = *opened;
+                (self.restore(project), note)
+            }
+            Outcome::ProjectSaved { path: _, layers, note } => {
+                for (id, written) in layers {
+                    // A layer changed while the project was being written holds work that is not in it.
+                    if let Some(l) = self.layer_mut(id).filter(|l| Arc::ptr_eq(&l.cloud, &written)) {
+                        l.unsaved = false;
+                    }
+                }
+                (None, note)
+            }
             Outcome::Note(note) => (None, note),
             Outcome::Saved { layer, path, note } => {
                 if let Some(l) = self.layer_mut(layer) {
@@ -270,6 +311,37 @@ impl Viewer {
                 (None, note)
             }
         }
+    }
+
+    /// Put a project in the place of the scene: its layers with what they
+    /// held, its camera and its origin. The id of the layer that was selected.
+    pub fn restore(&mut self, project: crate::project::Project) -> Option<u64> {
+        self.layers.clear();
+        self.shapes.clear();
+        self.origin = None;
+        let mut ids = Vec::new();
+        for state in project.layers {
+            // The points go to the layer as they are: nothing is copied unless something else still holds them.
+            let cloud = Arc::try_unwrap(state.cloud.clone()).unwrap_or_else(|shared| (*shared).clone());
+            let id = self.add_layer(state.name.clone(), state.path.clone(), cloud);
+            state.restore(self.layer_mut(id).expect("the layer was just added"));
+            ids.push(id);
+        }
+        // The camera's pivot is an offset from the origin it was saved with.
+        if project.origin.is_some() {
+            self.origin = project.origin;
+        }
+        self.camera = project.camera;
+        for l in &mut self.layers {
+            l.gpu = None;
+        }
+        for shape in project.shapes {
+            let id = self.add_shapes(shape.name.clone());
+            *self.shape_layer_mut(id).expect("the layer was just added") = crate::shapes::ShapeLayer { id, ..shape };
+        }
+        self.section = project.section;
+        self.bounds_stale = true;
+        project.selected.and_then(|k| ids.get(k).copied()).or(ids.last().copied())
     }
 
     /// Most leaves drawn; more are thinned evenly for display.
@@ -548,6 +620,7 @@ impl Viewer {
     /// Draw the scene at `size` pixels, with `fraction` of every layer's points.
     pub fn draw(&mut self, size: [u32; 2], fraction: f32) {
         self.sync();
+        let section = self.clip();
         let Some(renderer) = &mut self.renderer else { return };
         renderer.resize(size);
         let [w, h] = renderer.size();
@@ -568,6 +641,7 @@ impl Viewer {
             background: [s.background[0] as f32 / 255.0, s.background[1] as f32 / 255.0, s.background[2] as f32 / 255.0],
             clouds: self.layers.iter().filter(|l| l.visible && l.show_points).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction)).collect(),
             lines,
+            section,
             meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter().filter(|_| l.shown(Product::Models)).chain(l.leaves_gpu.iter().filter(|_| l.shown(Product::Leaves)))).collect() } else { Vec::new() },
         });
     }
@@ -755,6 +829,7 @@ impl Viewer {
         let vp = self.camera.view(size[0] / size[1]).view_proj;
         let origin = self.origin.unwrap_or([0.0; 3]);
         let mut best: Option<(f32, Pick)> = None;
+        let section = self.section.filter(|s| s.thickness > 0.0 && s.length() > 0.0);
         for layer in self.layers.iter().filter(|l| l.visible && l.show_points) {
             let xyz = &layer.cloud.xyz;
             // Points left out of the view while the segmentation is edited cannot be picked.
@@ -767,6 +842,10 @@ impl Viewer {
                         return None;
                     }
                     let p = xyz[i as usize];
+                    // Nor can what the section leaves out.
+                    if section.is_some_and(|s| !s.holds(p)) {
+                        return None;
+                    }
                     let c = project(&vp, [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32]);
                     if c[3] <= 0.0 || c[2] < 0.0 {
                         return None;

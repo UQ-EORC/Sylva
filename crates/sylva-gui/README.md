@@ -22,6 +22,18 @@ sylva-gui --demo                                   # a small synthetic plot
 - **Products as layers**: the terrain model, trees, structure models,
   leaves, charts and images of a cloud are listed under it, to show, hide,
   select and remove one by one.
+- **Tools of the view**, in a bar of their own: point picking, distance
+  measurement, polygons drawn on the map and kept as layers (to crop to, to
+  export as GeoJSON, read from shapefiles), a box to crop to, a section that
+  leaves a slab of the scene in view, and a grid of tiles to cut a cloud
+  into, as layers or files.
+- **Thresholds on the tables**: the trees, structure models and tree change
+  shown, counted and exported are those that pass the thresholds set (a
+  diameter of at least 10 cm, a height of at most 30 m).
+- **Projects**: the whole session saved to one file and opened again as it
+  was left: the layers with their points, attributes and pulses, everything
+  measured on them, the view, the settings of the tools and the steps that
+  ran, every number bit for bit.
 - **Parameter sets and debug bundles**: the settings of every tool are
   exported and imported as JSON; a debug bundle holds the steps that ran
   with their settings, the messages, the layers, their products and, if
@@ -89,10 +101,10 @@ are thinned at random for display only: processing always uses every point.
 | Turn | drag |
 | Pan | right-drag, middle-drag or Shift-drag |
 | Zoom | scroll or pinch |
-| Set the pivot | double-click a point |
-| Select a point | click |
+| Turn the view about a point | click it |
+| See a point's coordinates and attributes | click it with the *Point* tool |
 | Fit everything, top view | `F`, `T` |
-| Clear the selection | `Esc` |
+| Put away what a tool has under way, then the tool | `Esc` |
 
 ## Without a window
 

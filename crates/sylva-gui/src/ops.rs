@@ -54,6 +54,11 @@ pub enum Outcome {
     /// The trees that are left after pruning, renumbered: what was computed
     /// per tree under the old numbers no longer applies.
     Pruned { layer: u64, tree_id: Attr, trees: Vec<Tree>, note: String },
+    /// A project read from a file, to take the place of the session.
+    Project(Box<crate::project::Opened>),
+    /// The session was written to a project. The layers that still hold the
+    /// cloud that was written (each with it) hold no unsaved work.
+    ProjectSaved { path: PathBuf, layers: Vec<(u64, std::sync::Arc<PointCloud>)>, note: String },
     /// Several results of one step, applied in order.
     Many(Vec<Outcome>),
     /// Nothing but a line for the log (a file was written).
@@ -83,6 +88,9 @@ pub fn file_name(path: &Path) -> String {
 }
 
 pub fn load(path: &Path) -> OpResult {
+    if crate::project::is_project(path) {
+        return crate::project::load(path);
+    }
     if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
         return crate::pulses::load(path);
     }

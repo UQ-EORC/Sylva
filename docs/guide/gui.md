@@ -30,14 +30,15 @@ Files can also be opened from the File menu or dropped on the window.
   click on its name selects the layer and turns the results panel to it; its
   cross removes it. Removing a product leaves the points and the attributes
   written to them (`height`, `tree_id`, `wood`) as they are.
-  A click in the view takes whatever is drawn under it and nearest the eye:
-  a point (its coordinates and attributes are shown, and its tree selected;
-  before the trees are segmented, a point on a stem selects that stem),
-  a stem or a structure model (its tree is selected, in the view, where its
-  model takes the colour of the selection, and in the table), a leaf, a scan
-  position or a line of the terrain net (that product of its layer is
-  selected), or the line between two scan positions (the pair is named in
-  the status bar, with its fitness and residual).
+  A click in the view takes whatever is drawn under it and nearest the eye.
+  On a point it makes that point the centre the view turns about, and no
+  more; the coordinates and attributes of a point are shown with the *Point*
+  tool ([Tools of the view](#tools-of-the-view)). On a stem or a structure
+  model it selects the tree, in the view, where its model takes the colour of
+  the selection, and in the table; on a leaf, a scan position or a line of
+  the terrain net, that product of its layer; on the line between two scan
+  positions, the pair, which is named in the status bar with its fitness and
+  residual.
   Hide the points of a layer to reach what lies within them.
   `Delete` deletes what is selected: the tree where the trees are chosen,
   its structure model alone where the models are, and otherwise the product
@@ -53,6 +54,13 @@ Files can also be opened from the File menu or dropped on the window.
   colour, so that it is plain where one ends and the next begins.
 - **Results** (below): the tree table, structure models, charts and coregistration of the selected layer. A click
   on a row turns the camera to the tree; the headings order the table.
+  Over the tables of trees, structure models and tree change, *Show rows
+  with* sets thresholds: choose a column, at least (≥) or at most (≤), a
+  value, and *Add*. Only the rows that pass every threshold are shown; the
+  count and the sums beside the table (mean diameter, basal area, wood
+  volume) are of those rows, and so are the tree table and the model table
+  when exported, which their export buttons say. A row with no value in a
+  column passes no threshold on it. A click on a threshold takes it off.
 - **Messages**: the last message is shown in the status bar, and a click on
   it opens the whole list. A step that fails is also said in a banner over
   the view, which stays until dismissed.
@@ -63,7 +71,8 @@ Files can also be opened from the File menu or dropped on the window.
 - **Unsaved work**: a layer whose results are in no file (attributes
   computed, labels edited, a coregistration) carries a `*` after its name.
   Removing such a layer, or closing the window while one is open, asks
-  first. *File > Save layer as* (`Ctrl+S`) clears the mark.
+  first. *File > Save layer as* (`Ctrl+S`) clears the mark, and so does
+  saving the [project](#projects), which holds every layer.
 - **A running step** is named in the status bar and over the view, with
   the share done where the computation counts it. *Cancel* stops it and
   drops the steps queued behind it. Tree segmentation, structure models,
@@ -84,12 +93,14 @@ Files can also be opened from the File menu or dropped on the window.
 | Turn | drag |
 | Pan | right-drag, middle-drag or Shift-drag |
 | Zoom | scroll or pinch |
-| Set the pivot | double-click a point |
-| Select a point, a stem, a structure model or another drawn product | click it |
+| Turn the view about a point | click it |
+| Select a stem, a structure model or another drawn product | click it |
+| See a point's coordinates and attributes | click it with the *Point* tool |
+| Put away what a tool has under way, then the tool | `Esc` |
 | Fit everything, top view | `F`, `T` |
 | Fit the view to a layer | double-click it in the list |
 | Open, save the selected layer | `Ctrl+O`, `Ctrl+S` |
-| Clear the selection | `Esc` |
+| Save the project | `Ctrl+Shift+S` |
 
 The display settings (point size, lighting, background, points shown per
 layer, projection, what is drawn over the scene), the layout of the window
@@ -101,9 +112,65 @@ Options given on the command line take precedence over what was remembered.
 editor among them. Under *Plot workflow* a line says where the selected
 layer stands: ground and heights, stems, trees.
 
-A click on a point lists its coordinates and attributes; with *Measure* on,
-two clicks give the distance between two points (3-D, horizontal and
-vertical).
+## Tools of the view
+
+The bar under the menu holds the tools of the view: what a click in the view
+does. One is in hand at a time, and what it offers stands beside the
+buttons. `Esc` puts away what the tool has under way, and again the tool.
+Dragging and scrolling move the view whichever tool is in hand.
+
+| Tool | A click | Beside the buttons |
+|---|---|---|
+| *Navigate* | on a point makes it the centre of rotation; on a stem, a model or another drawn product selects it | |
+| *Point* | on a point shows its coordinates and attributes under the layers and selects its tree (before the trees are segmented, a point on a stem selects that stem). From there a stem is added by hand, and the point is used as the crop centre or the scan origin | the coordinates; *Clear* |
+| *Measure* | two clicks give the distance between two points: 3-D, horizontal and vertical | the distance; *Clear* |
+| *Polygon* | places a corner of a polygon on the map | the layer the polygon joins; *Close*, *Undo corner*, *Import* |
+| *Box* | a box is placed by dragging the squares on its faces | *Crop to box*, *keep what is outside*, *Whole layer*, *Corners* |
+| *Section* | two clicks place a section line | its thickness; steps across it; *Side view*, *As a layer*, *Clear* |
+| *Tiles* | | the size of a tile and its buffer; *As layers*, *Write files* |
+
+**Polygons.** A polygon is an outline on the map: it holds everything above
+and below it, and the heights of its corners say only where it is drawn. A
+corner falls on the point under the pointer, or, where there is none, on the
+level of the corner before it (of the centre of rotation, for the first);
+seen from above (*Top*, with *Ortho*) the corners fall where they are seen.
+`Backspace` takes the last corner back; `Enter`, *Close* or a double click
+on the last corner closes the polygon, which joins the layer of polygons
+chosen, or a new one. The layers of polygons are listed under the clouds,
+each to show, hide, choose and remove. The one chosen offers *Crop the
+cloud*, which keeps the points of the selected point layer that lie within
+its polygons (or, with *outside*, those within none) as a new layer, and
+*Export*, which writes it as GeoJSON with the heights of the corners as the
+third coordinate. *Import* reads the polygons of a shapefile or a GeoJSON
+file as a layer, drawn at the foot of the selected cloud; their coordinates
+are taken as they are, so the file must be in the frame of the clouds.
+
+**Box.** A box appears round the selected layer, drawn in a little at the
+sides, with a square on each face (red for x, green for y, blue for z). Drag
+a square to move its face along its axis; a drag anywhere else turns the
+view as usual. *Corners* holds the box in numbers, *Whole layer* sets it to
+the bounds of the layer, and *Crop to box* makes a new layer of what is in
+it, or with *keep what is outside* of what is not.
+
+**Section.** Two clicks place the ends of a line, and only the upright slab
+of the scene within half the *thickness* of that line, between its ends,
+stays in view: points, structure models, leaves and the lines drawn over
+them. What the section leaves out cannot be clicked. *<* and *>* move the
+section across itself by its thickness, so that successive steps neither
+overlap nor leave a gap; *Side view* looks square at it without
+perspective; *As a layer* makes a layer of the points of the selected layer
+that lie in it; *Clear* shows the whole scene again. The section stays when
+another tool is taken, so that points in it can be measured.
+
+**Tiles.** A grid of square tiles is drawn over the selected layer. The
+grid stands on whole multiples of the tile size, so the tiles of two clouds,
+or of one cloud cut twice, are the same tiles. With a *buffer*, each tile
+also takes the points within that distance of it, marked 1 in a `buffer`
+attribute, for work near a tile's edge that needs the neighbours. *As
+layers* cuts the layer into its tiles, each a layer named by its lower left
+corner (up to 64 tiles); *Write files* writes each to a folder as
+`<x>_<y>.laz`. A tile that none of the layer's own points lies in is not
+made.
 
 ## Processing
 
@@ -131,7 +198,7 @@ not carried over.
 |---|---|
 | Ground and heights | `classification` (2 for ground) and `height` attributes; a terrain model, which can be exported |
 | Detect stems | stems with their diameters, drawn in the view and listed in the table. A stem must be found in five slices (*Fewest slices*), where `trees.detect_stems` asks for three: shrubs and foliage seldom give that many, and a tree whose stem is occluded or cut by the edge of the cloud may not either, so lower it where trees are missed |
-| Stems by hand | a stem the detection missed is added from a point clicked on its bark (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
+| Stems by hand | a stem the detection missed is added from a point clicked on its bark with the *Point* tool (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights. *Understorey height* is 10 m here, where `trees.segment_trees` has it off: low vegetation away from every stem then keeps its own points instead of flowing into the nearest tree, which matters for the structure models; it can cost a small tree its crown, so set it to 0 where the tree list matters more |
 | Prune trees | the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed, as `trees.prune_trees` does; the rest are renumbered from 1 by decreasing diameter, and `tree_id` follows. Models and crown metrics made before are dropped, since the numbers change |
 | Run all steps | the four above, one after another |
@@ -168,27 +235,20 @@ A cloud larger than the display budget (20 million points a layer by
 default, set under *Display*) is thinned at random for display only:
 processing always uses every point.
 
-### Cropping to a box or a polygon
+### Cropping to an outline over the view
 
-Under *Crop and filter*, beside the crop to a circle, *Box…* and *Polygon…*
-place a shape in the view and crop the selected layer to it. Either makes a
-new layer and leaves the old one as it was; *keep what is outside* cuts the
-shape out of the cloud instead.
-
-- **Box.** A box appears round the layer, drawn in a little at the sides,
-  with a square on each face (red for x, green for y, blue for z). Drag a
-  square to move its face along its axis; a drag anywhere else turns the view
-  as usual. The corners can also be typed in the panel, *Whole layer* sets
-  the box to the bounds of the layer, and *Crop to box* crops.
-- **Polygon.** Click in the view to place the corners; Backspace takes the
-  last one back, and Enter, a double click or *Crop to polygon* crops. The
-  crop keeps everything behind the polygon as it is seen, at any depth, so
-  turn the view first: the top view (T) with *Ortho* on gives a polygon on
-  the ground, a side view a slice through the stand. The view is held while
-  a polygon is being drawn, and a polygon is dropped if the view changes
-  under it (the window or a panel resized).
-
-Escape puts either tool away.
+Under *Crop and filter*, beside the crop to a circle, *Outline over the
+view* crops the selected layer to an outline drawn over the view as it
+stands, from any side. (A box, and a polygon on the map that is kept as a
+layer, are [tools of the view](#tools-of-the-view).) Click in the view to
+place the corners; Backspace takes the last one back, and Enter, a double
+click or *Crop to outline* crops. The crop keeps everything behind the
+outline as it is seen, at any depth, so turn the view first: a side view
+gives a slice through the stand. It makes a new layer and leaves the old one
+as it was; *keep what is outside* cuts the outline out of the cloud instead.
+The view is held while an outline is being drawn, and the outline is dropped
+if the view changes under it (the window or a panel resized). Escape puts
+the tool away.
 
 ### The command for a tool
 
@@ -246,6 +306,50 @@ it. *Copy commands* gives a shell script of the `sylva` commands that do
 what the batch does, for running where there is no display; the comments at
 its head say which settings and steps the command line cannot carry.
 
+## Projects
+
+*File > Save project* (`Ctrl+Shift+S`) writes the whole session to one file
+(`.sylva`), to close the window on and come back to. *File > Open project*
+puts it in the place of what is open; a project also opens from the command
+line (`sylva-gui plot.sylva`), from *Open recent*, from the welcome, and
+when it is dropped on the window. If the session holds work that is in no
+file, opening a project asks first.
+
+A project holds:
+
+- every layer with its points, all their attributes, and its pulses;
+- what was measured on each layer: the terrain model, the trees and their
+  crowns, the structure models, the leaves, the charts and images, a
+  coregistration, a tree change and a voxel grid;
+- how each layer is drawn (what it is coloured by, the ramp and its range,
+  what is shown and hidden), the camera, and the selected layer and tree;
+- the settings of every tool, the steps that ran and the messages.
+
+What comes back is what was saved, bit for bit: numbers are stored as the
+machine holds them, not as text, so a result read from a project is the
+result that was computed and a step run on it gives what it would have
+given before. The points are copied into the project, which therefore does
+not need the files the layers were read from, and is about as large as the
+session is in memory: 24 bytes a point for the coordinates, and from 1 to 8
+for each attribute.
+
+Once saved or opened, the session is that project: its name stands in the
+title of the window and *Save project* writes to it again without asking.
+*Save project as* asks for another file. The file is written beside its
+destination and put in its place when complete, so a save that fails (a
+full disk) leaves the project that was there. Saving waits for a running
+step to finish.
+
+Not kept are the lists for undoing edits and the scans chosen for a
+coregistration that has not run. A project saved while a segmentation is
+being edited by hand opens with the editor on that layer, the trees marked
+done still marked. A project written by a later version of Sylva whose file
+layout this version does not know is refused with a message that says so.
+
+A project is for going on with the work; to hand results to other software,
+export them (*Save layer as*, the export buttons of the results, or a debug
+bundle, whose files are in open formats).
+
 ## Debug bundle
 
 *File > Export debug bundle* writes a folder that describes the session, to
@@ -276,7 +380,10 @@ on the selected layer, and its panel takes the place of the tools. The trees
 are reviewed one at a time: the tree under review is shown in a box with the
 trees whose points come near it and the unassigned points around it, and
 nothing else, so a crowded plot stays readable. The workflow and the keys
-follow [Segfix](https://github.com/UQ-EORC/Segfix).
+follow [Segfix](https://github.com/UQ-EORC/Segfix). While the editor is open
+every point shown stays in view as the camera moves (elsewhere a large
+cloud is thinned while it moves and drawn in full when it rests), since a
+tree is judged by its thin parts; and the tools of the view are put down.
 
 1. Look at the tree. If it is right, press **Space**: it is marked done and
    the nearest tree not yet done becomes the one under review.

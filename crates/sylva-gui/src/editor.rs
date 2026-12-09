@@ -90,7 +90,12 @@ impl App {
         self.editing = Some(id);
         self.selected = Some(id);
         self.edit_tool = Tool::Navigate;
-        self.measuring = false;
+        // The editor has the pointer: whatever tool of the view was in hand is put away.
+        self.tools.tool = Default::default();
+        self.tools.ring.clear();
+        self.tools.section_start = None;
+        self.measure.clear();
+        self.crop = None;
         self.pick = None;
         self.focus_current();
     }
