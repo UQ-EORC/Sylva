@@ -53,6 +53,9 @@ mod tools;
 #[path = "filter.rs"]
 mod filter;
 
+#[path = "histogram.rs"]
+mod histogram;
+
 /// Points drawn while the camera moves; the full cloud follows when it rests.
 const MOVING_POINTS: usize = 4_000_000;
 
@@ -259,6 +262,10 @@ pub struct App {
     tools: tools::State,
     /// The thresholds the tables of results are shown under.
     filters: filter::Filters,
+    /// The histogram of a layer's values: bars by the logarithm of the count,
+    /// and the range being dragged out on it, from where the drag began.
+    hist_log: bool,
+    hist_drag: Option<(f64, f64)>,
     measure: Vec<[f64; 3]>,
     params: Params,
     log: Vec<(bool, String)>,
@@ -378,6 +385,8 @@ impl App {
             pick: None,
             tools: Default::default(),
             filters: Default::default(),
+            hist_log: false,
+            hist_drag: None,
             measure: Vec::new(),
             params: Params::default(),
             log: Vec::new(),
@@ -1225,6 +1234,7 @@ impl App {
         } else {
             ui.weak("Select a layer.");
         }
+        self.distribution(ui);
 
         ui.add_space(8.0);
         ui.heading("Display");

@@ -178,6 +178,7 @@ impl Viewer {
                     }
                     l.check_source();
                     l.colours_stale = true;
+                    l.values_changed();
                 }
                 if let Some(name) = colour_by {
                     l.set_source(crate::layer::Source::Attr(name));
@@ -842,8 +843,8 @@ impl Viewer {
                         return None;
                     }
                     let p = xyz[i as usize];
-                    // Nor can what the section leaves out.
-                    if section.is_some_and(|s| !s.holds(p)) {
+                    // Nor can what the section leaves out, or the range of values on show.
+                    if section.is_some_and(|s| !s.holds(p)) || layer.hidden_by_range(i as usize) {
                         return None;
                     }
                     let c = project(&vp, [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32]);

@@ -655,7 +655,7 @@ pack_fields!(crate::epochs::EpochChange { other, rows, summary, models, model_to
 pack_fields!(crate::epochs::Row { status, id_a, id_b, dbh_a, dbh_b, height_a, height_b, d_dbh, d_dbh_se, d_height, d_height_se, dbh_change, height_change });
 pack_fields!(Step { name, unix_time, seconds, ok, cancelled, message, settings, command });
 pack_fields!(Camera { target, yaw, pitch, distance, fov, ortho });
-pack_fields!(Style { source, ramp, min, max, auto_range, labels, solid });
+pack_fields!(Style { source, ramp, min, max, auto_range, labels, solid } new { show = None });
 pack_fields!(crate::shapes::Outline { exterior, holes });
 pack_fields!(crate::shapes::ShapeLayer { id, name, visible, colour, polygons, path });
 pack_fields!(crate::shapes::Section { a, b, thickness });
@@ -1086,7 +1086,7 @@ mod tests {
 
         // How things are drawn.
         let l = v.layer_mut(id).unwrap();
-        l.style = Style { source: Source::Attr("tree_id".into()), ramp: Ramp::Magma, min: -1.5, max: 0.1 + 0.2, auto_range: false, labels: true, solid: [1, 2, 3] };
+        l.style = Style { source: Source::Attr("tree_id".into()), ramp: Ramp::Magma, min: -1.5, max: 0.1 + 0.2, auto_range: false, labels: true, solid: [1, 2, 3], show: Some((1.0 / 3.0, 12.5)) };
         l.hidden = [Product::Stems, Product::Models].into();
         l.show_points = false;
         l.selected_tree = l.trees.first().map(|t| t.tree_id);

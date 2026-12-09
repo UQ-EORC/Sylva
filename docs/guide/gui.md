@@ -59,6 +59,20 @@ Files can also be opened from the File menu or dropped on the window.
 - **Appearance and display** (left): colour by elevation, RGB or any
   attribute, as a colour ramp with a range or as labels (tree ids, classes);
   point size, eye-dome lighting and background.
+  Under the colour settings stands the **distribution** of the value the
+  layer is coloured by: a histogram over all its points (not only those on
+  display), each bar in the colour its points are drawn in, with marks at
+  the two ends of the colour ramp; *log* draws the bars by the logarithm of
+  the count, so that the thin ends show beside the peak. Drag across the
+  histogram and only the points whose value lies in that range stay in
+  view, the rest being neither drawn nor clicked; the two numbers under it
+  set the range exactly, and a double click or *All* shows every point
+  again. On a layer of more than five million points on display the view
+  follows when the drag ends, not as it moves. *As a layer* makes a layer
+  of the points in the range (its ends included), and *Split* two layers,
+  those in it and the rest. A point with no value (not a number) is in no
+  range. The range is for looking and for these two buttons: the tools
+  still work on every point of the layer.
 - **Tools** (right): the processing steps, each with its main parameters.
   Every tool has a heading in a colour of its own under a rule of that
   colour, so that it is plain where one ends and the next begins.

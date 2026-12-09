@@ -31,6 +31,9 @@ sylva-gui --demo                                   # a small synthetic plot
   export as GeoJSON, read from shapefiles), a box to crop to, a section that
   leaves a slab of the scene in view, and a grid of tiles to cut a cloud
   into, as layers or files.
+- **Distribution of a field**: a histogram of the value a layer is coloured
+  by, over all its points; a range dragged out on it leaves only those
+  points in view, and is made a layer of its own or splits the layer.
 - **Thresholds on the tables**: the trees, structure models and tree change
   shown, counted and exported are those that pass the thresholds set (a
   diameter of at least 10 cm, a height of at most 30 m).

@@ -71,6 +71,11 @@ fn err(e: sylva_rs::Error) -> String {
     e.to_string()
 }
 
+/// A count with its thousands set apart: 1,234,567.
+pub fn thousands(n: usize) -> String {
+    count(n)
+}
+
 fn count(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -183,6 +188,41 @@ pub fn crop_polygon(name: &str, cloud: &PointCloud, origin: [f64; 3], view_proj:
         })
         .collect();
     derived(name, if outside { "outside polygon" } else { "polygon" }, cloud.filter(&mask), cloud.len())
+}
+
+/// The points whose value lies from `lo` to `hi`, ends included, as a layer;
+/// with `split`, the rest as a second layer. The value is the attribute
+/// `attribute`, or the height z without one. A point without a value (not a
+/// number) is not in the range.
+pub fn filter_values(name: &str, cloud: &PointCloud, attribute: Option<&str>, lo: f64, hi: f64, split: bool) -> OpResult {
+    use rayon::prelude::*;
+    if !(lo <= hi) {
+        return Err(format!("the range must run from a lower to a higher value; got {lo} to {hi}"));
+    }
+    let what = attribute.unwrap_or("z");
+    let mask: Vec<bool> = match attribute {
+        Some(a) => {
+            let values = cloud.attr(a).ok_or_else(|| format!("{name} has no attribute {a}"))?;
+            (0..cloud.len()).into_par_iter().map(|i| values.get_f64(i)).map(|v| v >= lo && v <= hi).collect()
+        }
+        None => cloud.xyz.par_iter().map(|p| p[2] >= lo && p[2] <= hi).collect(),
+    };
+    let inside = cloud.filter(&mask);
+    let label = format!("{what} {} to {}", short_number(lo), short_number(hi));
+    let note = format!("{name}: {what} from {lo} to {hi} holds {} of {} points", count(inside.len()), count(cloud.len()));
+    let kept = Outcome::Layer { name: format!("{name} ({label})"), path: None, cloud: inside, note: note.clone() };
+    if !split {
+        return Ok(kept);
+    }
+    let rest = cloud.filter(&mask.iter().map(|m| !m).collect::<Vec<_>>());
+    Ok(Outcome::Many(vec![Outcome::Layer { name: format!("{name} (not {label})"), path: None, cloud: rest, note: String::new() }, kept]))
+}
+
+/// A number as a layer's name takes it: to four significant figures.
+fn short_number(v: f64) -> String {
+    let digits = (3 - v.abs().max(1e-300).log10().floor() as i32).clamp(0, 6) as usize;
+    let text = format!("{v:.digits$}");
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
 }
 
 /// Keep the points an attribute expression holds for, e.g. `height > 2 & classification != 2`.
@@ -413,6 +453,30 @@ mod tests {
         let outside = points(crop_box("plot", &cloud, [1.5, 1.5, -1.0], [4.5, 3.5, 1.0], true));
         assert_eq!(outside.len(), 200 - 6);
         assert!(crop_box("plot", &cloud, [2.0, 0.0, 0.0], [1.0, 1.0, 1.0], false).is_err());
+    }
+
+    #[test]
+    fn a_range_of_values_makes_a_layer_or_splits_one() {
+        let mut cloud = lattice();
+        let n = cloud.len();
+        cloud.set_attr("height", Attr::F64((0..n).map(|i| if i == 0 { f64::NAN } else { i as f64 }).collect())).unwrap();
+        // The ends of the range are in it; what has no value is not.
+        let kept = points(filter_values("plot", &cloud, Some("height"), 10.0, 19.0, false));
+        assert_eq!(kept, cloud.xyz[10..=19].to_vec());
+        let Outcome::Many(layers) = filter_values("plot", &cloud, Some("height"), 10.0, 19.0, true).unwrap() else { panic!("a split is two layers") };
+        let [Outcome::Layer { name: rest_name, cloud: rest, .. }, Outcome::Layer { name, cloud: inside, .. }] = layers.as_slice() else { panic!("two layers") };
+        assert_eq!((name.as_str(), rest_name.as_str()), ("plot (height 10 to 19)", "plot (not height 10 to 19)"));
+        assert_eq!((inside.len(), rest.len()), (10, n - 10));
+        assert!(rest.attr("height").unwrap().get_f64(0).is_nan(), "the point without a value goes with the rest");
+        // Without an attribute the value is the height z.
+        let z: Vec<f64> = cloud.xyz.iter().map(|p| p[2]).collect();
+        let (lo, hi) = (z.iter().copied().fold(f64::INFINITY, f64::min), z.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        assert_eq!(points(filter_values("plot", &cloud, None, lo, hi, false)).len(), n);
+        assert_eq!(points(filter_values("plot", &cloud, None, lo, lo, false)).len(), z.iter().filter(|&&v| v == lo).count());
+        assert!(filter_values("plot", &cloud, Some("height"), 5.0, 1.0, false).is_err());
+        assert!(filter_values("plot", &cloud, Some("height"), f64::NAN, 1.0, false).is_err());
+        assert!(filter_values("plot", &cloud, Some("missing"), 0.0, 1.0, false).is_err());
+        assert_eq!((short_number(0.1 + 0.2), short_number(12.0), short_number(-1234.5678), short_number(0.000123456)), ("0.3".to_string(), "12".to_string(), "-1235".to_string(), "0.000123".to_string()));
     }
 
     #[test]

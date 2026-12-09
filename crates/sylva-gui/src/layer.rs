@@ -40,6 +40,64 @@ pub struct Style {
     /// Treat the values as labels, each with its own colour.
     pub labels: bool,
     pub solid: [u8; 3],
+    /// Draw only the points whose value lies in this range, ends included;
+    /// a point without a value is then not drawn. None draws them all.
+    pub show: Option<(f64, f64)>,
+}
+
+/// How the values a layer is coloured by are spread: counts in equal bins
+/// from the lowest value to the highest, over every point of the cloud.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Histogram {
+    pub lo: f64,
+    pub hi: f64,
+    pub counts: Vec<u64>,
+    /// Points without a value (not a number).
+    pub missing: u64,
+}
+
+impl Histogram {
+    /// Bins of a histogram.
+    pub const BINS: usize = 256;
+
+    /// The histogram of `n` values; None when none of them is a number.
+    pub fn of(n: usize, value: impl Fn(usize) -> f64 + Sync) -> Option<Histogram> {
+        let (lo, hi, missing) = (0..n)
+            .into_par_iter()
+            .fold(|| (f64::INFINITY, f64::NEG_INFINITY, 0u64), |(lo, hi, missing), i| {
+                let v = value(i);
+                if v.is_finite() {
+                    (lo.min(v), hi.max(v), missing)
+                } else {
+                    (lo, hi, missing + 1)
+                }
+            })
+            .reduce(|| (f64::INFINITY, f64::NEG_INFINITY, 0), |a, b| (a.0.min(b.0), a.1.max(b.1), a.2 + b.2));
+        if lo > hi {
+            return None;
+        }
+        let scale = if hi > lo { Self::BINS as f64 / (hi - lo) } else { 0.0 };
+        let counts = (0..n)
+            .into_par_iter()
+            .fold(|| vec![0u64; Self::BINS], |mut counts, i| {
+                let v = value(i);
+                if v.is_finite() {
+                    counts[(((v - lo) * scale) as usize).min(Self::BINS - 1)] += 1;
+                }
+                counts
+            })
+            .reduce(|| vec![0u64; Self::BINS], |mut a, b| {
+                a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
+                a
+            });
+        Some(Histogram { lo, hi, counts, missing })
+    }
+
+    /// The values at the two ends of a bin.
+    pub fn bin(&self, k: usize) -> (f64, f64) {
+        let width = (self.hi - self.lo) / Self::BINS as f64;
+        (self.lo + k as f64 * width, self.lo + (k + 1) as f64 * width)
+    }
 }
 
 /// Attributes that hold labels rather than measurements.
@@ -208,6 +266,9 @@ pub struct Layer {
     pub labels_edited: bool,
     /// The layer holds results that are in no file: attributes computed or labels edited since it was read or saved.
     pub unsaved: bool,
+    /// The spread of the values the layer is coloured by, with what it was
+    /// taken from; dropped when the values change.
+    histogram: Option<(Source, Option<Histogram>)>,
 }
 
 /// `budget` of the indices `0..n` in random order (all of them if `n <= budget`).
@@ -240,7 +301,7 @@ impl Layer {
             path,
             cloud,
             visible: true,
-            style: Style { source: Source::Elevation, ramp: Ramp::Viridis, min: 0.0, max: 1.0, auto_range: true, labels: false, solid: [200, 200, 200] },
+            style: Style { source: Source::Elevation, ramp: Ramp::Viridis, min: 0.0, max: 1.0, auto_range: true, labels: false, solid: [200, 200, 200], show: None },
             bounds,
             order,
             gpu: None,
@@ -274,6 +335,7 @@ impl Layer {
             history: Default::default(),
             labels_edited: false,
             unsaved: false,
+            histogram: None,
         };
         layer.style.source = layer.default_source();
         layer
@@ -301,8 +363,50 @@ impl Layer {
             _ => Ramp::Viridis,
         };
         self.style.auto_range = true;
+        // A range of one attribute means nothing for another.
+        self.style.show = None;
         self.style.source = source;
         self.colours_stale = true;
+    }
+
+    /// The value the layer is coloured by at a point; None when it is
+    /// coloured by no single value (one colour, or red, green and blue).
+    pub fn value(&self, i: usize) -> Option<f64> {
+        match &self.style.source {
+            Source::Elevation => Some(self.cloud.xyz[i][2]),
+            Source::Attr(name) => self.cloud.attr(name).map(|a| a.get_f64(i)),
+            Source::Solid | Source::Rgb => None,
+        }
+    }
+
+    /// Whether the range of values on show leaves a point out.
+    pub fn hidden_by_range(&self, i: usize) -> bool {
+        match (self.style.show, self.value(i)) {
+            (Some((lo, hi)), Some(v)) => !(v >= lo && v <= hi),
+            _ => false,
+        }
+    }
+
+    /// The spread of the values the layer is coloured by, over all its
+    /// points; None when it is coloured by no single value or none of the
+    /// values is a number. It is counted once and kept until the values or
+    /// what the layer is coloured by change.
+    pub fn histogram(&mut self) -> Option<&Histogram> {
+        if self.histogram.as_ref().is_none_or(|(source, _)| *source != self.style.source) {
+            let cloud = &self.cloud;
+            let made = match &self.style.source {
+                Source::Elevation => Histogram::of(cloud.len(), |i| cloud.xyz[i][2]),
+                Source::Attr(name) => cloud.attr(name).and_then(|a| Histogram::of(a.len(), |i| a.get_f64(i))),
+                Source::Solid | Source::Rgb => None,
+            };
+            self.histogram = Some((self.style.source.clone(), made));
+        }
+        self.histogram.as_ref().and_then(|(_, h)| h.as_ref())
+    }
+
+    /// The values of the points changed: their spread is counted again when next asked for.
+    pub fn values_changed(&mut self) {
+        self.histogram = None;
     }
 
     /// The source still exists after the cloud changed; fall back if not.
@@ -395,6 +499,7 @@ impl Layer {
     /// attribute as 32-bit integers, made so (or made, all zero) if it is
     /// not. 0 is no tree and -1 noise; other negative values count as no tree.
     pub fn labels_mut(&mut self) -> &mut Vec<i32> {
+        self.histogram = None;
         let cloud = Arc::make_mut(&mut self.cloud);
         if !matches!(cloud.attrs.get("tree_id"), Some(Attr::I32(_))) {
             let labels: Vec<i32> = match cloud.attrs.get("tree_id") {
@@ -442,10 +547,16 @@ impl Layer {
                     },
                     _ => Box::new(|i| cloud.xyz[i][2]),
                 };
+                // A point outside the range on show is given a transparent colour, which hides it.
+                let show = self.style.show;
+                let seen = move |v: f64, c: [u8; 3]| match show {
+                    Some((lo, hi)) if !(v >= lo && v <= hi) => [0, 0, 0, 0],
+                    _ => [c[0], c[1], c[2], 255],
+                };
                 if self.style.labels {
                     return order.par_iter().map(|&i| {
                         let v = value(i as usize);
-                        rgba(if v.is_finite() { colour::label(v as i64) } else { colour::NO_VALUE })
+                        seen(v, if v.is_finite() { colour::label(v as i64) } else { colour::NO_VALUE })
                     }).collect();
                 }
                 if self.style.auto_range {
@@ -461,7 +572,7 @@ impl Layer {
                 let span = if hi > lo { hi - lo } else { 1.0 };
                 order.par_iter().map(|&i| {
                     let v = value(i as usize);
-                    rgba(if v.is_finite() { ramp.sample((v - lo) / span) } else { colour::NO_VALUE })
+                    seen(v, if v.is_finite() { ramp.sample((v - lo) / span) } else { colour::NO_VALUE })
                 }).collect()
             }
         }
@@ -895,6 +1006,53 @@ mod tests {
 
     fn layer(cloud: PointCloud) -> Layer {
         Layer::new(1, "t".into(), None, Arc::new(cloud), 1_000_000)
+    }
+
+    #[test]
+    fn the_spread_of_the_values_is_counted_and_a_range_hides_the_rest() {
+        // Heights 0, 1, ... 9 m, each a hundred times, and an attribute with a few values missing.
+        let xyz: Vec<[f64; 3]> = (0..1000).map(|i| [i as f64 * 0.01, 0.0, (i % 10) as f64]).collect();
+        let mut cloud = PointCloud::new(xyz);
+        cloud.set_attr("reflectance", Attr::F32((0..1000).map(|i| if i % 250 == 0 { f32::NAN } else { -20.0 + 0.02 * i as f32 }).collect())).unwrap();
+        let mut l = layer(cloud);
+        l.set_source(Source::Elevation);
+        let h = l.histogram().cloned().expect("heights have a spread");
+        assert_eq!((h.lo, h.hi, h.missing, h.counts.len()), (0.0, 9.0, 0, Histogram::BINS));
+        assert_eq!(h.counts.iter().sum::<u64>(), 1000);
+        // Ten values a hundred times each: ten bins hold everything, the lowest value in the first and the highest in the last.
+        assert_eq!((h.counts[0], h.counts[Histogram::BINS - 1], h.counts.iter().filter(|&&n| n > 0).count()), (100, 100, 10));
+        assert_eq!(h.bin(0).0, 0.0);
+        assert!((h.bin(Histogram::BINS - 1).1 - 9.0).abs() < 1e-12);
+
+        // A range on show: the points outside it are drawn transparent, which hides them, and are not to be picked.
+        l.style.show = Some((2.0, 4.0));
+        let colours = l.colours();
+        for (c, &i) in colours.iter().zip(&l.order) {
+            let z = l.cloud.xyz[i as usize][2];
+            assert_eq!(c[3] == 255, (2.0..=4.0).contains(&z), "z = {z}");
+            assert_eq!(l.hidden_by_range(i as usize), !(2.0..=4.0).contains(&z));
+        }
+        assert_eq!(colours.iter().filter(|c| c[3] == 255).count(), 300);
+
+        // Another attribute: counted afresh, without the range of the last; what has no value is counted apart and hidden by any range.
+        l.set_source(Source::Attr("reflectance".into()));
+        assert!(l.style.show.is_none());
+        let h = l.histogram().cloned().unwrap();
+        assert_eq!((h.missing, h.counts.iter().sum::<u64>()), (4, 996));
+        assert!((h.lo + 19.98).abs() < 1e-5 && (h.hi + 0.02).abs() < 1e-5, "{} to {}", h.lo, h.hi);
+        l.style.show = Some((h.lo, h.hi));
+        assert!(l.hidden_by_range(0) && !l.hidden_by_range(1));
+        assert_eq!(l.colours().iter().filter(|c| c[3] == 0).count(), 4);
+        // New values are counted again.
+        l.values_changed();
+        assert!(l.histogram().is_some());
+        // One colour for the layer, or its own colours: there is no value to spread.
+        l.set_source(Source::Solid);
+        assert!(l.histogram().is_none() && l.value(0).is_none() && !l.hidden_by_range(0));
+        assert!(Histogram::of(3, |_| f64::NAN).is_none());
+        // Every value the same: one bin holds them all.
+        let flat = Histogram::of(5, |_| 2.5).unwrap();
+        assert_eq!((flat.lo, flat.hi, flat.counts[0]), (2.5, 2.5, 5));
     }
 
     #[test]
