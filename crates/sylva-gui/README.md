@@ -100,6 +100,8 @@ Steps run off the interface thread, one after another.
 
 Clouds larger than the display budget (20 million points a layer by default)
 are thinned at random for display only: processing always uses every point.
+While the view moves, fewer points are drawn, as many as the graphics card
+draws in good time; the whole cloud returns when the view rests.
 
 ## Controls
 

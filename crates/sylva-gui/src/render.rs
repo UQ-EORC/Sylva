@@ -132,6 +132,7 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     point_pipeline: wgpu::RenderPipeline,
+    dot_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
     edl_pipeline: wgpu::RenderPipeline,
@@ -228,6 +229,18 @@ impl Renderer {
             wgpu::PrimitiveTopology::TriangleStrip,
             true,
         );
+        let dot_pipeline = pipeline(
+            "sylva dots",
+            &scene_layout,
+            "vs_dot",
+            "fs_point",
+            &[
+                Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pos_attr }),
+                Some(wgpu::VertexBufferLayout { array_stride: 4, step_mode: wgpu::VertexStepMode::Vertex, attributes: &col_attr }),
+            ],
+            wgpu::PrimitiveTopology::PointList,
+            true,
+        );
         let line_pipeline = pipeline(
             "sylva lines",
             &scene_layout,
@@ -247,7 +260,7 @@ impl Renderer {
             true,
         );
         let edl_pipeline = pipeline("sylva edl", &screen_layout, "vs_screen", "fs_edl", &[], wgpu::PrimitiveTopology::TriangleList, false);
-        Renderer { device, queue, point_pipeline, line_pipeline, mesh_pipeline, edl_pipeline, uniform_buf, uniform_bind, edl_layout, targets: None }
+        Renderer { device, queue, point_pipeline, dot_pipeline, line_pipeline, mesh_pipeline, edl_pipeline, uniform_buf, uniform_bind, edl_layout, targets: None }
     }
 
     /// A renderer with no window, on whichever adapter the system offers.
@@ -396,7 +409,9 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.uniform_bind, &[]);
-            pass.set_pipeline(&self.point_pipeline);
+            // Points of one pixel are drawn as such, at a vertex each where a square takes four.
+            let dots = scene.point_size < 1.5;
+            pass.set_pipeline(if dots { &self.dot_pipeline } else { &self.point_pipeline });
             for (cloud, fraction) in &scene.clouds {
                 for chunk in &cloud.chunks {
                     let n = ((chunk.n as f64 * fraction.clamp(0.0, 1.0) as f64).ceil() as u32).min(chunk.n);
@@ -405,7 +420,11 @@ impl Renderer {
                     }
                     pass.set_vertex_buffer(0, chunk.pos.slice(..));
                     pass.set_vertex_buffer(1, chunk.col.slice(..));
-                    pass.draw(0..4, 0..n);
+                    if dots {
+                        pass.draw(0..n, 0..1);
+                    } else {
+                        pass.draw(0..4, 0..n);
+                    }
                 }
             }
             pass.set_pipeline(&self.mesh_pipeline);
@@ -436,6 +455,12 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
+    }
+
+    /// Wait until the frames sent so far are drawn, at most `limit`; true if they were.
+    /// A frame is otherwise drawn in the background, so that its cost cannot be timed.
+    pub fn finish(&self, limit: std::time::Duration) -> bool {
+        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(limit) }).is_ok()
     }
 
     /// The last frame as tightly packed RGBA rows, top row first.
@@ -470,4 +495,40 @@ pub fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::
         out.extend_from_slice(&data[start..start + 4 * w as usize]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::camera::Camera;
+
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn frame_time() {
+        let mut r = Renderer::headless().unwrap();
+        let n = 20_000_000usize;
+        let mut s = 1u64;
+        let mut rnd = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let pos: Vec<[f32; 3]> = (0..n).map(|_| [rnd() * 60.0 - 30.0, rnd() * 60.0 - 30.0, rnd() * rnd() * 30.0]).collect();
+        let col = vec![[200u8, 180, 90, 255]; n];
+        let cloud = r.upload_cloud(&pos, &col);
+        r.resize([1400, 900]);
+        let mut cam = Camera::default();
+        cam.fit([-30.0, -30.0, 0.0], [30.0, 30.0, 30.0]);
+        for size in [1.0f32, 2.0, 4.0] {
+            for m in [1_000_000usize, 4_000_000, 20_000_000] {
+                let mut t = Vec::new();
+                for _ in 0..4 {
+                    let t0 = std::time::Instant::now();
+                    r.render(&Scene { view: cam.view(1400.0 / 900.0), span: cam.span(), point_size: size, edl_strength: 1.0, edl_radius: 1.0, background: [0.1; 3], clouds: vec![(&cloud, m as f32 / n as f32)], lines: vec![], meshes: vec![], section: None });
+                    assert!(r.finish(std::time::Duration::from_secs(10)));
+                    t.push(t0.elapsed().as_secs_f64() * 1e3);
+                }
+                eprintln!("size {size} points {m}: {:.0} ms", t[1..].iter().cloned().fold(f64::MAX, f64::min));
+            }
+        }
+    }
 }

@@ -264,6 +264,14 @@ A cloud larger than the display budget (20 million points a layer by
 default, set under *Display*) is thinned at random for display only:
 processing always uses every point.
 
+While the view turns, pans or zooms, fewer points are drawn, and the whole
+cloud returns a fifth of a second after the view comes to rest. How many are
+drawn while moving is set from the time the frames take on the graphics card
+of the machine, so that the motion stays smooth: several million on a
+discrete card, one to two million on integrated graphics, and never fewer
+than 250 000. Points one pixel across (set under *Display*) are the
+cheapest to draw.
+
 ### Cropping to an outline over the view
 
 Under *Crop and filter*, beside the crop to a circle, *Outline over the

@@ -86,6 +86,21 @@ fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @locati
     return out;
 }
 
+// A point as a single pixel: one vertex a point, where the square takes four.
+@vertex
+fn vs_dot(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> PointOut {
+    var out: PointOut;
+    let clip = u.view_proj * vec4<f32>(pos, 1.0);
+    out.position = clip;
+    out.color = color;
+    out.corner = vec2<f32>(0.0, 0.0);
+    out.depth = view_depth(clip);
+    if outside_section(pos) > 0.5 {
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    return out;
+}
+
 @fragment
 fn fs_point(in: PointOut) -> SceneOut {
     // A transparent colour marks a point as hidden.

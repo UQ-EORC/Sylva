@@ -56,8 +56,47 @@ mod filter;
 #[path = "histogram.rs"]
 mod histogram;
 
-/// Points drawn while the camera moves; the full cloud follows when it rests.
-const MOVING_POINTS: usize = 4_000_000;
+/// How long the camera must be still before the whole cloud is drawn again.
+const REST: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How many points are drawn while the camera moves, set from how long the
+/// frames take on this machine; the whole cloud follows when the camera rests.
+struct Pace {
+    points: usize,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace { points: 2_000_000 }
+    }
+}
+
+impl Pace {
+    /// Time allowed to draw a moving frame (s): what is left of a sixtieth of a second for the interface.
+    const TARGET: f64 = 0.012;
+    /// Never thinned below this many points.
+    const MIN: usize = 250_000;
+
+    /// The share of `shown` points to draw while moving.
+    fn fraction(&self, shown: usize) -> f32 {
+        if shown > self.points { self.points as f32 / shown as f32 } else { 1.0 }
+    }
+
+    /// A moving frame of `drawn` points took `seconds`; `thinned` if they were not all the points there are.
+    fn timed(&mut self, drawn: usize, thinned: bool, seconds: f64) {
+        let ratio = (Self::TARGET / seconds.max(1e-6)).clamp(0.5, 1.25);
+        let want = drawn as f64 * ratio;
+        let points = if thinned {
+            // Half way there, so that one odd frame does not swing it.
+            0.5 * (self.points as f64 + want)
+        } else if ratio < 1.0 {
+            want
+        } else {
+            return;
+        };
+        self.points = (points as usize).clamp(Self::MIN, 200_000_000);
+    }
+}
 
 /// Parameters of the processing tools, as the panels hold them.
 struct Params {
@@ -245,7 +284,8 @@ struct Drawn {
     settings: Settings,
     section: Option<crate::shapes::Section>,
     size: [u32; 2],
-    fraction: f32,
+    /// Drawn with a share of the points, as the camera was moving.
+    thinned: bool,
     visible: Vec<(u64, bool)>,
 }
 
@@ -256,6 +296,11 @@ pub struct App {
     egui_renderer: Arc<RwLock<egui_wgpu::Renderer>>,
     texture: Option<(egui::TextureId, [u32; 2])>,
     drawn: Option<Drawn>,
+    pace: Pace,
+    /// When the camera last moved, until it has rested.
+    moved: Option<std::time::Instant>,
+    /// The last frame was drawn while moving.
+    paced: bool,
     selected: Option<u64>,
     pick: Option<Pick>,
     /// The tools of the view: the one in hand and what it has under way.
@@ -381,6 +426,9 @@ impl App {
             egui_renderer,
             texture: None,
             drawn: None,
+            pace: Pace::default(),
+            moved: None,
+            paced: false,
             selected: None,
             pick: None,
             tools: Default::default(),
@@ -1843,19 +1891,38 @@ impl App {
 
         // Draw the scene if anything it depends on changed.
         let shown: usize = self.viewer.layers.iter().filter(|l| l.visible && l.show_points).map(|l| l.order.len()).sum();
-        let moving = self.drawn.as_ref().is_some_and(|d| d.camera != self.viewer.camera) || response.dragged();
+        if self.drawn.as_ref().is_some_and(|d| d.camera != self.viewer.camera) || response.dragged() {
+            self.moved = Some(std::time::Instant::now());
+        }
+        // Moving until the camera has been still a moment: the whole cloud is
+        // not drawn between two turns of the wheel.
+        let resting = self.moved.map(|t| REST.saturating_sub(t.elapsed()));
+        let moving = resting.is_some_and(|left| !left.is_zero());
+        if !moving {
+            self.moved = None;
+        }
         // While the segmentation is edited every point stays in view as the camera moves: a tree is
         // judged by its thin parts, and a lasso is drawn round what is seen.
-        let fraction = if moving && !editing && shown > MOVING_POINTS { MOVING_POINTS as f32 / shown as f32 } else { 1.0 };
+        let fraction = if moving && !editing { self.pace.fraction(shown) } else { 1.0 };
         let stale = self.viewer.sync();
-        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), section: self.viewer.section, size, fraction, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| (l.id, l.show_points)).collect() };
+        let now = Drawn { camera: self.viewer.camera.clone(), settings: self.viewer.settings.clone(), section: self.viewer.section, size, thinned: fraction < 1.0, visible: self.viewer.layers.iter().filter(|l| l.visible).map(|l| (l.id, l.show_points)).collect() };
         if stale || self.drawn.as_ref() != Some(&now) {
+            let start = std::time::Instant::now();
             self.viewer.draw(size, fraction);
-            self.drawn = Some(now);
-            if fraction < 1.0 {
-                // Thinned while moving: come back for the whole cloud.
-                ui.ctx().request_repaint();
+            if moving && shown > Pace::MIN {
+                // Wait for the frame, to know what it cost. The first after a
+                // rest is not counted: the whole cloud may still be drawing.
+                let done = self.viewer.renderer.as_ref().is_some_and(|r| r.finish(std::time::Duration::from_millis(250)));
+                if done && self.paced {
+                    self.pace.timed((fraction as f64 * shown as f64) as usize, fraction < 1.0, start.elapsed().as_secs_f64());
+                }
             }
+            self.paced = moving;
+            self.drawn = Some(now);
+        }
+        if let Some(left) = resting.filter(|_| moving) {
+            // Come back for the whole cloud.
+            ui.ctx().request_repaint_after(left + std::time::Duration::from_millis(5));
         }
         if let Some(renderer) = &self.viewer.renderer {
             if let Some(output) = renderer.output() {
@@ -2203,6 +2270,34 @@ mod tests {
     pub(super) fn click(at: Pos2) -> Vec<egui::Event> {
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         vec![egui::Event::PointerMoved(at), button(true), button(false)]
+    }
+
+    /// The points drawn while moving follow the time the frames take.
+    #[test]
+    fn the_moving_points_follow_the_frame_time() {
+        let mut pace = Pace::default();
+        assert_eq!(pace.fraction(100_000), 1.0, "a small cloud is drawn whole");
+        // Frames at four times the time allowed: fewer points, though never below the floor.
+        for _ in 0..40 {
+            let drawn = pace.points.min(20_000_000);
+            pace.timed(drawn, true, 4.0 * Pace::TARGET);
+        }
+        assert_eq!(pace.points, Pace::MIN);
+        assert!(pace.fraction(20_000_000) < 0.02);
+        // Quick frames: more points, up to the whole cloud.
+        for _ in 0..60 {
+            let drawn = pace.points.min(20_000_000);
+            pace.timed(drawn, drawn < 20_000_000, 0.25 * Pace::TARGET);
+        }
+        assert_eq!(pace.fraction(20_000_000), 1.0);
+        // A cloud drawn whole and too slowly is thinned from then on.
+        let mut pace = Pace::default();
+        pace.timed(1_500_000, false, 2.0 * Pace::TARGET);
+        assert!(pace.fraction(1_500_000) < 0.6);
+        // One drawn whole in good time changes nothing.
+        let before = pace.points;
+        pace.timed(500_000, false, 0.1 * Pace::TARGET);
+        assert_eq!(pace.points, before);
     }
 
     /// The crop shapes placed with the pointer: corners clicked into a
