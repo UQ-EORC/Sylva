@@ -50,6 +50,7 @@ nav:
       - Scan quality: guide/quality.md
       - Synthetic data: guide/synthetic.md
       - Command line: guide/cli.md
+      - Desktop viewer: guide/gui.md
       - Operational use: guide/operational.md
   - Examples:
       - Overview: examples/index.md

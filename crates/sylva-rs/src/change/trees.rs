@@ -670,6 +670,7 @@ pub fn measure_trees(points: &[Point], heights: &[f64], labels: &[i64], trees: &
     }
     let mut groups: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, &l) in labels.iter().enumerate() {
+        crate::util::progress::check_every(i);
         if l >= 0 && heights[i].is_finite() {
             groups.entry(l).or_default().push(i);
         }
@@ -682,6 +683,7 @@ pub fn measure_trees(points: &[Point], heights: &[f64], labels: &[i64], trees: &
     let mut loose: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     if p.top_radius > 0.0 {
         for (i, &l) in labels.iter().enumerate() {
+            crate::util::progress::check_every(i);
             if l < 0 && heights[i].is_finite() {
                 loose.entry(((points[i][0] / cell).floor() as i64, (points[i][1] / cell).floor() as i64)).or_default().push(i);
             }
@@ -690,6 +692,7 @@ pub fn measure_trees(points: &[Point], heights: &[f64], labels: &[i64], trees: &
     Ok(trees
         .par_iter()
         .map(|&(id, cx, cy)| {
+            crate::util::progress::check();
             let idx = groups.get(&id).unwrap_or(&empty);
             let half = p.slice_thickness / 2.0;
             // The search radius of this tree, widened for a stem that the

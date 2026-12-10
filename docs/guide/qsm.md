@@ -371,6 +371,14 @@ tree's own points between 0.5 and 1.5 m. Trees with fewer than `min_points`
 points, and trees whose fit fails, land in `plot.skipped` with the reason
 rather than stopping the run.
 
+The same DBH is a ceiling on the radius of every cylinder of the tree:
+`max_radius_dbh=0.6` (the default) lowers `max_radius` to 0.6 times the DBH,
+since circles fitted around foliage otherwise grow to `max_radius` (1 m). On a
+savanna tile where stems had been found in low vegetation, 37 of 80 models
+held cylinders over 0.3 m in radius without it and 8 with it, and the volume
+fell from 332 to 48 m³. A tree whose DBH was measured too small is thinned
+with it, so check the stems first; `max_radius_dbh=0` removes the ceiling.
+
 **Foliage around the bole.** Epicormic regrowth after fire sheathes a stem in
 leaves a metre wide, and the QSM fits its circles to the foliage rather than
 the bark, while the stem detector's DBH stays on the bark.

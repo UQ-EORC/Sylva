@@ -329,6 +329,7 @@ impl Graph<'_> {
         let mut error = self.huber_error(subset, poses);
         let mut improvement = 0.0;
         for iteration in 0..max_iterations {
+            crate::util::progress::check();
             let mut h = DMatrix::zeros(dim, dim);
             let mut b = DVector::zeros(dim);
             for &k in subset {

@@ -270,11 +270,14 @@ def test_stem_radius_cap_sees_through_foliage_around_the_bole():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         plain = qsm.build_plot(cloud, labels, stems, wood=False, voxel_size=0.01)
-        free = qsm.build_plot(cloud, labels, stems, wood=False, voxel_size=0.01, min_snr=0.0)
-        capped = qsm.build_plot(cloud, labels, stems, wood=False, voxel_size=0.01, min_snr=0.0, stem_radius_cap=1.5)
+        # The limit on every radius by the field DBH is put aside here: it would hold the model by itself.
+        free = qsm.build_plot(cloud, labels, stems, wood=False, voxel_size=0.01, min_snr=0.0, max_radius_dbh=0.0)
+        capped = qsm.build_plot(cloud, labels, stems, wood=False, voxel_size=0.01, min_snr=0.0, max_radius_dbh=0.0, stem_radius_cap=1.5)
+        limited = qsm.build_plot(cloud, labels, stems, wood=False, voxel_size=0.01, min_snr=0.0)
     assert plain.models[1].dbh == pytest.approx(0.30, abs=0.02)
     assert plain.volume(1) == pytest.approx(true_volume, rel=0.1)
     assert free.models[1].dbh > 0.35 and free.volume(1) > 1.15 * true_volume
+    assert limited.models[1].dbh < 0.35
     assert capped.models[1].dbh == pytest.approx(0.30, abs=0.03)
     assert capped.volume(1) == pytest.approx(true_volume, rel=0.1)
     with pytest.raises(TypeError):
@@ -620,7 +623,7 @@ def test_build_plot_anchors_each_model_on_its_stem_dbh():
     tree = synthetic.tree(seed=5)
     labels = np.zeros(len(tree), np.int64)
     stem = trees.Tree(tree_id=0, x=0.0, y=0.0, dbh=0.24, height=float(tree.xyz[:, 2].max()))
-    plot = qsm.build_plot(tree, labels, [stem], voxel_size=0.0, wood=False)
+    plot = qsm.build_plot(tree, labels, [stem], voxel_size=0.0, wood=False, max_radius_dbh=0.0)
     alone = qsm.build_qsm(tree, base_xy=(0.0, 0.0), base_radius=0.12)
     np.testing.assert_allclose(plot.models[0].cylinders, alone.cylinders)
 

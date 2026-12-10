@@ -262,6 +262,7 @@ pub fn from_shots(shots: &Shots, geometry: HemiGeometry, echo_heights: Option<&[
     let mut img = HemiImage::new(geometry);
     let size = geometry.size;
     for s in 0..shots.n_shots() {
+        crate::util::progress::check_every(s);
         let Some((row, col)) = geometry.pixel(&shots.direction[s]) else { continue };
         let p = row * size + col;
         img.shots[p] += 1;
@@ -298,6 +299,7 @@ pub fn from_points(points: &[Point], origin: Point, geometry: HemiGeometry, foot
     let size = geometry.size;
     let c = geometry.radius_px();
     for (i, p) in points.iter().enumerate() {
+        crate::util::progress::check_every(i);
         let d = sub(p, &origin);
         let r = norm(&d);
         if !(r > 0.0) || max_range.is_some_and(|m| r > m) {

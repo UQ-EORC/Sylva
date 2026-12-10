@@ -104,6 +104,7 @@ pub fn ordered_map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + S
     if workers <= 1 || n <= 1 {
         let mut out = Vec::with_capacity(n);
         for k in 0..n {
+            crate::util::progress::check();
             let v = f(k);
             done(k, &v);
             out.push(v);
@@ -126,6 +127,7 @@ pub fn ordered_map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + S
         if k >= n {
             break;
         }
+        crate::util::progress::check();
         let v = f(k);
         *slots[k].lock().expect("slot") = Some(v);
         // Holding `emitted` is what keeps `done` single-file and in order: the
@@ -148,11 +150,18 @@ pub fn ordered_map<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + S
     // Scoped threads may borrow what is around them (`slots`, `f`, `done`)
     // because the scope cannot end until they have all finished, which is what
     // lets this function hand out references rather than copies.
-    std::thread::scope(|s| {
-        for _ in 0..workers.min(n) {
-            s.spawn(run);
-        }
+    // A thread that unwinds takes the scope with it under a message of the
+    // scope's own, so each is joined here and what it unwound with is passed
+    // on: a cancellation ([`crate::util::progress::Cancelled`]) first, since
+    // the others then failed only for want of its result.
+    let mut unwound: Vec<Box<dyn std::any::Any + Send>> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..workers.min(n)).map(|_| s.spawn(run)).collect();
+        threads.into_iter().filter_map(|t| t.join().err()).collect()
     });
+    if !unwound.is_empty() {
+        let first = unwound.iter().position(|p| p.is::<crate::util::progress::Cancelled>()).unwrap_or(0);
+        std::panic::resume_unwind(unwound.swap_remove(first));
+    }
     // The threads are done, so the locks can be dropped and the values taken
     // out: `into_inner` consumes each `Mutex`, and every slot is filled because
     // every index was claimed exactly once.
@@ -199,6 +208,29 @@ mod tests {
         struct Stop;
         let caught = std::panic::catch_unwind(|| relay_ticking(|_| -> u8 { std::panic::resume_unwind(Box::new(Stop)) }, std::time::Duration::from_millis(5), |_| {})).unwrap_err();
         assert!(caught.is::<Stop>());
+    }
+
+    #[test]
+    fn a_cancelled_item_unwinds_the_whole_map_with_its_own_payload() {
+        use crate::util::progress::Cancelled;
+        // Item 3 unwinds as cancelled work does; another fails outright. What
+        // comes out is the cancellation, on one thread or several.
+        for workers in [1, 4] {
+            let caught = std::panic::catch_unwind(|| {
+                ordered_map(8, workers, |k| -> usize {
+                    match k {
+                        3 => std::panic::resume_unwind(Box::new(Cancelled)),
+                        6 if workers > 1 => std::panic::resume_unwind(Box::new("an item failed")),
+                        _ => k,
+                    }
+                }, |_, _| {})
+            })
+            .unwrap_err();
+            assert!(caught.is::<Cancelled>(), "{workers} workers");
+        }
+        // With no cancellation among them, the failure itself comes out.
+        let caught = std::panic::catch_unwind(|| ordered_map(4, 2, |k| -> usize { if k == 1 { std::panic::resume_unwind(Box::new(7u8)) } else { k } }, |_, _| {})).unwrap_err();
+        assert_eq!(caught.downcast_ref::<u8>(), Some(&7));
     }
 
     #[test]

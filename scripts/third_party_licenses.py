@@ -4,7 +4,8 @@
 # Free software under the GNU General Public License v3.0 or later;
 # see the LICENSE file. There is no warranty, to the extent permitted by law.
 """Write THIRD_PARTY_LICENSES.md: the licence texts of the Rust crates that
-are compiled into Sylva's binaries (the Python wheel and the `sylva` command).
+are compiled into Sylva's binaries (the Python wheel, the `sylva` command and
+the desktop viewer `sylva-gui`).
 
 Their licences (MIT, Apache-2.0, BSD, ISC, Zlib and similar) require the
 copyright notice and the licence text to accompany a binary distribution.
@@ -25,6 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NAMES = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE|PATENTS)", re.I)
+# Crates whose licence texts are not at the top of their source: the fonts the
+# viewer draws its text with are embedded in the binary, each under the
+# licence beside it.
+ELSEWHERE = {"epaint_default_fonts": "fonts/*.txt"}
 
 
 def main() -> int:
@@ -49,15 +54,17 @@ def main() -> int:
     for p in crates:
         src = Path(p["manifest_path"]).parent
         files = sorted(f for f in src.iterdir() if f.is_file() and NAMES.match(f.name))
+        files += sorted(src.glob(ELSEWHERE[p["name"]])) if p["name"] in ELSEWHERE else []
         if not files:
             missing.append(f"{p['name']} {p['version']} ({p.get('license')})")
         for f in files:
             body = f.read_text(errors="replace").replace("\r\n", "\n").strip()
             key = hashlib.sha256(re.sub(r"\s+", " ", body).encode()).hexdigest()
-            texts.setdefault(key, (body, []))[1].append(f"{p['name']} {p['version']} ({f.name})")
+            texts.setdefault(key, (body, []))[1].append(f"{p['name']} {p['version']} ({f.relative_to(src).as_posix()})")
     out = ["# Licences of the Rust crates compiled into Sylva", "",
-           "Sylva's binaries (the Python wheel's extension module and the `sylva` command)",
-           "are built from the Rust crates listed here, whose licences ask that their",
+           "Sylva's binaries (the Python wheel's extension module, the `sylva` command and",
+           "the desktop viewer `sylva-gui`, which alone uses the windowing and graphics",
+           "crates) are built from the Rust crates listed here, whose licences ask that their",
            "copyright notices and licence texts accompany a binary distribution. Sylva",
            "itself is under the GNU General Public License v3.0 or later (`LICENSE`); code",
            "adapted from other projects is listed in `THIRD_PARTY_NOTICES.md`.", "",

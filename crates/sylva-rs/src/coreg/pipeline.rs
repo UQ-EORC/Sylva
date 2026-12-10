@@ -700,15 +700,21 @@ pub fn prepare_scan(input: &ScanInput, cfg: &CoregConfig, name: &str, reflectors
         let reason = format!("only {} points{}", thousands(points.len() as i64), if cfg.reading.any { " after filtering" } else { "" });
         return Ok(unusable_scan(&name, points.len(), source, start, &reason));
     }
+    // Between the stages of a scan's preparation, each of which is a pass or two over its points.
+    crate::util::progress::check();
     let mut ground = fit_ground(&points, &ground_params(cfg))?;
+    crate::util::progress::check();
     if cfg.ground_min_coverage.is_some() && (source.is_some() || origin.is_some()) {
         if let Some(g) = refit_visible_ground(&points, scanner, cfg)? {
             ground = g;
         }
     }
+    crate::util::progress::check();
     let heights = normalise_f32(&ground, &points);
     let heights64: Vec<f64> = heights.iter().map(|&h| h as f64).collect();
+    crate::util::progress::check();
     let stems = detect_scan_stems(&points, &ground, &heights64, &cfg.stems);
+    crate::util::progress::check();
     let top = cfg.icp_max_height as f32;
     let below: Vec<Point> = points.iter().zip(&heights).filter(|(_, &h)| h <= top).map(|(p, _)| *p).collect();
     let icp_points: Vec<Point> = if cfg.icp_min_planarity > 0.0 {

@@ -253,7 +253,8 @@ fn stem_noise_pass(points: &[Point], heights: &[f64], scan_ids: Option<&[i64]>, 
     // 1 m grid over the points in the height band.
     let band: Vec<usize> = (0..n).filter(|&i| heights[i] >= p.height_min - p.thickness && heights[i] <= p.height_max + p.thickness).collect();
     let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    for &i in &band {
+    for (turn, &i) in band.iter().enumerate() {
+        crate::util::progress::check_every(turn);
         grid.entry((points[i][0].floor() as i64, points[i][1].floor() as i64)).or_default().push(i);
     }
     let search = p.max_radius * 1.5 + 0.2;
@@ -281,6 +282,7 @@ fn stem_noise_pass(points: &[Point], heights: &[f64], scan_ids: Option<&[i64]>, 
             // (point, slice of this stem, residual, outward normal)
             let mut used: Vec<(usize, usize, f64, [f64; 2])> = Vec::new();
             for lvl in 0..n_levels {
+                crate::util::progress::check();
                 let h = p.height_min + lvl as f64 * p.step;
                 let idx: Vec<usize> = cand.iter().copied().filter(|&i| (heights[i] - h).abs() <= 0.5 * p.thickness).collect();
                 if idx.len() < 20 {

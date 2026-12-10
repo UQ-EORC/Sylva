@@ -29,7 +29,12 @@ impl KdTree {
     }
 
     /// `k` nearest points to `p`, as `(index, distance)` sorted by distance.
+    ///
+    /// Every search looks at the cancellation flag first
+    /// ([`crate::util::progress::check`]), so a computation that searches as
+    /// it goes stops at its next search once asked to.
     pub fn knn(&self, p: &Point, k: usize) -> Vec<(usize, f64)> {
+        crate::util::progress::check();
         let Some(k) = NonZeroUsize::new(k) else { return Vec::new() };
         self.tree
             .query(p)
@@ -60,12 +65,14 @@ impl KdTree {
 
     /// Nearest point to `p`.
     pub fn nearest(&self, p: &Point) -> Option<(usize, f64)> {
+        crate::util::progress::check();
         let r = self.tree.query(p).nearest_one::<SquaredEuclidean<f64>>().execute();
         r.distance.is_finite().then(|| (r.item as usize, r.distance.sqrt()))
     }
 
     /// All points within `radius` of `p` (unsorted).
     pub fn within(&self, p: &Point, radius: f64) -> Vec<(usize, f64)> {
+        crate::util::progress::check();
         self.tree
             .query(p)
             .within::<SquaredEuclidean<f64>>(radius * radius)
@@ -102,6 +109,7 @@ pub fn voxel_groups(points: &[Point], origin: &Point, size: f64) -> (Vec<VoxelKe
     let mut keys = Vec::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, p) in points.iter().enumerate() {
+        crate::util::progress::check_every(i);
         let k = voxel_key(p, origin, size);
         let g = *map.entry(k).or_insert_with(|| {
             keys.push(k);
@@ -119,7 +127,10 @@ pub fn voxel_groups(points: &[Point], origin: &Point, size: f64) -> (Vec<VoxelKe
 /// instead of a vector per voxel.
 pub fn first_in_voxel(points: &[Point], idx: impl IntoIterator<Item = usize>, origin: &Point, size: f64) -> Vec<usize> {
     let mut seen: HashSet<VoxelKey> = HashSet::new();
-    idx.into_iter().filter(|&i| seen.insert(voxel_key(&points[i], origin, size))).collect()
+    idx.into_iter().enumerate().filter(|&(n, i)| {
+        crate::util::progress::check_every(n);
+        seen.insert(voxel_key(&points[i], origin, size))
+    }).map(|(_, i)| i).collect()
 }
 
 /// The point with the highest `values` entry in each voxel of a grid with a

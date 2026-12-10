@@ -117,7 +117,8 @@ pub fn csf_ground_mask(points: &[Point], p: &CsfParams) -> Result<Vec<bool>> {
     // beneath it, which is the same as dropping it onto the cloud turned
     // upside down and saves negating every height twice.
     let mut surface = vec![f64::NAN; nrows * ncols];
-    for q in points.iter().filter(|q| finite(q)) {
+    for (turn, q) in points.iter().enumerate().filter(|(_, q)| finite(q)) {
+        crate::util::progress::check_every(turn);
         let c = ((q[0] - xmin) / res) as usize;
         let r = ((q[1] - ymin) / res) as usize;
         let s = &mut surface[idx(r, c)];
@@ -143,6 +144,8 @@ pub fn csf_ground_mask(points: &[Point], p: &CsfParams) -> Result<Vec<bool>> {
     let mut delta = vec![0.0; nrows * ncols];
 
     for _ in 0..p.iterations {
+        // One look at the flag for each step of the simulation.
+        crate::util::progress::check();
         let mut max_move: f64 = 0.0;
         for i in 0..height.len() {
             let nh = if movable[i] { height[i] + (height[i] - prev[i]) * 0.99 + gravity } else { height[i] };
@@ -201,7 +204,9 @@ pub fn csf_ground_mask(points: &[Point], p: &CsfParams) -> Result<Vec<bool>> {
     let cloth = Raster { data: height, nrows, ncols, xmin, ymin, resolution: res };
     Ok(points
         .iter()
-        .map(|q| {
+        .enumerate()
+        .map(|(turn, q)| {
+            crate::util::progress::check_every(turn);
             if !finite(q) {
                 return false;
             }
@@ -274,6 +279,7 @@ pub fn pmf_ground_mask(points: &[Point], p: &PmfParams) -> Result<Vec<bool>> {
     let mut surface = lowest.clone();
     let mut window = 1usize;
     while (2 * window + 1) as f64 * p.cell_size <= p.max_window {
+        crate::util::progress::check();
         let opened = surface.grey_opening(window);
         let threshold = (p.slope * window as f64 * p.cell_size + p.initial_distance).min(p.max_distance);
         for i in 0..surface.data.len() {
@@ -286,7 +292,9 @@ pub fn pmf_ground_mask(points: &[Point], p: &PmfParams) -> Result<Vec<bool>> {
     let thr = p.initial_distance + p.slope * p.cell_size;
     Ok(points
         .iter()
-        .map(|q| {
+        .enumerate()
+        .map(|(turn, q)| {
+            crate::util::progress::check_every(turn);
             let (r, c) = surface.cell_index(q[0], q[1]);
             surface.in_bounds(r, c) && q[2] - surface.get(r as usize, c as usize) <= thr
         })
@@ -327,7 +335,14 @@ pub fn make_dtm(ground: &[Point], resolution: f64, bounds: Option<(f64, f64, f64
 
 /// Height of each point above the DTM.
 pub fn heights_above(points: &[Point], dtm: &Raster) -> Vec<f64> {
-    points.iter().map(|q| q[2] - dtm.sample(q[0], q[1])).collect()
+    points
+        .iter()
+        .enumerate()
+        .map(|(turn, q)| {
+            crate::util::progress::check_every(turn);
+            q[2] - dtm.sample(q[0], q[1])
+        })
+        .collect()
 }
 
 /// Canopy height model: maximum height (m) per cell of `resolution` m, 0

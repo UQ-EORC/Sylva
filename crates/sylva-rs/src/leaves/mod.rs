@@ -164,7 +164,7 @@ pub fn median_spacing(points: &[Point]) -> f64 {
     }
     let tree = KdTree::new(points);
     let step = points.len().div_ceil(20_000);
-    let mut d: Vec<f64> = points.par_iter().step_by(step).filter_map(|p| tree.knn(p, 2).get(1).map(|&(_, d)| d)).collect();
+    let mut d: Vec<f64> = points.par_iter().panic_fuse().step_by(step).filter_map(|p| tree.knn(p, 2).get(1).map(|&(_, d)| d)).collect();
     if d.is_empty() {
         return 0.0;
     }
@@ -230,7 +230,7 @@ fn thinned(points: &[Point], voxel_size: f64) -> (Vec<Point>, Vec<usize>) {
     let keep = voxel_downsample_indices(points, voxel_size);
     let thin: Vec<Point> = keep.iter().map(|&i| points[i]).collect();
     let tree = KdTree::new(&thin);
-    let near = points.par_iter().map(|p| tree.nearest(p).map(|(j, _)| j).unwrap_or(0)).collect();
+    let near = points.par_iter().panic_fuse().map(|p| tree.nearest(p).map(|(j, _)| j).unwrap_or(0)).collect();
     (thin, near)
 }
 
@@ -245,7 +245,7 @@ fn classify_thinned(points: &[Point], voxel_size: f64, classify: impl Fn(&[Point
     let thin: Vec<Point> = keep.iter().map(|&i| points[i]).collect();
     let mask = classify(&thin);
     let tree = KdTree::new(&thin);
-    points.par_iter().map(|p| tree.nearest(p).map(|(j, _)| mask[j]).unwrap_or(false)).collect()
+    points.par_iter().panic_fuse().map(|p| tree.nearest(p).map(|(j, _)| mask[j]).unwrap_or(false)).collect()
 }
 
 #[derive(Debug, Clone)]

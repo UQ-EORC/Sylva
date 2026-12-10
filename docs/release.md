@@ -75,6 +75,9 @@ replaced, and the name is claimed for good. PyPI is the same in practice.
    minutes; `.zenodo.json` supplies the metadata.
 5. Record that DOI in `CITATION.cff` (`doi` and the `identifiers` list), and
    bump the version and DOI of the citation in `README.md` and `docs/index.md`.
+6. Publishing the GitHub release starts the `gui` workflow, which attaches
+   the binaries of the desktop viewer to it some twenty minutes later; check
+   that the five archives and the file of sums are there.
 
 The `release` workflow then tests, checks that the tag matches both version
 numbers, builds abi3 wheels (one per platform serves every Python ≥ 3.10) for
@@ -84,7 +87,30 @@ hand (*Run workflow*) builds everything without publishing, which is the way
 to try a platform before tagging. The same tag also runs the `container`
 workflow, which pushes `ghcr.io/uq-eorc/sylva:X.Y.Z`.
 
+The `gui` workflow builds `sylva-gui` for the same five platforms when the
+GitHub release is published, tests it, packs the binary with `LICENSE`,
+`THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md` and the viewer's README
+as `sylva-gui-X.Y.Z-<target>.tar.gz` (`.zip` for Windows), and attaches the
+archives to the release with `sylva-gui-X.Y.Z-SHA256SUMS.txt`. The viewer is
+not on crates.io, so the archives are how it is had without a Rust
+toolchain. Run by hand it builds the archives as artifacts of the run
+without attaching them, which is the way to try a platform before a release;
+run by hand with the tag of an existing release it attaches them there (to
+add the viewer to an earlier release, or to build it again). The tag must
+match the version in `Cargo.toml`.
+
+`THIRD_PARTY_LICENSES.md` must cover the viewer's crates too: it is what
+accompanies the binaries. Run `python scripts/third_party_licenses.py` after
+any change of dependencies, the viewer's among them.
+
 ## Notes
+
+- The viewer's binaries are not signed. macOS marks a downloaded binary as
+  quarantined (`xattr -d com.apple.quarantine sylva-gui` lifts it) and
+  Windows SmartScreen asks before the first run. The Linux binaries need
+  glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36) and find the
+  window system (X11 or Wayland) and the graphics driver (Vulkan or OpenGL)
+  on the machine they run on.
 
 - Reading RIEGL `.rxp` needs RiVLib and `.rdbx` the RDB SDK's `librdb` at run
   time; both are loaded dynamically, so the wheels carry no RIEGL code and

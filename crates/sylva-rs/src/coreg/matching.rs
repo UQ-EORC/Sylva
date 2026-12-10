@@ -380,6 +380,7 @@ pub fn match_stem_maps(source: &StemMap, target: &StemMap, p: &MatchParams) -> S
     let mut hypotheses = 0;
     let tol = p.pair_distance_tolerance;
     'outer: for &(a1, a2, da) in &src_pairs {
+        crate::util::progress::check();
         if hypotheses >= p.max_hypotheses {
             break;
         }

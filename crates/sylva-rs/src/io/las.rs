@@ -197,6 +197,8 @@ fn read_las_impl(path: &Path, mut keep: impl FnMut(&Point) -> bool, reserve_all:
     let mut cols = Columns::new(&header, if reserve_all { total as usize } else { 0 }, attrs);
     let mut left = total;
     while left > 0 {
+        // Between the batches: the decoding of one is a single call.
+        crate::util::progress::check();
         let pd = reader.read_points(left.min(READ_BATCH))?;
         if pd.is_empty() {
             break;
@@ -227,6 +229,7 @@ pub fn read_las_batches(path: impl AsRef<Path>, batch: u64, mut f: impl FnMut(Po
     let batch = batch.max(1);
     let mut left = header.number_of_points();
     while left > 0 {
+        crate::util::progress::check();
         let pd = reader.read_points(left.min(batch))?;
         if pd.is_empty() {
             break;
@@ -562,9 +565,26 @@ pub fn write_las_with_vlrs(cloud: &PointCloud, path: impl AsRef<Path>, opts: &La
     // Before the file is created, so a cloud that cannot be written leaves nothing behind.
     check_fits(lo, hi, opts.scale)?;
     let opts = LasWriteOptions { point_format: format_for(opts.point_format, &cloud.attrs), ..opts.clone() };
-    let mut writer = LasWriter::create(path, &opts, vlrs, &extra_schema(&cloud.attrs), lo)?;
+    // Declared before the writer, so that it goes after the writer has let go of the file.
+    let _unfinished = Unfinished(path.as_ref());
+    let mut writer = LasWriter::create(path.as_ref(), &opts, vlrs, &extra_schema(&cloud.attrs), lo)?;
     writer.write(cloud)?;
     writer.close()
+}
+
+/// A file being written. If the writing unwinds, as it does when it is
+/// cancelled ([`crate::util::progress::cancel`]), the file is removed: the
+/// writer finishes what it has as it is dropped, and a file that reads
+/// without complaint and holds part of the cloud is worse than none. A
+/// writing that ends in an error leaves the file as it always did.
+struct Unfinished<'a>(&'a Path);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
 }
 
 /// Write the points of `src` (a LAS/LAZ file) to `path` with the columns
@@ -594,7 +614,8 @@ pub fn write_las_annotated(src: impl AsRef<Path>, path: impl AsRef<Path>, opts: 
         attrs.insert(k.clone(), a.slice(0..0));
     }
     let opts = &LasWriteOptions { point_format: format_for(opts.point_format, &attrs), ..opts.clone() };
-    let mut writer = LasWriter::create(path, opts, &[], &extra_schema(&attrs), lo)?;
+    let _unfinished = Unfinished(path.as_ref());
+    let mut writer = LasWriter::create(path.as_ref(), opts, &[], &extra_schema(&attrs), lo)?;
     let mut off = 0;
     read_las_batches(src, READ_BATCH, |mut batch| {
         let m = batch.len();
@@ -739,6 +760,7 @@ impl LasWriter {
         let writer = self.writer.as_mut().ok_or_else(|| Error::Invalid("the LAS file is already closed".to_string()))?;
 
         for i in 0..cloud.len() {
+            crate::util::progress::check_every(i);
             // A coordinate the file's 32-bit integers cannot hold is an
             // error here, before the point reaches the inner writer.
             for k in 0..3 {
@@ -835,7 +857,8 @@ pub fn write_las_concat(inputs: &[std::path::PathBuf], path: impl AsRef<Path>, o
     }
     let first = read_las(first_path)?;
     let opts = &LasWriteOptions { point_format: format_for(opts.point_format, &first.attrs), ..opts.clone() };
-    let mut writer = LasWriter::create(path, opts, &[], &extra_schema(&first.attrs), lo)?;
+    let _unfinished = Unfinished(path.as_ref());
+    let mut writer = LasWriter::create(path.as_ref(), opts, &[], &extra_schema(&first.attrs), lo)?;
     writer.write(&first)?;
     for f in &inputs[1..] {
         let c = read_las(f)?;
@@ -875,6 +898,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_writing_that_unwinds_leaves_no_file() {
+        let dir = std::env::temp_dir().join(format!("sylva-las-unfinished-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kept, gone) = (dir.join("kept.laz"), dir.join("gone.laz"));
+        for p in [&kept, &gone] {
+            write_las(&cloud(50), p, &Default::default()).unwrap();
+        }
+        // Dropped in the ordinary way, the guard leaves the file.
+        drop(Unfinished(&kept));
+        assert!(kept.exists());
+        // Dropped by an unwinding, as a cancelled writing drops it, it takes the file with it.
+        let unwound = std::panic::catch_unwind(|| {
+            let _unfinished = Unfinished(&gone);
+            std::panic::resume_unwind(Box::new(crate::util::progress::Cancelled));
+        });
+        assert!(unwound.is_err_and(|p| p.is::<crate::util::progress::Cancelled>()));
+        assert!(!gone.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn cloud(n: usize) -> PointCloud {

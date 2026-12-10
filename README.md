@@ -109,6 +109,10 @@ cargo add sylva-rs               # the library: use sylva_rs::...
 cargo install sylva-cli          # the sylva command
 ```
 
+A desktop viewer, `sylva-gui`, is built from the repository (`cargo run
+--release -p sylva-gui -- plot.laz`); see the
+[viewer guide](https://uq-eorc.github.io/Sylva/guide/gui/).
+
 ### From source
 
 For development, or to build the extension yourself. The Python side is

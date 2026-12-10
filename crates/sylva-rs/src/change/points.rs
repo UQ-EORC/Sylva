@@ -59,10 +59,12 @@ impl Tree {
 
     /// Points within `radius` of `p`, in the tree's (deterministic) order.
     fn within(&self, p: &Point, radius: f64) -> impl Iterator<Item = &Point> + '_ {
+        crate::util::progress::check();
         self.tree.query(p).within::<SquaredEuclidean<f64>>(radius * radius).unsorted().execute().into_iter().map(move |r| &self.points[r.item as usize])
     }
 
     fn nearest(&self, p: &Point) -> f64 {
+        crate::util::progress::check();
         self.tree.query(p).nearest_one::<SquaredEuclidean<f64>>().execute().distance.sqrt()
     }
 }

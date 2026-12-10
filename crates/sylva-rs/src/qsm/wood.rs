@@ -137,7 +137,7 @@ pub fn wood_scores(points: &[Point], p: &WoodParams) -> WoodScores {
     // two scores.
     if p.scale_radius > 0.0 {
         let tree = KdTree::new(points);
-        let wide: Vec<f64> = points.par_iter().map(|q| anisotropy(points, &tree.within(q, p.scale_radius))).collect();
+        let wide: Vec<f64> = points.par_iter().panic_fuse().map(|q| anisotropy(points, &tree.within(q, p.scale_radius))).collect();
         for (l, w) in like.iter_mut().zip(wide) {
             *l = l.min(w);
         }
@@ -371,6 +371,7 @@ pub fn gbs_scores(points: &[Point], p: &GbsParams) -> (Vec<bool>, Vec<f64>) {
     let mut init = vec![false; n];
     let mut votes = vec![0u32; n];
     for &interval in &p.intervals {
+        crate::util::progress::check();
         let bin: Vec<i64> = dist.iter().map(|d| if d.is_finite() { (d / interval).floor() as i64 } else { -1 }).collect();
         let mut parent: Vec<usize> = (0..n).collect();
         for i in 0..n {
@@ -398,7 +399,14 @@ pub fn gbs_scores(points: &[Point], p: &GbsParams) -> (Vec<bool>, Vec<f64>) {
         // has already decided: take them in a fixed order, not the hash
         // map's, which changes from one process to the next.
         pieces.sort_unstable_by_key(|m| m[0]);
-        let mut class: Vec<Option<f64>> = pieces.par_iter().map(|m| classify_piece(points, m, &step, interval, p)).collect();
+        let mut class: Vec<Option<f64>> = pieces
+            .par_iter()
+            .panic_fuse()
+            .map(|m| {
+                crate::util::progress::check();
+                classify_piece(points, m, &step, interval, p)
+            })
+            .collect();
         let mut piece_of = vec![usize::MAX; n];
         for (k, m) in pieces.iter().enumerate() {
             for &i in m {

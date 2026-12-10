@@ -224,7 +224,7 @@ pub fn range_filter(cloud: &PointCloud, origin: Point, min_range: f64, max_range
 /// points to find gets infinity and -1 in the missing places.
 pub fn knn(points: &[Point], queries: &[Point], k: usize) -> (Vec<f64>, Vec<i64>) {
     let tree = KdTree::new(points);
-    let rows: Vec<Vec<(usize, f64)>> = queries.par_iter().map(|x| tree.knn(x, k)).collect();
+    let rows: Vec<Vec<(usize, f64)>> = queries.par_iter().panic_fuse().map(|x| tree.knn(x, k)).collect();
     let mut d = Vec::with_capacity(queries.len() * k);
     let mut i = Vec::with_capacity(queries.len() * k);
     for r in rows {
@@ -253,8 +253,11 @@ pub fn statistical_outlier_mask(points: &[Point], k: usize, std_ratio: f64) -> V
         return vec![true; points.len()];
     }
     let tree = KdTree::new(points);
+    // `panic_fuse` here and below: a search that is cancelled unwinds, and
+    // the fuse keeps the rest of the loop from each unwinding in turn.
     let mean_d: Vec<f64> = points
         .par_iter()
+        .panic_fuse()
         .map(|p| {
             let nb = tree.knn(p, k + 1);
             let s: f64 = nb.iter().skip(1).map(|(_, d)| d).sum();
@@ -277,14 +280,14 @@ pub fn statistical_outlier_removal(cloud: &PointCloud, k: usize, std_ratio: f64)
 /// Number of points within `radius` of every point, itself included.
 pub fn count_within(points: &[Point], radius: f64) -> Vec<usize> {
     let tree = KdTree::new(points);
-    points.par_iter().map(|p| tree.count_within(p, radius)).collect()
+    points.par_iter().panic_fuse().map(|p| tree.count_within(p, radius)).collect()
 }
 
 /// Radius outlier removal mask: `true` for a point with at least `min_neighbors`
 /// other points within `radius` (m).
 pub fn radius_outlier_mask(points: &[Point], radius: f64, min_neighbors: usize) -> Vec<bool> {
     let tree = KdTree::new(points);
-    points.par_iter().map(|p| tree.count_within(p, radius).saturating_sub(1) >= min_neighbors).collect()
+    points.par_iter().panic_fuse().map(|p| tree.count_within(p, radius).saturating_sub(1) >= min_neighbors).collect()
 }
 
 /// The cloud without its radius outliers: [`radius_outlier_mask`] applied to
@@ -299,7 +302,7 @@ pub fn radius_outlier_removal(cloud: &PointCloud, radius: f64, min_neighbors: us
 pub fn local_pca(points: &[Point], k: usize) -> (Vec<Point>, Vec<[f64; 3]>) {
     let tree = KdTree::new(points);
     let k = k.max(3);
-    points.par_iter().map(|p| pca_of_neighbours(points, &tree.knn(p, k))).unzip()
+    points.par_iter().panic_fuse().map(|p| pca_of_neighbours(points, &tree.knn(p, k))).unzip()
 }
 
 /// [`local_pca`] with neighbours at equal distances taken by index
@@ -308,7 +311,7 @@ pub fn local_pca(points: &[Point], k: usize) -> (Vec<Point>, Vec<[f64; 3]>) {
 pub fn local_pca_by_index(points: &[Point], k: usize) -> (Vec<Point>, Vec<[f64; 3]>) {
     let tree = KdTree::new(points);
     let k = k.max(3);
-    points.par_iter().map(|p| pca_of_neighbours(points, &tree.knn_by_index(p, k))).unzip()
+    points.par_iter().panic_fuse().map(|p| pca_of_neighbours(points, &tree.knn_by_index(p, k))).unzip()
 }
 
 /// The PCA descriptors of one neighbourhood (`(index, distance)` pairs into

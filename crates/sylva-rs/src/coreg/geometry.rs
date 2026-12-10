@@ -64,6 +64,8 @@ impl CoregTree {
     /// `(inf, n)` when there is none.
     #[inline]
     pub fn nearest(&self, p: &Point, upper: f64) -> (f64, usize) {
+        // A registration searches at every step of every iteration: this is where it can be stopped.
+        crate::util::progress::check();
         let Some(tree) = &self.tree else { return (f64::INFINITY, self.n) };
         let r = tree.query(p).nearest_one::<SquaredEuclidean<f64>>().execute();
         let bound = if upper.is_finite() { upper * upper } else { upper };
@@ -76,13 +78,14 @@ impl CoregTree {
 
     /// Nearest neighbour of every query, in parallel.
     pub fn query(&self, queries: &[Point], upper: f64) -> (Vec<f64>, Vec<usize>) {
-        let r: Vec<(f64, usize)> = queries.par_iter().map(|q| self.nearest(q, upper)).collect();
+        let r: Vec<(f64, usize)> = queries.par_iter().panic_fuse().map(|q| self.nearest(q, upper)).collect();
         r.into_iter().unzip()
     }
 
     /// `k` nearest neighbours (self included), sorted by distance, as
     /// `(distance, index)`.
     pub fn knn(&self, p: &Point, k: usize) -> Vec<(f64, usize)> {
+        crate::util::progress::check();
         let (Some(tree), Some(k)) = (&self.tree, NonZeroUsize::new(k)) else { return Vec::new() };
         tree.query(p)
             .nearest_n::<SquaredEuclidean<f64>>(k)
@@ -187,6 +190,7 @@ pub fn local_pca(points: &[Point], k: usize, radius: Option<f64>) -> LocalPca {
     let tree = CoregTree::new(points);
     let rows: Vec<([f64; 3], [[f64; 3]; 3], bool)> = points
         .par_iter()
+        .panic_fuse()
         .map(|p| {
             let nn = tree.knn(p, k);
             let mut idx: Vec<usize> = nn.iter().map(|&(_, i)| i).collect();

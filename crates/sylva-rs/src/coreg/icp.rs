@@ -611,6 +611,7 @@ pub fn icp_prepared(source: &[Point], target: &IcpTarget, initial: Option<Matrix
         let mut level_rmse = f64::INFINITY;
         let mut stalled = 0usize;
         for level_iteration in 0..cfg.max_iterations {
+            crate::util::progress::check();
             total_iterations += 1;
             let moved = transform_points(&t, &src);
             let (dist, idx) = level.tree.query(&moved, max_distance);

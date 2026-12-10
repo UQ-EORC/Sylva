@@ -102,13 +102,19 @@ pub struct PlotParams {
     pub buttress: bool,
     /// Trees with fewer points are skipped.
     pub min_points: f64,
+    /// No cylinder of a tree with a measured DBH is wider in radius than
+    /// this times that DBH: `qsm.max_radius` is lowered to it for that tree.
+    /// Circles fitted around foliage, or around the low vegetation a false
+    /// stem was given, otherwise grow to `qsm.max_radius`. A tree whose DBH
+    /// was measured too small is thinned with it. 0 disables.
+    pub max_radius_dbh: f64,
     /// Passed to [`build_qsm`].
     pub qsm: QsmParams,
 }
 
 impl Default for PlotParams {
     fn default() -> Self {
-        PlotParams { voxel_size: 0.01, wood: true, buttress: false, min_points: 2000.0, qsm: QsmParams::default() }
+        PlotParams { voxel_size: 0.01, wood: true, buttress: false, min_points: 2000.0, max_radius_dbh: 0.6, qsm: QsmParams::default() }
     }
 }
 
@@ -148,7 +154,8 @@ pub struct PlotModels {
 /// base radius (`base_radius = dbh / 2`) unless `p.qsm.base_radius` is set:
 /// without an anchor, a stem with fewer than four sections takes the level
 /// of its taper from those sections alone, which on a small tree with a
-/// leafy crown can be circles around foliage.
+/// leafy crown can be circles around foliage. The same DBH limits every
+/// cylinder's radius (`p.max_radius_dbh`).
 pub fn build_plot(points: &[Point], labels: &[i64], heights: Option<&[f64]>, stems: &[(i64, [f64; 2], f64)], p: &PlotParams) -> Result<PlotModels> {
     build_plot_with(points, labels, heights, stems, p, None)
 }
@@ -213,6 +220,13 @@ pub fn build_plot_with(points: &[Point], labels: &[i64], heights: Option<&[f64]>
             if let Some(&d) = dbh.get(&tid) {
                 if d.is_finite() && d > 0.0 {
                     qp.base_radius = d / 2.0;
+                }
+            }
+        }
+        if p.max_radius_dbh > 0.0 {
+            if let Some(&d) = dbh.get(&tid) {
+                if d.is_finite() && d > 0.0 {
+                    qp.max_radius = qp.max_radius.min(p.max_radius_dbh * d).max(qp.twig_radius);
                 }
             }
         }
@@ -520,6 +534,25 @@ mod tests {
         write_cylinders(&dir, &entries, "c").unwrap();
         assert!(dir.join("c3.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_measured_dbh_limits_every_radius() {
+        // A stem of 0.2 m radius whose DBH was measured as 0.1 m: a clump
+        // around a thin stem, as the fit sees it.
+        let mut rng = Generator::new(7);
+        let pts = stem(&mut rng, 0.0, 0.2, 4.0, 8000);
+        let labels = vec![1i64; pts.len()];
+        let stems = [(1, [0.0, 0.0], 0.1)];
+        let widest = |p: &PlotParams| build_plot(&pts, &labels, None, &stems, p).unwrap().models[0].1.iter().map(|r| r[7]).fold(0.0, f64::max);
+        let p = PlotParams { wood: false, min_points: 1000.0, ..Default::default() };
+        assert!(widest(&p) <= 0.06 + 1e-12, "{}", widest(&p));
+        let free = PlotParams { max_radius_dbh: 0.0, ..p.clone() };
+        assert!(widest(&free) > 0.15, "{}", widest(&free));
+        // A DBH that agrees with the stem leaves the model as it was.
+        let right = [(1, [0.0, 0.0], 0.4)];
+        let rows = |p: &PlotParams| build_plot(&pts, &labels, None, &right, p).unwrap().models.remove(0).1;
+        assert_eq!(rows(&p), rows(&free));
     }
 
     #[test]

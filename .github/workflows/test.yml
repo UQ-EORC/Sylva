@@ -30,6 +30,18 @@ jobs:
       - run: cargo build --release -p sylva-cli
       - run: cargo check -p sylva-py
 
+  # The desktop viewer: its own tests, of which those that draw skip
+  # themselves where the runner has no graphics adapter.
+  gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui
+      - run: cargo test --release -p sylva-gui
+
   python:
     runs-on: ubuntu-latest
     strategy:

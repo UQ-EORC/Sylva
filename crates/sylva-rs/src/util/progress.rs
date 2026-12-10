@@ -22,8 +22,23 @@
 //! unwinds out of the computation with a [`Cancelled`] payload, which the
 //! caller catches (`std::panic::catch_unwind`) before calling
 //! [`clear_cancel`]. Nothing is unwound unless someone asked, so a program
-//! that never calls [`cancel`] is unaffected. Work is only as interruptible
-//! as it counts: a stage that reports three steps can stop at three places.
+//! that never calls [`cancel`] is unaffected.
+//!
+//! Work is only as interruptible as it checks. Beside the counts, long loops
+//! call [`check`] themselves, which is one load of a flag: once for each
+//! item of a parallel loop, or through [`check_every`] in a loop over points
+//! too tight to look every time round. The neighbour searches of
+//! [`crate::util::spatial::KdTree`] check on every query, so that whatever
+//! searches as it goes can be stopped without a line of its own. What is
+//! left uninterruptible is what happens inside one call: the building of a
+//! search tree (about 1.5 s for 23 million points), a sort of plain keys,
+//! the reading of a block of a compressed file.
+//!
+//! A parallel loop over points whose items check carries rayon's
+//! `panic_fuse`. Without it the items still to come each start, look at the
+//! flag and unwind in their own turn, and unwinding 23 million of them took
+//! 5 s where the loop itself took 2; with it the first to unwind stops the
+//! rest before they start.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -71,6 +86,16 @@ pub fn clear_cancel() {
 pub fn check() {
     if cancelled() {
         std::panic::resume_unwind(Box::new(Cancelled));
+    }
+}
+
+/// [`check`] once in every 4096 turns of a loop, `i` being the turn: for a
+/// loop over points that does too little each time round to look at the
+/// flag every time.
+#[inline]
+pub fn check_every(i: usize) {
+    if i & 0xFFF == 0 {
+        check();
     }
 }
 
@@ -183,6 +208,8 @@ mod tests {
         check();
         let caught = std::panic::catch_unwind(|| std::panic::resume_unwind(Box::new(Cancelled))).unwrap_err();
         assert!(caught.is::<Cancelled>());
+        // Nothing was asked to stop: every turn of a loop passes.
+        (0..10_000).for_each(check_every);
         let t = start("test-unchecked", 5);
         t.inc_unchecked(2);
         t.set_unchecked(4);

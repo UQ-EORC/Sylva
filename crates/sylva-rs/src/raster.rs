@@ -169,7 +169,12 @@ impl Raster {
 
     /// Sample many coordinates.
     pub fn sample_many(&self, xy: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
-        xy.map(|(x, y)| self.sample(x, y)).collect()
+        xy.enumerate()
+            .map(|(turn, (x, y))| {
+                crate::util::progress::check_every(turn);
+                self.sample(x, y)
+            })
+            .collect()
     }
 
     /// Rasterise point values on a grid of `resolution` m cells.
@@ -241,7 +246,8 @@ impl Raster {
         let mut acc = vec![init; size];
         let mut counts = vec![0u32; size];
         let mut r = Raster::filled(nrows, ncols, xmin, ymin, resolution, fill);
-        for ((x, y), v) in xy.zip(values) {
+        for (turn, ((x, y), v)) in xy.zip(values).enumerate() {
+            crate::util::progress::check_every(turn);
             let (row, col) = r.cell_index(x, y);
             if !r.in_bounds(row, col) {
                 continue;
@@ -282,7 +288,10 @@ impl Raster {
             .flat_map(|r| (0..self.ncols).map(move |c| (r, c)))
             .filter(|&(r, c)| !self.get(r, c).is_nan())
             .collect();
+        let mut turn = 0;
         while let Some((r, c)) = queue.pop_front() {
+            crate::util::progress::check_every(turn);
+            turn += 1;
             let v = out[r * self.ncols + c];
             let nb = [
                 (r.wrapping_sub(1), c),
@@ -379,6 +388,7 @@ impl Raster {
     pub fn smooth(&self, half: usize) -> Raster {
         let mut out = self.clone();
         for r in 0..self.nrows {
+            crate::util::progress::check();
             for c in 0..self.ncols {
                 let mut s = 0.0;
                 let mut n = 0.0;
@@ -406,6 +416,7 @@ impl Raster {
         let (nr, nc) = (self.nrows, self.ncols);
         let mut rows = vec![init; self.data.len()];
         for r in 0..nr {
+            crate::util::progress::check();
             for c in 0..nc {
                 let mut v = init;
                 for cc in c.saturating_sub(half)..=(c + half).min(nc - 1) {
@@ -419,6 +430,7 @@ impl Raster {
         }
         let mut out = self.clone();
         for r in 0..nr {
+            crate::util::progress::check();
             for c in 0..nc {
                 let mut v = init;
                 for rr in r.saturating_sub(half)..=(r + half).min(nr - 1) {

@@ -1141,7 +1141,13 @@ fn plot_row(t: &PlotTree, grid_a: Option<&StateGrid>, grid_b: Option<&StateGrid>
 /// not depend on the thread count) and totals the changes.
 pub fn compare_plot(trees: &[PlotTree], grid_a: Option<&StateGrid>, grid_b: Option<&StateGrid>, p: &CompareParams) -> Result<PlotChange> {
     p.check()?;
-    let done: Vec<(PlotRow, Option<QsmChange>)> = trees.par_iter().map(|t| plot_row(t, grid_a, grid_b, p)).collect::<Result<_>>()?;
+    let done: Vec<(PlotRow, Option<QsmChange>)> = trees
+        .par_iter()
+        .map(|t| {
+            crate::util::progress::check();
+            plot_row(t, grid_a, grid_b, p)
+        })
+        .collect::<Result<_>>()?;
     let mut totals = PlotTotals { n_survivors: 0, n_deaths: 0, n_recruits: 0, n_unmodelled: 0, growth: 0.0, growth_trusted: 0.0, growth_sigma: 0.0, mortality: 0.0, recruitment: 0.0, net: 0.0, net_trusted: 0.0 };
     let mut var = 0.0;
     for (r, _) in &done {
