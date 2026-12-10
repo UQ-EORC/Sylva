@@ -5,9 +5,24 @@
 [![Documentation](https://img.shields.io/badge/docs-uq--eorc.github.io%2FSylva-blue)](https://uq-eorc.github.io/Sylva/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23718985.svg)](https://doi.org/10.5281/zenodo.23718985)
 
-LiDAR processing for forest ecology and remote sensing research. A Rust core (the `sylva-rs` crate) holds every computation and file
-format; Python gets a numpy-friendly API (`import sylva`) and a `sylva`
-command over it.
+LiDAR processing for forest ecology and remote sensing research. A Rust core
+holds every computation and file format, and three interfaces are built on
+it: a Python package, a command-line tool and a desktop application.
+
+| Part | What it is | How to get it |
+|---|---|---|
+| `sylva-rs` | The Rust library: every algorithm, reader and writer. The other three parts call it and compute nothing of their own, so a result is the same whichever one is used. | `cargo add sylva-rs` ([crates.io](https://crates.io/crates/sylva-rs), [API](https://docs.rs/sylva-rs)) |
+| `sylva-py` | The Python bindings to the core (PyO3). It is not published on its own: it is the compiled module inside the Python package `sylva`, which adds a numpy-friendly API (`import sylva`), plots, reports and a `sylva` command. | `pip install sylva-rs` ([PyPI](https://pypi.org/project/sylva-rs/)) |
+| `sylva-cli` | The `sylva` command as a single binary with no Python, for the commands that work on one cloud: file information and conversion, ground, trees, canopy height, plant area profiles, pulses, voxels and structure models. | `cargo install sylva-cli` ([crates.io](https://crates.io/crates/sylva-cli)) |
+| `sylva-gui` | A desktop application: a point cloud viewer with the processing tools, hand editing of the tree segmentation, coregistration of surveys, projects and batch jobs. | Binaries attached to each [release](https://github.com/UQ-EORC/Sylva/releases), or `cargo run --release -p sylva-gui` from the repository |
+
+The Python package and `sylva-cli` both install a command called `sylva`.
+The Python one covers every stage, with coregistration, tiles, airborne
+lidar, change and fusion among them; the Rust one covers the single-cloud
+commands, and its options can differ in detail (see its
+[README](https://github.com/UQ-EORC/Sylva/blob/main/crates/sylva-cli/README.md)).
+The table of modules below is of the Python package; the same functions are
+in `sylva-rs` under the same names.
 
 Some parts of Sylva are ports of existing open-source software into Rust, see
 [THIRD_PARTY_NOTICES.md](https://github.com/UQ-EORC/Sylva/blob/main/THIRD_PARTY_NOTICES.md)
@@ -109,9 +124,23 @@ cargo add sylva-rs               # the library: use sylva_rs::...
 cargo install sylva-cli          # the sylva command
 ```
 
-A desktop viewer, `sylva-gui`, is built from the repository (`cargo run
---release -p sylva-gui -- plot.laz`); see the
-[viewer guide](https://uq-eorc.github.io/Sylva/guide/gui/).
+### Desktop application
+
+`sylva-gui` is not on crates.io. Each
+[release](https://github.com/UQ-EORC/Sylva/releases) from 3.0.0 carries its
+binaries for Linux (x86-64 and arm64, glibc 2.35 or later), macOS (Intel and
+Apple silicon) and Windows, as `sylva-gui-X.Y.Z-<target>.tar.gz` (`.zip` for
+Windows) with a file of SHA-256 sums. Unpack the archive and run the binary:
+
+```bash
+./sylva-gui plot.laz
+```
+
+The binaries are not signed: macOS quarantines a downloaded binary (`xattr -d
+com.apple.quarantine sylva-gui` lifts it) and Windows SmartScreen asks before
+the first run. From the repository it is built with `cargo run --release -p
+sylva-gui -- plot.laz`. See the
+[guide to the application](https://uq-eorc.github.io/Sylva/guide/gui/).
 
 ### From source
 
