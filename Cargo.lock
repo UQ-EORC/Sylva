@@ -3240,7 +3240,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "sylva-cli"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "sylva-gui"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "bytemuck",
  "clap",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "sylva-py"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "nalgebra",
  "numpy",
@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "sylva-rs"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "byteorder",
  "crs-definitions",

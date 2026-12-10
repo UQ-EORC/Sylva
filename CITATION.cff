@@ -59,7 +59,7 @@ identifiers:
     description: Version 0.3.1
 repository-code: "https://github.com/UQ-EORC/Sylva"
 url: "https://uq-eorc.github.io/Sylva/"
-version: 2.3.0
+version: 3.0.0
 abstract: >-
   Terrestrial and airborne laser scanning processing for forest ecology and
   remote sensing: ground classification, tree segmentation, quantitative
@@ -75,4 +75,4 @@ keywords:
   - quantitative structure model
 license: GPL-3.0-or-later
 year: 2026
-date-released: 2026-11-29
+date-released: 2026-12-10

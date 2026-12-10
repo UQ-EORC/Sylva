@@ -18,7 +18,7 @@ name = "sylva-gui"
 path = "src/main.rs"
 
 [dependencies]
-sylva-rs = { path = "../sylva-rs", version = "2.3.0" }
+sylva-rs = { path = "../sylva-rs", version = "3.0.0" }
 rayon.workspace = true
 nalgebra.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "persistence"] }
