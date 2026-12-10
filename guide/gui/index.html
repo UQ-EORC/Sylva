@@ -1,0 +1,4722 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="LiDAR processing for forest ecology and remote sensing research, with a Rust core">
+      
+      
+        <meta name="author" content="Tim Devereux, The University of Queensland">
+      
+      
+      
+        <link rel="prev" href="../cli/">
+      
+      
+        <link rel="next" href="../operational/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Desktop viewer - Sylva</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#desktop-viewer" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Sylva" class="md-header__button md-logo" aria-label="Sylva" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Sylva
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Desktop viewer
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="indigo"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="teal" data-md-color-accent="indigo"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/UQ-EORC/Sylva" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    UQ-EORC/Sylva
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Sylva" class="md-nav__button md-logo" aria-label="Sylva" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Sylva
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/UQ-EORC/Sylva" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    UQ-EORC/Sylva
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plot workflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../io/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Point clouds and files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../preprocessing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Filtering and registration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../masking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Masking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../coordinates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Coordinates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../trees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Trees and crowns
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pulses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pulse data
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../voxels/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ray-traced voxels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../interpolation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interpolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tiles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plots in tiles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../als/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Airborne lidar tiles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../als_metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Area-based ALS metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../waveform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Full waveforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../als_canopy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Airborne canopy structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../als_trees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Airborne trees
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../change/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Change detection
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fusion/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS and ALS together
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../change_als/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Airborne change
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../qsm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    QSMs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../leaves/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Leaves on a QSM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scan quality
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../synthetic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Synthetic data
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop viewer
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desktop viewer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#running-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tools-of-the-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools of the view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#processing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Processing
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Processing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cropping-to-an-outline-over-the-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cropping to an outline over the view
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-command-for-a-tool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The command for a tool
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#batch-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batch jobs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#projects" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Projects
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#debug-bundle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Debug bundle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#editing-the-segmentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Editing the segmentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pulse-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pulse data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coregistration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coregistration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#images-without-a-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Images without a window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scope
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operational/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operational use
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Examples
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/01_pointclouds_io/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    1. Point clouds and I/O
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/02_filtering/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    2. Filtering
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/03_registration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    3. Registration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/04_ground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    4. Ground and height
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/05_trees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    5. Trees
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/06_qsm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    6. Quantitative structure models
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/07_canopy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    7. Canopy structure
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/08_shots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    8. Pulses and shots files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/09_voxels/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    9. Ray-traced voxels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/10_riscan_pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    10. A RIEGL project, end to end
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/11_coordinates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    11. Coordinates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/12_interpolation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    12. Interpolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/13_masking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    13. Masking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/14_change/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    14. Change detection
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/15_als/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    15. Airborne lidar
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/16_waveform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    16. Full waveforms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/17_synthetic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    17. Synthetic trees, plots and scans
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/18_buttress/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    18. Buttresses
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/trees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tree detection
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/qsm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    QSMs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/canopy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Canopy gap profiles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Function index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_2" id="__nav_6_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core types
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Core types
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/pointcloud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PointCloud, Raster
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/shots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Shots, RiSCAN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/io/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.io
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_3" id="__nav_6_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Point clouds
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Point clouds
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/filters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.filters
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/ground/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.ground
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/registration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.registration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/registration_report/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.registration_report
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/coreg/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.coreg
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_4" id="__nav_6_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forest structure
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Forest structure
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/trees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.trees
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/qsm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.qsm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/leaves/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.leaves
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/canopy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.canopy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/voxels/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.voxels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/voxel_blocks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.voxels.blocks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/quality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.quality
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/waveform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.waveform
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_5" id="__nav_6_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Airborne lidar
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Airborne lidar
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/als/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.als
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/tiles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.als.tiles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/als_metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.als.metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/als_canopy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.als.canopy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/als_trees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.als.trees
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_6" id="__nav_6_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Change and fusion
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Change and fusion
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/change/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.change
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/change_als/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.change.als
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/fusion/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.fusion
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_7" id="__nav_6_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Geospatial
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Geospatial
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/coords/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.geo.coords
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/interpolate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.geo.interpolate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/masks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.geo.masks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/synthetic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.synthetic
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.util
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    sylva.util
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/progress/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.util.progress
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.util.limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    sylva.util.image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Development
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dev/rust-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The Rust core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dev/reading-the-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reading the core without Rust
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Releasing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../provenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ported and original
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../references/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    References
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#running-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tools-of-the-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools of the view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#processing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Processing
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Processing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cropping-to-an-outline-over-the-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cropping to an outline over the view
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-command-for-a-tool" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The command for a tool
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#batch-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Batch jobs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#projects" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Projects
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#debug-bundle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Debug bundle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#editing-the-segmentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Editing the segmentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pulse-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pulse data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coregistration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coregistration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#images-without-a-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Images without a window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scope
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="desktop-viewer">Desktop viewer<a class="headerlink" href="#desktop-viewer" title="Permanent link">&para;</a></h1>
+<p><code>sylva-gui</code> is a desktop application over the Sylva core: point clouds are
+opened as layers, viewed in 3-D, and processed from panels rather than from
+Python or the command line. It is written in Rust and calls the core
+directly, so its results are those of the library.</p>
+<p><img alt="The viewer with a segmented synthetic plot" src="../img/gui.png" /></p>
+<h2 id="running-it">Running it<a class="headerlink" href="#running-it" title="Permanent link">&para;</a></h2>
+<p>Each <a href="https://github.com/UQ-EORC/Sylva/releases">release</a> carries the viewer
+as a binary for Linux (x86-64 and arm64), macOS (Intel and Apple silicon)
+and Windows: <code>sylva-gui-X.Y.Z-&lt;platform&gt;.tar.gz</code> (<code>.zip</code> for Windows), with
+a file of SHA-256 sums. Unpack it and run <code>sylva-gui</code>; nothing is installed.
+The binaries are not signed: on macOS, lift the quarantine of a downloaded
+binary with <code>xattr -d com.apple.quarantine sylva-gui</code>; on Windows,
+SmartScreen asks before the first run. On Linux the binary needs glibc 2.35
+or later and uses the machine's own window system and graphics driver
+(Vulkan or OpenGL).</p>
+<p>It is also built from the repository, which needs the Rust toolchain only:</p>
+<div class="highlight"><pre><span></span><code>cargo<span class="w"> </span>run<span class="w"> </span>--release<span class="w"> </span>-p<span class="w"> </span>sylva-gui<span class="w"> </span>--<span class="w"> </span>plot.laz
+cargo<span class="w"> </span>install<span class="w"> </span>--path<span class="w"> </span>crates/sylva-gui<span class="w">      </span><span class="c1"># installs the sylva-gui command</span>
+sylva-gui<span class="w"> </span>--demo<span class="w">                            </span><span class="c1"># a small synthetic plot</span>
+</code></pre></div>
+<p>Files can also be opened from the File menu or dropped on the window.</p>
+<h2 id="the-window">The window<a class="headerlink" href="#the-window" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Layers</strong> (left): every cloud is a layer that can be hidden, selected or
+  removed. The selected layer is the one the tools apply to.
+  What a layer holds beside its points is listed under it: the terrain model,
+  the trees, the structure models, the leaves, a coregistration, a tree
+  change, and each chart and image. The box of a product shows or hides it
+  in the view (the terrain model, drawn as a net of lines, starts hidden); a
+  click on its name selects the layer and turns the results panel to it; its
+  cross removes it. Removing a product leaves the points and the attributes
+  written to them (<code>height</code>, <code>tree_id</code>, <code>wood</code>) as they are.
+  A click in the view takes whatever is drawn under it and nearest the eye.
+  On a point it makes that point the centre the view turns about, and no
+  more; the coordinates and attributes of a point are shown with the <em>Point</em>
+  tool (<a href="#tools-of-the-view">Tools of the view</a>). On a stem or a structure
+  model it selects the tree, in the view, where its model takes the colour of
+  the selection, and in the table; on a leaf, a scan position or a line of
+  the terrain net, that product of its layer; on the line between two scan
+  positions, the pair, which is named in the status bar with its fitness and
+  residual.
+  Hide the points of a layer to reach what lies within them.
+  <code>Delete</code> deletes what is selected: the tree where the trees are chosen,
+  its structure model alone where the models are, and otherwise the product
+  chosen in the list. Whatever is removed this way or with a cross comes
+  back with <code>Ctrl+Z</code> (<em>Edit &gt; Undo</em>), on the layer that is selected, until a
+  tool makes that product anew. The points of a layer are removed only with
+  the layer.</li>
+<li><strong>Appearance and display</strong> (left): colour by elevation, RGB or any
+  attribute, as a colour ramp with a range or as labels (tree ids, classes);
+  point size, eye-dome lighting and background.
+  Under the colour settings stands the <strong>distribution</strong> of the value the
+  layer is coloured by: a histogram over all its points (not only those on
+  display), each bar in the colour its points are drawn in, with marks at
+  the two ends of the colour ramp; <em>log</em> draws the bars by the logarithm of
+  the count, so that the thin ends show beside the peak. Drag across the
+  histogram and only the points whose value lies in that range stay in
+  view, the rest being neither drawn nor clicked; the two numbers under it
+  set the range exactly, and a double click or <em>All</em> shows every point
+  again. On a layer of more than five million points on display the view
+  follows when the drag ends, not as it moves. <em>As a layer</em> makes a layer
+  of the points in the range (its ends included), and <em>Split</em> two layers,
+  those in it and the rest. A point with no value (not a number) is in no
+  range. The range is for looking and for these two buttons: the tools
+  still work on every point of the layer.</li>
+<li><strong>Tools</strong> (right): the processing steps, each with its main parameters.
+  Every tool has a heading in a colour of its own under a rule of that
+  colour, so that it is plain where one ends and the next begins.</li>
+<li><strong>Results</strong> (below): the tree table, structure models, charts and coregistration of the selected layer. A click
+  on a row turns the camera to the tree; the headings order the table.
+  Over the tables of trees, structure models and tree change, <em>Show rows
+  with</em> sets thresholds: choose a column, at least (≥) or at most (≤), a
+  value, and <em>Add</em>. Only the rows that pass every threshold are shown; the
+  count and the sums beside the table (mean diameter, basal area, wood
+  volume) are of those rows, and so are the tree table and the model table
+  when exported, which their export buttons say. A row with no value in a
+  column passes no threshold on it. A click on a threshold takes it off.</li>
+<li><strong>Messages</strong>: the last message is shown in the status bar, and a click on
+  it opens the whole list. A step that fails is also said in a banner over
+  the view, which stays until dismissed.</li>
+<li><strong>Over the view</strong>: buttons for the usual directions to look from (<em>Fit</em>,
+  <em>Top</em>, from the south, east, north and west, an oblique <em>3D</em> view) and
+  for orthographic projection; a scale bar, which in perspective holds at
+  the pivot; and the name of the step that is running.</li>
+<li><strong>Unsaved work</strong>: a layer whose results are in no file (attributes
+  computed, labels edited, a coregistration) carries a <code>*</code> after its name.
+  Removing such a layer, or closing the window while one is open, asks
+  first. <em>File &gt; Save layer as</em> (<code>Ctrl+S</code>) clears the mark, and so does
+  saving the <a href="#projects">project</a>, which holds every layer.</li>
+<li><strong>A running step</strong> is named in the status bar and over the view, with
+  the share done where the computation counts it. <em>Cancel</em> ends it at once
+  as far as the interface goes: the step is reported cancelled and the steps
+  queued behind it are dropped. The computation itself lets go at its next
+  checkpoint, and every step has checkpoints within its loops: on a plot of
+  23 million points each let go within 0.3 s of being asked, most within
+  0.1 s. What cannot be interrupted is one long call: the building of the
+  search tree of a cloud (1.5 s for 23 million points), the decoding of a
+  block of a compressed file, a read through RiVLib. A step started before
+  the cancelled computation has let go waits for it, and the status bar
+  says so. A LAS or LAZ file being written when its step is cancelled is
+  removed, not left holding part of the cloud.</li>
+<li><strong>Parameters</strong> are explained where they are: rest the pointer on a
+  parameter or its label to read what it is and which way to move it.</li>
+<li><strong>Processor and memory</strong> (right of the status bar): how busy the machine
+  is and how much of its memory is in use, read once a second; the pointer
+  held over it shows this program's own share. The memory figure turns amber
+  at 80 % of the machine's memory and red at 92 %, since a long step on a
+  large plot can fill it.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Control</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Turn</td>
+<td>drag</td>
+</tr>
+<tr>
+<td>Pan</td>
+<td>right-drag, middle-drag or Shift-drag</td>
+</tr>
+<tr>
+<td>Zoom</td>
+<td>scroll or pinch</td>
+</tr>
+<tr>
+<td>Turn the view about a point</td>
+<td>click it</td>
+</tr>
+<tr>
+<td>Select a stem, a structure model or another drawn product</td>
+<td>click it</td>
+</tr>
+<tr>
+<td>See a point's coordinates and attributes</td>
+<td>click it with the <em>Point</em> tool</td>
+</tr>
+<tr>
+<td>Put away what a tool has under way, then the tool</td>
+<td><code>Esc</code></td>
+</tr>
+<tr>
+<td>Fit everything, top view</td>
+<td><code>F</code>, <code>T</code></td>
+</tr>
+<tr>
+<td>Fit the view to a layer</td>
+<td>double-click it in the list</td>
+</tr>
+<tr>
+<td>Open, save the selected layer</td>
+<td><code>Ctrl+O</code>, <code>Ctrl+S</code></td>
+</tr>
+<tr>
+<td>Save the project</td>
+<td><code>Ctrl+Shift+S</code></td>
+</tr>
+</tbody>
+</table>
+<p>The display settings (point size, lighting, background, points shown per
+layer, projection, what is drawn over the scene), the layout of the window
+and the last ten files opened or saved are remembered from one run to the
+next; the files are listed under <em>File &gt; Open recent</em> and on the welcome.
+Options given on the command line take precedence over what was remembered.</p>
+<p><em>Help &gt; Controls and keys</em> lists every control, those of the segmentation
+editor among them. Under <em>Plot workflow</em> a line says where the selected
+layer stands: ground and heights, stems, trees.</p>
+<h2 id="tools-of-the-view">Tools of the view<a class="headerlink" href="#tools-of-the-view" title="Permanent link">&para;</a></h2>
+<p>The bar under the menu holds the tools of the view: what a click in the view
+does. One is in hand at a time, and what it offers stands beside the
+buttons. <code>Esc</code> puts away what the tool has under way, and again the tool.
+Dragging and scrolling move the view whichever tool is in hand.</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>A click</th>
+<th>Beside the buttons</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><em>Navigate</em></td>
+<td>on a point makes it the centre of rotation; on a stem, a model or another drawn product selects it</td>
+<td></td>
+</tr>
+<tr>
+<td><em>Point</em></td>
+<td>on a point shows its coordinates and attributes under the layers and selects its tree (before the trees are segmented, a point on a stem selects that stem). From there a stem is added by hand, and the point is used as the crop centre or the scan origin</td>
+<td>the coordinates; <em>Clear</em></td>
+</tr>
+<tr>
+<td><em>Measure</em></td>
+<td>two clicks give the distance between two points: 3-D, horizontal and vertical</td>
+<td>the distance; <em>Clear</em></td>
+</tr>
+<tr>
+<td><em>Polygon</em></td>
+<td>places a corner of a polygon on the map</td>
+<td>the layer the polygon joins; <em>Close</em>, <em>Undo corner</em>, <em>Import</em></td>
+</tr>
+<tr>
+<td><em>Box</em></td>
+<td>a box is placed by dragging the squares on its faces</td>
+<td><em>Crop to box</em>, <em>keep what is outside</em>, <em>Whole layer</em>, <em>Corners</em></td>
+</tr>
+<tr>
+<td><em>Section</em></td>
+<td>two clicks place a section line</td>
+<td>its thickness; steps across it; <em>Side view</em>, <em>As a layer</em>, <em>Clear</em></td>
+</tr>
+<tr>
+<td><em>Tiles</em></td>
+<td></td>
+<td>the size of a tile and its buffer; <em>As layers</em>, <em>Write files</em></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Polygons.</strong> A polygon is an outline on the map: it holds everything above
+and below it, and the heights of its corners say only where it is drawn. A
+corner falls on the point under the pointer, or, where there is none, on the
+level of the corner before it (of the centre of rotation, for the first);
+seen from above (<em>Top</em>, with <em>Ortho</em>) the corners fall where they are seen.
+<code>Backspace</code> takes the last corner back; <code>Enter</code>, <em>Close</em> or a double click
+on the last corner closes the polygon, which joins the layer of polygons
+chosen, or a new one. The layers of polygons are listed under the clouds,
+each to show, hide, choose and remove. The one chosen offers <em>Crop the
+cloud</em>, which keeps the points of the selected point layer that lie within
+its polygons (or, with <em>outside</em>, those within none) as a new layer, and
+<em>Export</em>, which writes it as GeoJSON with the heights of the corners as the
+third coordinate. <em>Import</em> reads the polygons of a shapefile or a GeoJSON
+file as a layer, drawn at the foot of the selected cloud; their coordinates
+are taken as they are, so the file must be in the frame of the clouds.</p>
+<p><strong>Box.</strong> A box appears round the selected layer, drawn in a little at the
+sides, with a square on each face (red for x, green for y, blue for z). Drag
+a square to move its face along its axis; a drag anywhere else turns the
+view as usual. <em>Corners</em> holds the box in numbers, <em>Whole layer</em> sets it to
+the bounds of the layer, and <em>Crop to box</em> makes a new layer of what is in
+it, or with <em>keep what is outside</em> of what is not.</p>
+<p><strong>Section.</strong> Two clicks place the ends of a line, and only the upright slab
+of the scene within half the <em>thickness</em> of that line, between its ends,
+stays in view: points, structure models, leaves and the lines drawn over
+them. What the section leaves out cannot be clicked. <em>&lt;</em> and <em>&gt;</em> move the
+section across itself by its thickness, so that successive steps neither
+overlap nor leave a gap; <em>Side view</em> looks square at it without
+perspective; <em>As a layer</em> makes a layer of the points of the selected layer
+that lie in it; <em>Clear</em> shows the whole scene again. The section stays when
+another tool is taken, so that points in it can be measured.</p>
+<p><strong>Tiles.</strong> A grid of square tiles is drawn over the selected layer. The
+grid stands on whole multiples of the tile size, so the tiles of two clouds,
+or of one cloud cut twice, are the same tiles. With a <em>buffer</em>, each tile
+also takes the points within that distance of it, marked 1 in a <code>buffer</code>
+attribute, for work near a tile's edge that needs the neighbours. <em>As
+layers</em> cuts the layer into its tiles, each a layer named by its lower left
+corner (up to 64 tiles); <em>Write files</em> writes each to a folder as
+<code>&lt;x&gt;_&lt;y&gt;.laz</code>. A tile that none of the layer's own points lies in is not
+made.</p>
+<h2 id="processing">Processing<a class="headerlink" href="#processing" title="Permanent link">&para;</a></h2>
+<p>The tools apply to the selected layer and call the functions described in
+the other guides, with the same defaults except where the table says
+otherwise. Steps run in the background, one at a time, and the interface
+stays usable meanwhile.</p>
+<p>Each tool shows the few settings that are changed most often. Below them,
+<em>All settings</em> opens every setting the tool has: those of the library's
+functions under the names they have there (<code>min_slices</code>, <code>max_edge</code>,
+<code>understorey_height</code>), so that they can be looked up in the other guides and
+used unchanged in Python, and the arguments the tool passes beside them.
+Hovering over a name gives what the library says of it. A value the library
+leaves unset reads <em>not set</em> and takes a box or a button to give; <em>Reset</em>
+puts the settings of that tool back to what the application starts with. The
+settings of the tools are remembered from one run to the next; <em>View &gt; Reset
+all tool settings</em> puts them all back. <em>File &gt; Export settings</em> writes
+them as a JSON file, a parameter set to keep with the results or to use on
+another plot, and <em>Import settings</em> reads one back. Where a circle is cropped, where a
+scanner stands and the matrix of a scan belong to the data in hand and are
+not carried over.</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ground and heights</td>
+<td><code>classification</code> (2 for ground) and <code>height</code> attributes; a terrain model, which can be exported</td>
+</tr>
+<tr>
+<td>Detect stems</td>
+<td>stems with their diameters, drawn in the view and listed in the table. A stem must be found in five slices (<em>Fewest slices</em>), where <code>trees.detect_stems</code> asks for three: shrubs and foliage seldom give that many, and a tree whose stem is occluded or cut by the edge of the cloud may not either, so lower it where trees are missed</td>
+</tr>
+<tr>
+<td>Stems by hand</td>
+<td>a stem the detection missed is added from a point clicked on its bark with the <em>Point</em> tool (<em>Add a stem here</em>, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (<em>Delete tree</em>): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. <em>Undo</em> and <em>Redo</em> beside the table (<code>Ctrl+Z</code>, <code>Ctrl+Shift+Z</code>) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh</td>
+</tr>
+<tr>
+<td>Segment trees</td>
+<td>a <code>tree_id</code> attribute (0 for no tree) and the tree heights. <em>Understorey height</em> is 10 m here, where <code>trees.segment_trees</code> has it off: low vegetation away from every stem then keeps its own points instead of flowing into the nearest tree, which matters for the structure models; it can cost a small tree its crown, so set it to 0 where the tree list matters more</td>
+</tr>
+<tr>
+<td>Prune trees</td>
+<td>the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed, as <code>trees.prune_trees</code> does; the rest are renumbered from 1 by decreasing diameter, and <code>tree_id</code> follows. Models and crown metrics made before are dropped, since the numbers change</td>
+</tr>
+<tr>
+<td>Run all steps</td>
+<td>the four above, one after another</td>
+</tr>
+<tr>
+<td>Structure models (QSM)</td>
+<td>a cylinder model of every segmented tree, or of the whole layer where it has no tree labels; drawn as meshes and listed with their volumes. Trees lower than <em>Lowest tree modelled</em> (4 m) are left out, since stems found in shrubs fit as short, very wide cylinders, and no cylinder is wider in radius than <em>Widest cylinder</em> (0.6) times the stem diameter</td>
+</tr>
+<tr>
+<td>Separate leaves and wood</td>
+<td>a <code>wood</code> attribute (1 for wood), tree by tree</td>
+</tr>
+<tr>
+<td>Leaf angle distribution</td>
+<td>a chart of leaf inclination with its mean, beta parameters and nearest de Wit type</td>
+</tr>
+<tr>
+<td>Plant area profile</td>
+<td>a chart of plant area density against height, with the plant area index</td>
+</tr>
+<tr>
+<td>Classify understorey</td>
+<td>an <code>understorey</code> attribute (1 for the low vegetation that is in no tree): points off the ground, between 0.1 m and the height given (5 m), that carry no tree label, and, where asked, the whole of every tree lower than a height. Before the trees are segmented the stems stand in for them, and the trees' low branches count as understorey. With <em>Write LAS classes too</em>, <code>classification</code> takes 3 for the understorey and 5 for the points of the trees. The result rests on the segmentation: segment with <em>Understorey height</em> on, so that the low vegetation is not given to the trees first</td>
+</tr>
+<tr>
+<td>Crown metrics</td>
+<td>crown area, width and base height, added to the tree table</td>
+</tr>
+<tr>
+<td>Place leaves on the models</td>
+<td>leaves on the structure models, from the leaf points (<code>wood</code> = 0) and their angles; drawn, and exported as OBJ</td>
+</tr>
+<tr>
+<td>Gap probability and plant area</td>
+<td>charts of gap probability by zenith and of plant area volume density, with effective PAI (hinge, linear, weighted, Miller), clumping, cover and canopy height; needs pulse data</td>
+</tr>
+<tr>
+<td>Hemispherical image</td>
+<td>the image the scanner would have taken, saved as PNG; needs pulse data</td>
+</tr>
+<tr>
+<td>Ray-traced voxels</td>
+<td>the sampled voxels as a new layer (<code>pad_fpl</code>, <code>transmittance</code>, <code>num_beams</code>, <code>num_hits</code>), their mean profile, and the voxel file; needs pulse data</td>
+</tr>
+<tr>
+<td>Tree change</td>
+<td>survivors, deaths and recruits between this layer and a later epoch, increments with their uncertainty, the plot summary, and the change of the structure models where both layers have them</td>
+</tr>
+<tr>
+<td>Align to target (ICP)</td>
+<td>a new layer, moved onto the target layer; the two must already be roughly aligned</td>
+</tr>
+<tr>
+<td>Apply matrix file, merge visible layers</td>
+<td>a new layer; a merged layer carries a <code>scan_id</code> attribute</td>
+</tr>
+<tr>
+<td>Cloud distance</td>
+<td>a <code>c2c_distance</code> attribute: distance to the nearest point of another layer</td>
+</tr>
+<tr>
+<td>M3C2</td>
+<td><code>m3c2_distance</code>, <code>m3c2_lod</code> and <code>m3c2_significant</code> attributes between two epochs</td>
+</tr>
+<tr>
+<td>Scan quality</td>
+<td>a <code>stem_residual</code> attribute and a chart of the spread on the stems, with the offset of each scan where the layer has a <code>scan_id</code></td>
+</tr>
+<tr>
+<td>Voxel downsample, random subsample, remove outliers</td>
+<td>a new layer</td>
+</tr>
+<tr>
+<td>Crop to circle, filter</td>
+<td>a new layer; the filter takes an attribute expression such as <code>height &gt; 2 &amp; classification != 2</code></td>
+</tr>
+</tbody>
+</table>
+<p>See <a href="../quickstart/">Plot workflow</a>, <a href="../trees/">Trees and crowns</a>,
+<a href="../qsm/">QSMs</a>, <a href="../leaves/">Leaves on a QSM</a>, <a href="../change/">Change detection</a>,
+<a href="../quality/">Scan quality</a> and <a href="../masking/">Masking</a> for the methods.</p>
+<p>The lower panel holds the results of the selected layer in tabs: the tree
+table, the structure models, the charts and the coregistration. Layers are
+saved as LAS, LAZ, PLY or text; tables and chart values as CSV; cylinders
+and meshes of the structure models into a folder; terrain and canopy height
+models as GeoTIFF or ASCII grids; the view as a PNG.</p>
+<p>A cloud larger than the display budget (20 million points a layer by
+default, set under <em>Display</em>) is thinned at random for display only:
+processing always uses every point.</p>
+<p>While the view turns, pans or zooms, fewer points are drawn, and the whole
+cloud returns a fifth of a second after the view comes to rest. How many are
+drawn while moving is set from the time the frames take on the graphics card
+of the machine, so that the motion stays smooth: several million on a
+discrete card, one to two million on integrated graphics, and never fewer
+than 250 000. Points one pixel across (set under <em>Display</em>) are the
+cheapest to draw.</p>
+<h3 id="cropping-to-an-outline-over-the-view">Cropping to an outline over the view<a class="headerlink" href="#cropping-to-an-outline-over-the-view" title="Permanent link">&para;</a></h3>
+<p>Under <em>Crop and filter</em>, beside the crop to a circle, <em>Outline over the
+view</em> crops the selected layer to an outline drawn over the view as it
+stands, from any side. (A box, and a polygon on the map that is kept as a
+layer, are <a href="#tools-of-the-view">tools of the view</a>.) Click in the view to
+place the corners; Backspace takes the last one back, and Enter, a double
+click or <em>Crop to outline</em> crops. The crop keeps everything behind the
+outline as it is seen, at any depth, so turn the view first: a side view
+gives a slice through the stand. It makes a new layer and leaves the old one
+as it was; <em>keep what is outside</em> cuts the outline out of the cloud instead.
+The view is held while an outline is being drawn, and the outline is dropped
+if the view changes under it (the window or a panel resized). Escape puts
+the tool away.</p>
+<h3 id="the-command-for-a-tool">The command for a tool<a class="headerlink" href="#the-command-for-a-tool" title="Permanent link">&para;</a></h3>
+<p>The tools that have a counterpart on the command line carry a small
+<em>Command</em> button beside the button that runs them: ground and heights, the
+canopy height model, the trees (one command for stems, segmentation and
+pruning), the plant area profile, the structure models, the ray-traced
+voxels, voxel downsampling, and coregistration. It copies to the clipboard
+the <a href="../cli/"><code>sylva</code></a> command that does the same with the settings of the
+panel on the file of the selected layer, and writes it to the messages.</p>
+<p>The command line sets fewer things than the panels. Where a setting in use
+differs from the library's value and the command has no option for it, the
+command comes with a comment line that names it, for example:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># One command detects the stems, segments the trees and prunes them: the three steps of the Trees tool</span>
+<span class="c1"># Tree settings not set by this command, which uses the library's values: stems.min_slices = 5, segment.understorey_height = 10, prune.min_slenderness = ...</span>
+sylva<span class="w"> </span>trees<span class="w"> </span>plot_norm.laz<span class="w"> </span>-o<span class="w"> </span>plot_trees.csv<span class="w"> </span>--segment<span class="w"> </span>plot_segmented.laz<span class="w"> </span>--min-dbh<span class="w"> </span><span class="m">0</span>.03<span class="w"> </span>--voxel<span class="w"> </span><span class="m">0</span>.03<span class="w"> </span>--min-height<span class="w"> </span><span class="m">3</span><span class="w"> </span>...
+</code></pre></div>
+<p>With such a comment the command is not the same run as the tool: use the
+Python functions, which take every setting under the same names, to repeat
+it exactly. The commands name their files as the command line does
+(<code>plot_norm.laz</code>, <code>plot_trees.csv</code>, <code>plot_segmented.laz</code>), and a layer that
+was not read from a file stands as <code>INPUT.laz</code>. The steps recorded in a
+debug bundle carry their command too.</p>
+<h2 id="batch-jobs">Batch jobs<a class="headerlink" href="#batch-jobs" title="Permanent link">&para;</a></h2>
+<p><em>File &gt; Batch jobs</em> runs the same steps on many files, one after another.</p>
+<ol>
+<li><strong>Files.</strong> Add files, or every LAS, LAZ and PLY file of a folder.</li>
+<li><strong>Steps.</strong> Tick the steps to run: ground and heights, stems,
+   segmentation, pruning, crown metrics, understorey, leaf and wood
+   separation, structure models. They run in that order, each with the
+   settings of its tool as they stand in the panel on the right.</li>
+<li><strong>Outputs.</strong> Choose what to write: the cloud with the attributes the
+   steps gave it (<code>plot_processed.laz</code>, or LAS or PLY), the tree table
+   (<code>plot_trees.csv</code>), the terrain model (<code>plot_dtm.tif</code>) and the structure
+   models (<code>plot_qsm.csv</code> and <code>plot_cylinders/</code>); and where: beside each
+   file, or in one folder.</li>
+</ol>
+<p><em>Run the batch</em> reads the first file as a layer, takes it through the steps,
+writes its results, closes it and goes on to the next, so that memory holds
+one cloud at a time (unless <em>Keep every file open</em> is ticked). The window
+shows the file in hand and, for each file done, what was written or why it
+failed. A file that fails (it cannot be read, no stems are found) is noted
+and the batch goes on; <em>Stop</em> ends the batch after the step that is running.</p>
+<p><em>Save batch</em> writes the files, steps and outputs with the settings of every
+tool as one JSON file, and <em>Load batch</em> takes them all back, so that the
+file is the whole job. <code>sylva-gui --batch FILE</code> opens the window and runs
+it. <em>Copy commands</em> gives a shell script of the <code>sylva</code> commands that do
+what the batch does, for running where there is no display; the comments at
+its head say which settings and steps the command line cannot carry.</p>
+<h2 id="projects">Projects<a class="headerlink" href="#projects" title="Permanent link">&para;</a></h2>
+<p><em>File &gt; Save project</em> (<code>Ctrl+Shift+S</code>) writes the whole session to one file
+(<code>.sylva</code>), to close the window on and come back to. <em>File &gt; Open project</em>
+puts it in the place of what is open; a project also opens from the command
+line (<code>sylva-gui plot.sylva</code>), from <em>Open recent</em>, from the welcome, and
+when it is dropped on the window. If the session holds work that is in no
+file, opening a project asks first.</p>
+<p>A project holds:</p>
+<ul>
+<li>every layer with its points, all their attributes, and its pulses;</li>
+<li>what was measured on each layer: the terrain model, the trees and their
+  crowns, the structure models, the leaves, the charts and images, a
+  coregistration, a tree change and a voxel grid;</li>
+<li>how each layer is drawn (what it is coloured by, the ramp and its range,
+  what is shown and hidden), the camera, and the selected layer and tree;</li>
+<li>the settings of every tool, the steps that ran and the messages.</li>
+</ul>
+<p>What comes back is what was saved, bit for bit: numbers are stored as the
+machine holds them, not as text, so a result read from a project is the
+result that was computed and a step run on it gives what it would have
+given before. The points are copied into the project, which therefore does
+not need the files the layers were read from, and is about as large as the
+session is in memory: 24 bytes a point for the coordinates, and from 1 to 8
+for each attribute.</p>
+<p>Once saved or opened, the session is that project: its name stands in the
+title of the window and <em>Save project</em> writes to it again without asking.
+<em>Save project as</em> asks for another file. The file is written beside its
+destination and put in its place when complete, so a save that fails (a
+full disk) leaves the project that was there. Saving waits for a running
+step to finish.</p>
+<p>Not kept are the lists for undoing edits and the scans chosen for a
+coregistration that has not run. A project saved while a segmentation is
+being edited by hand opens with the editor on that layer, the trees marked
+done still marked. A project written by a later version of Sylva whose file
+layout this version does not know is refused with a message that says so.</p>
+<p>A project is for going on with the work; to hand results to other software,
+export them (<em>Save layer as</em>, the export buttons of the results, or a debug
+bundle, whose files are in open formats).</p>
+<h2 id="debug-bundle">Debug bundle<a class="headerlink" href="#debug-bundle" title="Permanent link">&para;</a></h2>
+<p><em>File &gt; Export debug bundle</em> writes a folder that describes the session, to
+look into a problem or to send with a report:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>environment.json</code></td>
+<td>the program version, the machine and the command line</td>
+</tr>
+<tr>
+<td><code>settings.json</code></td>
+<td>the settings of every tool as they stood; <em>Import settings</em> reads it</td>
+</tr>
+<tr>
+<td><code>history.json</code></td>
+<td>every step that ran, in order: when it finished, how long it took, its message or error, and the settings of the tools where they had changed since the step before</td>
+</tr>
+<tr>
+<td><code>messages.txt</code></td>
+<td>the messages of the session; errors begin with <code>!</code></td>
+</tr>
+<tr>
+<td><code>layers.json</code></td>
+<td>every layer: its source file with its size and date, its points, bounds and attributes, and what was written for it</td>
+</tr>
+<tr>
+<td><code>NN_&lt;layer&gt;/</code></td>
+<td>the products of the layer: <code>trees.csv</code>, <code>terrain.tif</code>, <code>models.csv</code> and <code>cylinders/</code>, <code>leaves.obj</code>, <code>charts/</code>, <code>images/</code>, <code>coregistration/</code>, <code>tree_change/</code>, <code>voxels.vox</code></td>
+</tr>
+<tr>
+<td><code>problems.txt</code></td>
+<td>what could not be written, if anything</td>
+</tr>
+</tbody>
+</table>
+<p>With <em>Include the points</em> ticked, each layer's folder also holds its points
+with every attribute (<code>points.laz</code>) and its pulses (<code>pulses.parquet</code>), so
+that the session can be repeated without the source files; large clouds make
+a large bundle. The settings in the history are those in force when a step
+finished, which differ from those it started under only if they were changed
+while it ran.</p>
+<h2 id="editing-the-segmentation">Editing the segmentation<a class="headerlink" href="#editing-the-segmentation" title="Permanent link">&para;</a></h2>
+<p>Every result after the segmentation rests on it, so its mistakes are worth
+putting right by hand. <em>Edit segmentation</em> in the menu bar opens the editor
+on the selected layer, and its panel takes the place of the tools. The trees
+are reviewed one at a time: the tree under review is shown in a box with the
+trees whose points come near it and the unassigned points around it, and
+nothing else, so a crowded plot stays readable. The workflow and the keys
+follow <a href="https://github.com/UQ-EORC/Segfix">Segfix</a>. While the editor is open
+every point shown stays in view as the camera moves (elsewhere a large
+cloud is thinned while it moves and drawn in full when it rests), since a
+tree is judged by its thin parts; and the tools of the view are put down.</p>
+<ol>
+<li>Look at the tree. If it is right, press <strong>Space</strong>: it is marked done and
+   the nearest tree not yet done becomes the one under review.</li>
+<li>If it needs fixing, select points and say where they belong. The tree
+   under review is always the implicit target.</li>
+<li><em>Finish editing</em> when the plot is done, or at any time.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Space</code></td>
+<td>Mark the tree done and move to the next one not done</td>
+</tr>
+<tr>
+<td><code>Z</code> / <code>V</code></td>
+<td>Previous / next tree, without marking anything</td>
+</tr>
+<tr>
+<td><code>Q</code></td>
+<td>Lasso: drag a loop round points to select them; Shift adds</td>
+</tr>
+<tr>
+<td><code>W</code></td>
+<td>Lasso that takes only points of the tree under review</td>
+</tr>
+<tr>
+<td><code>E</code></td>
+<td>Cluster: click a point to take the connected patch of its tree; click the same spot again to grow it</td>
+</tr>
+<tr>
+<td><code>R</code> / <code>T</code></td>
+<td>Tighten / loosen the cluster gap one step</td>
+</tr>
+<tr>
+<td><code>Esc</code></td>
+<td>Back to turning the view; pressed again, clears the selection</td>
+</tr>
+<tr>
+<td><code>A</code></td>
+<td>Add the selection to the tree under review</td>
+</tr>
+<tr>
+<td><code>1</code> to <code>5</code></td>
+<td>Move the selection into the first to fifth neighbouring tree, nearest first</td>
+</tr>
+<tr>
+<td><code>S</code></td>
+<td>Split the selection off as a new tree, which joins the queue not done</td>
+</tr>
+<tr>
+<td><code>D</code></td>
+<td>Unassign the selection, or the whole tree if nothing is selected</td>
+</tr>
+<tr>
+<td><code>X</code>, <code>Delete</code></td>
+<td>Mark the selection as noise, or the whole tree if nothing is selected</td>
+</tr>
+<tr>
+<td><code>B</code></td>
+<td>Invert the selection within what is on display</td>
+</tr>
+<tr>
+<td><code>F</code></td>
+<td>Show or hide the unassigned and noise points</td>
+</tr>
+<tr>
+<td><code>G</code> / <code>Shift+G</code></td>
+<td>Hide / fade every other loaded tree</td>
+</tr>
+<tr>
+<td><code>C</code></td>
+<td>Cross section on or off</td>
+</tr>
+<tr>
+<td><code>Shift+Q</code> / <code>Shift+C</code></td>
+<td>Draw a section outline / turn it on or off</td>
+</tr>
+<tr>
+<td><code>Ctrl+Z</code> / <code>Ctrl+Shift+Z</code></td>
+<td>Undo / redo</td>
+</tr>
+</tbody>
+</table>
+<p>With no tool in hand the mouse turns the view as usual, and a double click
+on a point turns the view about it. With a tool in hand the left button
+belongs to the tool and the right one turns the view.</p>
+<p>The lasso takes every point under it whatever its depth, but only points on
+display: a hidden tree, or whatever a section leaves out, is out of its
+reach. A faded tree is drawn faintly and can still be selected. The cluster
+tool takes the patch of one tree that is physically joined to the point
+clicked. How wide a hole still counts as joined is the gap, in multiples of
+the cloud's typical point spacing; it starts at one spacing, so a first
+click is a small seed, and each further click on the same spot loosens it a
+step (1, 1.5, 2, 3, 4, 6, 8, 12, 16).</p>
+<p>The commonest fix, a patch of crown given to the wrong neighbour, is a lasso
+and one key: the neighbours are listed as coloured buttons nearest first,
+the first five on <code>1</code> to <code>5</code>. <em>Listed above: trees within</em> sets how near a
+tree must come to count as a neighbour (1 m unless changed). A fragment
+split from a tree is merged back by selecting it and pressing <code>A</code>. Leftover
+unassigned points may hide a missed tree: select them and press <code>S</code>. Noise
+is kept apart from the unassigned points (<code>tree_id</code> -1 rather than 0), so
+that a bush or a wall dismissed once is not mistaken for a missed tree
+later.</p>
+<p>Two sections cut a crowded canopy down: a slab along X, Y or Z between two
+values, and an outline drawn in the view, which is fixed to the points when
+drawn so that the view can turn afterwards. Both go when another tree comes
+under review.</p>
+<p>On finishing, the tree table follows the labels: a tree with no points left
+goes, a new tree gets a stem position and, where its points near breast
+height allow a circle, a diameter, and heights and point counts are taken
+afresh. Structure models, leaves, crown metrics and tree change computed
+from the old labels are cleared, to be computed again. The <code>wood</code> attribute
+is kept but was separated tree by tree, so it should be computed again as
+well. The labels are saved with the layer (<em>File &gt; Save layer as</em>). The
+trees marked done are remembered while the layer stays open, but are not
+written to the file.</p>
+<h2 id="pulse-data">Pulse data<a class="headerlink" href="#pulse-data" title="Permanent link">&para;</a></h2>
+<p>Gap probability, hemispherical images and ray-traced voxels need the
+pulses, not only the points: where each pulse was fired from and which way
+it went, including those that returned nothing. A shots file (<code>.parquet</code>)
+opens as pulses; <em>File &gt; Open ray cloud as pulses</em> reads a point file that
+carries the start of every ray. A layer of pulses shows their echoes as
+points, and the <em>Pulse data</em> tools appear for it. Heights for the echoes
+come from <em>Ground and heights</em> on that layer.</p>
+<p><em>File &gt; Read RIEGL scan as pulses</em> reads <code>.rxp</code> scans through RiVLib, which
+must be installed (see <a href="../../install/">RIEGL formats</a>). Every pulse fired is
+kept with its echoes, and the pulses that returned nothing are recovered
+from the timing and geometry of those that did. Three settings matter:</p>
+<ul>
+<li><em>Sweep from zenith</em>: the first and last zenith of the mirror sweep, from
+  the scan pattern (30 to 130 degrees is common). Left out, each line is
+  taken to end at its outermost return, and the pulses into open sky beyond
+  it are lost, which biases gap probability low near the zenith.</li>
+<li><em>Keep every n-th pulse fired</em>: thins the scan, counting the pulses fired
+  whether or not they returned.</li>
+<li><em>Matrix file</em>: a 4x4 matrix that places the scan, such as its SOP from the
+  project or the <code>.dat</code> of a coregistration. Without one the pulses stay in
+  the scanner's own frame, which is level only if the scanner was; a scan
+  taken on a tilt mount needs its matrix before heights mean anything.</li>
+</ul>
+<p>The message written when the scan is read gives the mirror lines found, the
+zenith limits and step, and how many pulses without a return were recovered
+within the lines and beyond their ends. From the command line, <code>--pulses</code>
+reads the files given as pulses:</p>
+<div class="highlight"><pre><span></span><code>sylva-gui<span class="w"> </span>ScanPos001/scan.rxp<span class="w"> </span>--pulses<span class="w"> </span>--sweep<span class="w"> </span><span class="m">30</span>,130<span class="w"> </span>--matrix<span class="w"> </span>ScanPos001.DAT<span class="w"> </span>--pulse-stride<span class="w"> </span><span class="m">4</span>
+</code></pre></div>
+<p>The grid of <em>Ray-traced voxels</em> covers the echoes within a set range of the
+scanner (50 m unless changed): a real scan has stray echoes hundreds of
+metres away, and a grid stretched to them is mostly empty.</p>
+<p>A layer of points alone can be turned into pulses in two ways, both from a
+scanner position (typed, or 1.6 m above a selected point): <em>Treat as one
+scan</em> takes every point as an echo of a pulse from there, which suits a
+single scan in its scanner's frame but knows no pulse without a return, so
+gap probabilities are biased low; <em>Simulate a scan</em> scans the cloud on an
+angular grid and keeps the pulses that meet nothing, which suits trials
+and teaching rather than measurement.</p>
+<h2 id="coregistration">Coregistration<a class="headerlink" href="#coregistration" title="Permanent link">&para;</a></h2>
+<p><em>File &gt; Coregister scans</em> registers the scan positions of a survey to one
+another, as <a href="../cli/"><code>sylva coreg</code></a> does. The scans are chosen as a RiSCAN
+PRO project or scanner <code>.PROJ</code> folder (which also supplies the levelling,
+the reflective targets and rough positions it records), as one file per
+scan position, or as a simulated survey for trying the tool. Progress is
+written to the messages. The registered scans are merged into a new layer
+coloured by scan, with the scanner positions marked and the pairs drawn
+between them (green where accepted, red where rejected). The
+<em>Coregistration</em> tab lists the scans and the report, and <em>Save transforms</em>
+writes <code>transforms.json</code>, <code>report.txt</code> and one matrix per scan. <em>Save HTML
+report</em> writes a single HTML file with a map of the survey, the scans, and
+the pairs from worst to best, which needs no other file to read.</p>
+<h2 id="images-without-a-window">Images without a window<a class="headerlink" href="#images-without-a-window" title="Permanent link">&para;</a></h2>
+<p><code>--render</code> draws the scene to a PNG and exits, with no window, which suits
+remote machines and scripted figures. <code>--process</code> runs the plot workflow on
+each cloud first, <code>--analyse</code> the analyses after it, and <code>--survey</code>
+coregisters a project:</p>
+<div class="highlight"><pre><span></span><code>sylva-gui<span class="w"> </span>plot.laz<span class="w"> </span>--process<span class="w"> </span>--render<span class="w"> </span>plot.png<span class="w"> </span>--size<span class="w"> </span>2400x1600<span class="w"> </span>--view<span class="w"> </span>top<span class="w"> </span>--ortho<span class="w"> </span>--colour<span class="w"> </span>tree_id
+sylva-gui<span class="w"> </span>plot.laz<span class="w"> </span>--analyse<span class="w"> </span>--models-only<span class="w"> </span>--render<span class="w"> </span>models.png
+sylva-gui<span class="w"> </span>--survey<span class="w"> </span><span class="m">2024</span>-05-01.PROJ<span class="w"> </span>--render<span class="w"> </span>survey.png<span class="w"> </span>--view<span class="w"> </span>top<span class="w"> </span>--ortho
+</code></pre></div>
+<h2 id="scope">Scope<a class="headerlink" href="#scope" title="Permanent link">&para;</a></h2>
+<p>The viewer covers the terrestrial tools. Pooling the gap profiles of several
+scan positions, occlusion change between epochs, and the airborne and
+fusion tools are available from Python and the <code>sylva</code> command.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      &copy; 2026 Tim Devereux, The University of Queensland &middot; GPL-3.0-or-later
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.suggest"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  <script data-mkdocs-jupyter-mathjax="{&quot;url&quot;: &quot;https://cdn.jsdelivr.net/npm/mathjax@4.1.3/tex-mml-chtml.js&quot;, &quot;version&quot;: 4}">
+/* Shared by full pages and Material's instant navigation. */
+(() => {
+  const config = JSON.parse(document.currentScript.dataset.mkdocsJupyterMathjax);
+  if (window.mkdocsJupyterMathJax) return;
+
+  let loading;
+  let queue = Promise.resolve();
+  let previous = [];
+
+  const ready = async () => {
+    if (!loading) {
+      loading = (async () => {
+        let math = window.MathJax;
+        if (!math?.typesetPromise) {
+          const url = new URL(config.url, document.baseURI).href;
+          const existing = Array.from(document.scripts).find(script =>
+            script.src && (script.src === url || script.id === 'MathJax-script' ||
+              (/mathjax/i.test(script.src) &&
+               /\/(?:MathJax|latest|(?:tex|mml)(?:-mml)?-(?:chtml|svg))\.js(?:[?#]|$)/i.test(script.src))));
+          if (existing) {
+            if (!math?.startup?.promise) {
+              await new Promise((resolve, reject) => {
+                existing.addEventListener('load', resolve, { once: true });
+                existing.addEventListener('error', reject, { once: true });
+              });
+            }
+          } else {
+            // Keep site macros, delimiters and startup hooks when supplied.
+            const options = math || {};
+            window.MathJax = {
+              ...options,
+              loader: {
+                ...options.loader,
+                load: Array.from(new Set(['ui/safe', ...(options.loader?.load || [])]))
+              },
+              startup: { typeset: false, ...options.startup },
+              tex: {
+                tags: 'ams',
+                useLabelIds: true,
+                inlineMath: [['$', '$'], ['\\(', '\\)']],
+                displayMath: [['$$', '$$'], ['\\[', '\\]']],
+                processEscapes: true,
+                processEnvironments: true,
+                ...options.tex
+              }
+            };
+            await new Promise((resolve, reject) => {
+              const script = document.createElement('script');
+              script.src = config.url;
+              script.id = 'MathJax-script';
+              script.async = true;
+              script.onload = resolve;
+              script.onerror = reject;
+              document.head.appendChild(script);
+            });
+          }
+        }
+        math = window.MathJax;
+        await math.startup.promise;
+        return math;
+      })();
+    }
+    const math = await loading;
+    // A site owner can extend the v3 queue again on each navigation.
+    await math.startup.promise;
+    return math;
+  };
+
+  const unrendered = node => {
+    if (node.matches('mjx-container')) return [];
+    if (!node.querySelector('mjx-container')) return [node];
+    // In v3, scanning generated assistive MathML again produces nested output.
+    return Array.from(node.children).flatMap(unrendered);
+  };
+
+  const refresh = () => {
+    // A separate chain also serializes v3, without changing v4's startup promise.
+    queue = queue.then(async () => {
+      const notebooks = Array.from(document.querySelectorAll('.jupyter-wrapper'));
+      if (!notebooks.length && !previous.length) return;
+      if (notebooks.length === previous.length &&
+          notebooks.every((node, index) => node === previous[index])) return;
+      const math = await ready();
+      if (previous.length) {
+        math.typesetClear(previous);
+        math.texReset();
+      }
+      previous = notebooks.filter(node => node.isConnected);
+      const pending = previous.flatMap(unrendered);
+      if (pending.length) await math.typesetPromise(pending);
+    }).catch(error => console.error('mkdocs-jupyter: MathJax rendering failed', error));
+    return queue;
+  };
+
+  window.mkdocsJupyterMathJax = { refresh };
+  const start = () => {
+    if (typeof document$ !== 'undefined') document$.subscribe(refresh);
+    else refresh();
+  };
+  // Theme bundles and user-provided MathJax scripts can follow notebook content.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else start();
+})();
+
+</script>
+</body>
+</html>
