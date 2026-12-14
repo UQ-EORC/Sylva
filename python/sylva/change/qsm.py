@@ -252,11 +252,22 @@ class QSMChange:
         }
 
 
+def _radius_sigma(sigma, n: int, what: str):
+    """Per-cylinder radius uncertainties as a float array, or None."""
+    if sigma is None:
+        return None
+    s = np.ascontiguousarray(sigma, dtype=float)
+    if s.ndim != 1 or len(s) != n:
+        raise ValueError(f"{what} must have one value per cylinder ({s.size} for {n} cylinders)")
+    return s
+
+
 def compare_qsms(qsm_a: QSM, qsm_b: QSM, grid_a=None, grid_b=None, *, height_step: float = 1.0,
                  max_base_distance: float = 0.5, max_angle: float = 35.0, parent_penalty: float = 1.0,
                  direction_reach: float = 1.0, min_measured: float = 0.5, min_fits: int = 3,
                  radius_sigma: float = 0.001, clip: float = 3.0, min_observed: float = 0.5, max_filled: float = 0.5,
-                 top_band: float = 1.0, crown_branch_length: float = 1.0, crown_slice: float = 0.5) -> QSMChange:
+                 top_band: float = 1.0, crown_branch_length: float = 1.0, crown_slice: float = 0.5,
+                 radius_sigma_a=None, radius_sigma_b=None) -> QSMChange:
     """Compare two models of one tree from two epochs.
 
     Both models must be in one frame (align the epochs first). The stem is
@@ -316,6 +327,14 @@ def compare_qsms(qsm_a: QSM, qsm_b: QSM, grid_a=None, grid_b=None, *, height_ste
         this distance of its top (m).
     crown_branch_length, crown_slice
         Crown base and slice height, as in :meth:`sylva.qsm.QSM.metrics`.
+    radius_sigma_a, radius_sigma_b
+        Optional measurement uncertainty of each cylinder's radius (m), one
+        value per cylinder of that model, as :func:`sylva.qsm.radius_sigma`
+        gives from the points and the beam. In a stem bin and along a
+        branch, the median variance of the measured cylinders is added to
+        ``radius_sigma`` squared, so parts seen from one side, from far off
+        or by few points carry a wider uncertainty than the rest. A value
+        that is not finite leaves its cylinder out of that median.
 
     Returns
     -------
@@ -352,7 +371,9 @@ def compare_qsms(qsm_a: QSM, qsm_b: QSM, grid_a=None, grid_b=None, *, height_ste
     b = _cylinders(qsm_b, "qsm_b")
     s = _settings(height_step, max_base_distance, max_angle, parent_penalty, direction_reach, min_measured,
                   min_fits, radius_sigma, clip, min_observed, max_filled, top_band, crown_branch_length, crown_slice)
-    d = _core.change_compare_qsms(a, b, s, _grid(grid_a, "grid_a"), _grid(grid_b, "grid_b"))
+    sa = _radius_sigma(radius_sigma_a, len(a), "radius_sigma_a")
+    sb = _radius_sigma(radius_sigma_b, len(b), "radius_sigma_b")
+    d = _core.change_compare_qsms(a, b, s, _grid(grid_a, "grid_a"), _grid(grid_b, "grid_b"), sa, sb)
     return QSMChange._from_core(d)
 
 
@@ -504,11 +525,13 @@ def compare_plot_qsms(qsms_a, qsms_b, pairs: Iterable | TreeMatch, deaths: Itera
             if t in seen:
                 raise ValueError(f"tree {t} of epoch {which} appears more than once")
             seen.add(t)
-    names = set(compare_qsms.__kwdefaults__)
+    # The per-cylinder uncertainties belong to one pair of models, not to a plot.
+    defaults = {k: v for k, v in compare_qsms.__kwdefaults__.items() if not k.startswith("radius_sigma_")}
+    names = set(defaults)
     unknown = set(settings) - names
     if unknown:
         raise ValueError(f"unknown settings: {', '.join(sorted(unknown))}")
-    kw = {**compare_qsms.__kwdefaults__, **settings}
+    kw = {**defaults, **settings}
     s = _settings(**kw)
 
     def model(models, t, name):

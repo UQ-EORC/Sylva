@@ -606,6 +606,13 @@ In Sylva: the definition of merchantable volume that
 minimum length, above the stump), as the data set's script takes it from
 cylinder models with the R package arbor.
 
+Verhoeven, V. B., Casella, E., Åkerblom, M., & Raumonen, P. (2026). A method
+for propagating uncertainty of LiDAR measurements to QSM-derived tree
+metrics. *Remote Sensing, 18*(12), 2005.
+<https://doi.org/10.3390/rs18122005>
+In Sylva: the beam model of point uncertainty in `qsm.beam_sigma` and
+`qsm.radius_sigma`, and refitting to redrawn clouds in `qsm.uncertainty`.
+
 Wielgosz, M., Puliti, S., & Astrup, R. (2026). *SegmentAnyTreeV2: Scaling
 transformer-based tree instance segmentation across sensors, platforms, and
 forests* (arXiv:2606.08206) [Preprint]. arXiv.

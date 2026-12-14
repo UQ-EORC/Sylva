@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use numpy::{IntoPyArray, PyReadonlyArray2, PyReadonlyArray3};
+use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -166,13 +166,15 @@ fn change_to_py<'py>(py: Python<'py>, c: &QsmChange) -> PyResult<Bound<'py, PyDi
 
 /// Compares two models of one tree.
 #[pyfunction]
-#[pyo3(signature = (cylinders_a, cylinders_b, params, grid_a=None, grid_b=None))]
-fn change_compare_qsms<'py>(py: Python<'py>, cylinders_a: PyReadonlyArray2<f64>, cylinders_b: PyReadonlyArray2<f64>, params: &Bound<'_, PyDict>, grid_a: Option<Grid<'_>>, grid_b: Option<Grid<'_>>) -> PyResult<Bound<'py, PyDict>> {
+#[pyo3(signature = (cylinders_a, cylinders_b, params, grid_a=None, grid_b=None, radius_sigma_a=None, radius_sigma_b=None))]
+#[allow(clippy::too_many_arguments)]
+fn change_compare_qsms<'py>(py: Python<'py>, cylinders_a: PyReadonlyArray2<f64>, cylinders_b: PyReadonlyArray2<f64>, params: &Bound<'_, PyDict>, grid_a: Option<Grid<'_>>, grid_b: Option<Grid<'_>>, radius_sigma_a: Option<PyReadonlyArray1<f64>>, radius_sigma_b: Option<PyReadonlyArray1<f64>>) -> PyResult<Bound<'py, PyDict>> {
     let a = qsm_from_rows(cylinders_a)?;
     let b = qsm_from_rows(cylinders_b)?;
     let p = params_from_py(params)?;
     let (ga, gb) = (grid_from_py(grid_a)?, grid_from_py(grid_b)?);
-    let c = py.detach(|| cq::compare_qsms(&a, &b, ga.as_ref(), gb.as_ref(), &p)).map_err(err)?;
+    let (sa, sb) = (radius_sigma_a.map(|s| s.as_array().to_vec()), radius_sigma_b.map(|s| s.as_array().to_vec()));
+    let c = py.detach(|| cq::compare_qsms_with(&a, &b, ga.as_ref(), gb.as_ref(), &p, sa.as_deref(), sb.as_deref())).map_err(err)?;
     change_to_py(py, &c)
 }
 

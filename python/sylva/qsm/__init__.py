@@ -10,6 +10,12 @@ distance from the base over a kNN graph, splits bins into connected segments
 and links parents.
 """
 
+from .beam import (  # noqa: F401
+    QSMUncertainty,
+    beam_sigma,
+    radius_sigma,
+    uncertainty,
+)
 from .buttress import (  # noqa: F401
     Buttress,
     TreeMesh,
@@ -36,4 +42,5 @@ from .wood import (  # noqa: F401
 )
 
 __all__ = ["QSM", "PlotQSMs", "build_plot", "fit_cylinder", "fit_cylinder_ransac", "skeletonize", "build_qsm", "wood_points",
-           "write_obj", "write_ply_mesh", "Buttress", "buttress_mesh", "TreeMesh"]
+           "write_obj", "write_ply_mesh", "Buttress", "buttress_mesh", "TreeMesh", "QSMUncertainty", "beam_sigma",
+           "radius_sigma", "uncertainty"]

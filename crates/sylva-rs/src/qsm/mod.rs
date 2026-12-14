@@ -16,6 +16,7 @@ pub mod metrics;
 pub mod model;
 pub mod ops;
 pub mod plot;
+pub mod uncertainty;
 pub mod weighted;
 pub mod wood;
 
