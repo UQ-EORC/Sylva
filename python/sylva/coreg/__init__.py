@@ -87,7 +87,15 @@ from .reflectors import (
     read_tiepoint_list,
 )
 from .simulate import Plot, Survey, scan_plot, simulate_plot, simulate_survey
-from .stems import Stem, StemDetectionConfig, StemMap, detect_stems, stem_map_from_arrays
+from .stems import (
+    Stem,
+    StemDetectionConfig,
+    StemMap,
+    detect_stems,
+    stem_bark_heights,
+    stem_map_from_arrays,
+    stem_top_heights,
+)
 from .transforms import (
     invert,
     kabsch,
@@ -154,7 +162,9 @@ __all__ = [
     "se3_log",
     "simulate_plot",
     "simulate_survey",
+    "stem_bark_heights",
     "stem_map_from_arrays",
+    "stem_top_heights",
     "transform_difference",
     "transform_points",
     "voxel_downsample",

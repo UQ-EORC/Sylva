@@ -95,7 +95,41 @@ refines it on stable features only:
   within `stem_tolerance` (a stem thickens, but its axis stays where it
   was), which fixes x, y and the rotation about z;
 - **terrain**: the height of the new terrain model above the reference one,
-  which fixes z and the two tilts.
+  which fixes z and the two tilts. Only terrain both epochs sampled well is
+  compared: within `ground_radius` (30 m) of `ground_centre` (the middle of
+  the reference epoch's points unless given) and in cells holding at least
+  `ground_min_points` (10) points in each epoch. A merged cloud has returns
+  far beyond the scan positions, but few of them reach the ground there, and
+  the terrain model follows the understorey; on one plot that alone lowered
+  the later epoch by 18 cm. Set `ground_radius` to the reach of the scan
+  positions, and `ground_min_points` to suit how the clouds were thinned.
+
+Not every detected stem is a trunk. In dense understorey the detector also
+fits circles to shrubs and clumps of foliage, and those do not recur between
+surveys. Three safeguards apply:
+
+- a stem is offered for matching only when its own surface is followed up
+  to `min_stem_height` (6 m). `sylva.coreg.stem_bark_heights` climbs from
+  the reference height in 0.5 m slabs and looks in each for a circle of
+  about the stem's radius, empty inside, where the stem is expected; a
+  shrub under a tree's crown has returns above it but no bark.
+  `prepare_scan` records the result as `Stem.bark_height`, beside
+  `Stem.top_height`, the height the returns as such reach
+  (`stem_top_heights`);
+- a `StemMapWarning` is raised when a stem map looks like understorey
+  (`StemMap.clutter()`: most stems chained over the fewest slices allowed and
+  leaning, or most with nothing above them);
+- with fewer than `min_stems` (3) matched stems, x, y and the rotation about z
+  stay at the starting transform and only the terrain is refined, with a
+  warning. One or two stems fix neither a position nor a heading, and the
+  terrain's slope otherwise slides the epoch sideways.
+
+`stem_weights=True` weights each pair by `Stem.trunk_weight` (fit quality and
+uprightness); it is off by default because it did not help on either of the
+two plots it was tried on. Where the warning is raised, check the result
+against the starting registration before using it: on a shrubby woodland
+plot the stems scattered by 8 cm whatever was done, and the registration the
+epochs arrived with was the better one.
 
 Robust Gauss-Newton with Huber (1964) weights, each feature type weighted by
 its own spread, gives the transform and the covariance of its six
@@ -134,6 +168,26 @@ and when the DBH grew by at most `dbh_tolerance` (35 %) or shrank by at most
 `max_shrink` (15 %): stems do not shrink, so a felled tree and the sapling
 beside it are a death and a recruit, not one tree that lost half its
 diameter.
+
+Detection favours recall, so some candidates are shrubs, clumps of foliage
+or low branches, and those do not recur between surveys: matched as they
+are, each is a death in one epoch and a recruit in the other.
+`trees.detect_stems` therefore follows every candidate's surface upwards
+(`trees.bark_heights`: from breast height, every 0.5 m, a circle of about
+the stem's radius, empty inside, where the stem is expected) and records how
+far it goes as `Tree.bark_height`. `match_trees(..., min_bark_height=6)`
+matches trunks to trunks; a trunk left without a partner is then matched to
+the other epoch's remaining candidates, since bark seen in one survey is
+enough (the stem was hidden in the other); and every other candidate that
+did not pass is `not_trunk`, neither a death nor a recruit. On a 50 x 40 m
+section of a temperate forest scanned three years apart this took the
+matches from 96 survivors, 69 deaths and 63 recruits to the trunks alone,
+and the spread of the DBH increments from hundreds of millimetres either way
+to a few. It is strict: stems that fork low, are mostly hidden or are
+shorter than the limit do not pass, so use it for change on the trees that
+can be followed, not to count trees. `match_trees` also warns when most
+survivor pairs lie towards `max_distance` (`TreeMatch.near_limit()`), the
+mark of neighbours matched by chance.
 
 Stems left over are checked for merges and splits before they are called
 deaths or recruits. When a stem of the second epoch is wider than its own

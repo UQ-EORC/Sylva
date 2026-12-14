@@ -14,7 +14,8 @@ from . import _core
 from .pointcloud import PointCloud
 
 __all__ = [
-    "Tree", "fit_circle", "fit_circle_ransac", "detect_stems", "prune_trees", "basal_area",
+    "Tree", "fit_circle", "fit_circle_ransac", "detect_stems", "bark_heights", "prune_trees",
+    "basal_area",
     "dbh_profile",
     "merge_branches", "segment_trees", "merge_touching", "tree_heights", "crown_metrics", "crown_metrics_all",
     "convex_hull_area", "crown_shape", "detect_buttress",
@@ -47,6 +48,8 @@ class Tree:
         Stem lean from vertical (degrees).
     extra
         Free-form per-tree values, written out by :meth:`as_dict`.
+        :func:`detect_stems` puts ``bark_height`` and ``bark_slabs`` there
+        (:func:`bark_heights`).
     """
 
     tree_id: int
@@ -63,6 +66,12 @@ class Tree:
     quality: float = float("nan")
     """0-1 confidence combining fit residual, coverage and slice support."""
     extra: dict = field(default_factory=dict)
+
+    @property
+    def bark_height(self) -> float:
+        """Height above ground (m) up to which the stem's own surface was
+        followed (:func:`bark_heights`); NaN if it was not measured."""
+        return float(self.extra.get("bark_height", float("nan")))
 
     def as_dict(self) -> dict:
         """Flat dict of every field, with ``extra`` merged in; one row of a tree table.
@@ -150,7 +159,106 @@ def fit_circle_ransac(xy: np.ndarray, threshold: float = 0.01, iterations: int =
                                    min_radius, max_radius, seed)
 
 
-def detect_stems(cloud: PointCloud, height_attr: str = "height", **params) -> list[Tree]:
+def bark_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "height", *,
+                 reference_height: float = 1.3, step: float = 0.5, thickness: float = 0.3,
+                 max_height: float = 12.0, max_misses: int = 2, centre_tolerance: float = 0.15,
+                 radius_ratio: tuple[float, float] = (0.5, 1.3), max_interior: float = 0.3,
+                 min_coverage: float = 0.2, reach: float = 0.4, max_drift: float = 0.15,
+                 seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """How far up each stem its own surface is followed.
+
+    From ``reference_height`` upwards, every ``step``, the points of a slab
+    around the expected stem are clustered and fitted with circles as a
+    layer of :func:`detect_stems` is. The slab shows the stem when one of
+    them lies within ``centre_tolerance`` of where the stem is expected, has
+    a radius within ``radius_ratio`` of the last one seen, is seen over
+    ``min_coverage`` of its circumference and is empty inside (at most
+    ``max_interior`` of the points at it lie within it). The stem is then
+    expected where that circle is, moving on as the last two circles lean,
+    and has ended after more than ``max_misses`` slabs in a row without one.
+
+    A trunk is followed until its crown hides it. A candidate chained
+    through a shrub, a clump of foliage or low branches shows no such
+    surface above them, and often none where it was found. Also sets
+    ``extra["bark_height"]`` and ``extra["bark_slabs"]`` of every tree.
+
+    Parameters
+    ----------
+    cloud
+        The height-normalised cloud the trees were detected in.
+    trees
+        Trees of :func:`detect_stems`.
+    height_attr
+        Attribute holding heights; z is used if absent.
+    reference_height
+        Height (m) the trees' positions and DBH refer to.
+    step, thickness
+        Spacing and thickness of the slabs (m).
+    max_height
+        Height above ground (m) at which following stops; a trunk still
+        seen there gets about this height.
+    max_misses
+        Slabs in a row that may show no stem surface (a branch whorl, an
+        occluded stretch).
+    centre_tolerance
+        Farthest a slab's circle may lie from the expected centre (m); wider
+        by as much again for every slab just missed.
+    radius_ratio
+        Smallest and largest radius of a slab's circle, as shares of the
+        radius last seen.
+    max_interior
+        Largest share of the points at a slab's circle that may lie inside it.
+    min_coverage
+        Least share of the circumference a slab's circle must show.
+    reach
+        Points farther than this from the expected stem surface are left out (m).
+    max_drift
+        Largest lean followed (m sideways per m up).
+    seed
+        Seed of the circle fits' random draws.
+
+    Returns
+    -------
+    height : numpy.ndarray
+        ``(len(trees),)`` top of the highest slab that showed each stem's
+        surface (m above ground); ``reference_height`` when none did.
+    slabs : numpy.ndarray
+        ``(len(trees),)`` number of slabs that showed it.
+
+    Examples
+    --------
+    >>> stems = trees.detect_stems(cloud)
+    >>> trunks = [t for t in stems if t.bark_height >= 6.0]
+    """
+    trees = list(trees)
+    if not trees:
+        return np.zeros(0), np.zeros(0, dtype=np.int64)
+    rows = np.array([[t.x, t.y, 0.5 * t.dbh, 0.0, 0.0, reference_height] for t in trees],
+                    dtype=np.float64)
+    if not np.all(np.isfinite(rows)):
+        raise ValueError("bark_heights needs trees with finite x, y and dbh")
+    xyz = np.ascontiguousarray(cloud.xyz, dtype=np.float64)
+    h = np.asarray(cloud.heights(height_attr), dtype=np.float64)
+    # Only the points that can matter are passed on.
+    widest = float(rows[:, 2].max() * radius_ratio[1] + reach + centre_tolerance
+                   + max_drift * max(max_height - reference_height, 0.0))
+    lo, hi = rows[:, :2].min(axis=0) - widest, rows[:, :2].max(axis=0) + widest
+    keep = (np.all((xyz[:, :2] >= lo) & (xyz[:, :2] <= hi), axis=1)
+            & (h >= reference_height - thickness) & (h <= max_height + thickness))
+    top, seen = _core.stem_bark_heights(
+        np.ascontiguousarray(xyz[keep]), np.ascontiguousarray(h[keep]), rows, float(step),
+        float(thickness), float(max_height), int(max_misses), float(centre_tolerance),
+        (float(radius_ratio[0]), float(radius_ratio[1])), float(max_interior),
+        float(min_coverage), float(reach), float(max_drift), int(seed))
+    top, seen = np.asarray(top), np.asarray(seen)
+    for t, a, n in zip(trees, top, seen, strict=True):
+        t.extra["bark_height"] = float(a)
+        t.extra["bark_slabs"] = int(n)
+    return top, seen
+
+
+def detect_stems(cloud: PointCloud, height_attr: str = "height", *, bark: bool = True,
+                 min_bark_height: float | None = None, **params) -> list[Tree]:
     """Detect stems in a height-normalised cloud by linking circles across slices.
 
     The 1-5 m band is cut into 0.3 m layers every 0.25 m; each layer is
@@ -198,6 +306,20 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", **params) -> li
         Merged multi-scan clouds work best; thin to ~1 cm for speed.
     height_attr
         Attribute holding heights; z is used if absent.
+    bark
+        Follow each candidate's surface upwards (:func:`bark_heights`) and
+        record how far it goes in ``Tree.extra["bark_height"]``
+        (:attr:`Tree.bark_height`) and ``extra["bark_slabs"]``. False skips
+        it.
+    min_bark_height
+        Keep only the candidates whose surface is followed at least this
+        high above ground (m). None (the default) keeps them all, as
+        detection favours recall. 6 m leaves the trunks: where the
+        understorey is dense most candidates are shrubs, and of about 500
+        candidates on such a plot it kept a handful; on a plot of clean
+        stems it kept just over half, the stems that fork low, are hidden
+        from most positions or are shorter than that going with the rest.
+        Use it to pick trunks to align or match on, not to count trees.
     **params
         The keyword parameters above.
 
@@ -215,9 +337,20 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", **params) -> li
     which removes candidates without a canopy above them. Benchmarked on
     manually segmented plots in *Benchmarks > Tree detection*.
     """
+    if min_bark_height is not None and not bark:
+        raise ValueError("min_bark_height needs bark=True")
     h = np.ascontiguousarray(cloud.heights(height_attr))
     found = _core.detect_stems(cloud.xyz, h, **params)
-    return [Tree._from_core(t) for t in found]
+    stems = [Tree._from_core(t) for t in found]
+    if bark and stems:
+        top, _ = bark_heights(cloud, stems, height_attr,
+                              reference_height=float(params.get("reference_height", 1.3)),
+                              seed=int(params.get("seed", 0)))
+        if min_bark_height is not None:
+            stems = [t for t, a in zip(stems, top, strict=True) if a >= min_bark_height]
+            for k, t in enumerate(stems):
+                t.tree_id = k + 1
+    return stems
 
 
 def prune_trees(trees: list[Tree], labels: np.ndarray, min_height: float = 3.0,
@@ -690,7 +823,12 @@ def merge_branches(cloud: PointCloud, trees: list[Tree], height_attr: str = "hei
                                         ground_height=ground_height, trunk_scale=trunk_scale,
                                         trunk_min=trunk_min, search_radius=search_radius,
                                         **graph_params)
-    return [Tree._from_core(t) for t in kept], merged
+    extras = {t.tree_id: t.extra for t in trees}
+    out = [Tree._from_core(t) for t in kept]
+    for t in out:
+        # A kept candidate keeps its id, and with it what was recorded for it.
+        t.extra = {**extras.get(t.tree_id, {}), **t.extra}
+    return out, merged
 
 
 def tree_heights(cloud: PointCloud, labels: np.ndarray, trees: list[Tree],

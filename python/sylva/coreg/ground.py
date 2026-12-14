@@ -40,17 +40,48 @@ class GroundModel:
         Grid spacing (m).
     observed
         Cells backed by ground returns rather than filled.
+    counts
+        ``(ny, nx)`` points of the cloud in each cell, where they were
+        counted (:func:`sylva.coreg.prepare_scan` given points rather than a
+        file); None otherwise. A cell holding a handful of returns far from
+        the scanner is "observed" but rarely shows the ground.
     """
 
     elevation: np.ndarray
     origin: np.ndarray
     cell_size: float
     observed: np.ndarray
+    counts: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         self.elevation = np.ascontiguousarray(self.elevation, dtype=np.float64)
         self.origin = np.asarray(self.origin, dtype=np.float64).reshape(2)
         self.observed = np.ascontiguousarray(self.observed, dtype=bool)
+        if self.counts is not None:
+            self.counts = np.ascontiguousarray(self.counts, dtype=np.int64)
+            if self.counts.shape != self.elevation.shape:
+                raise ValueError(f"counts must have the shape of elevation {self.elevation.shape}, "
+                                 f"got {self.counts.shape}")
+
+    def count_points(self, points: np.ndarray) -> np.ndarray:
+        """Points in each cell of the model.
+
+        Parameters
+        ----------
+        points
+            ``(n, 3)`` or ``(n, 2)`` points in the frame the model was fitted in.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(ny, nx)`` int64 counts, binned as :func:`fit_ground` bins
+            (points beyond the grid fall in its edge cells).
+        """
+        ny, nx = self.elevation.shape
+        xy = np.asarray(points, dtype=np.float64)[:, :2]
+        ix = np.clip(((xy[:, 0] - self.origin[0]) / self.cell_size).astype(np.int64), 0, nx - 1)
+        iy = np.clip(((xy[:, 1] - self.origin[1]) / self.cell_size).astype(np.int64), 0, ny - 1)
+        return np.bincount(iy * nx + ix, minlength=nx * ny).reshape(ny, nx)
 
     def height_at(self, xy: np.ndarray) -> np.ndarray:
         """Terrain height at ``(n, 2)`` locations (clamped at the edges).

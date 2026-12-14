@@ -17,12 +17,18 @@ import numpy as np
 
 from .. import _core
 from ..coreg.pipeline import CoregConfig, PairResult, ScanFeatures, prepare_scan, register_pair
+from ..coreg.pipeline.scan import _read_scan
 from ..coreg.transforms import transform_points
 from ..pointcloud import PointCloud
 
-__all__ = ["EpochAlignment", "align_epochs", "Provenance", "ProvenanceWarning", "provenance"]
+__all__ = ["EpochAlignment", "align_epochs", "StemMapWarning", "Provenance", "ProvenanceWarning",
+           "provenance"]
 
 _STABLE = {"stems+ground": (True, True), "stems": (True, False), "ground": (False, True)}
+
+
+class StemMapWarning(UserWarning):
+    """An epoch's stems are mostly not trunks, or too few of them matched."""
 
 
 @dataclass
@@ -70,6 +76,13 @@ class EpochAlignment:
         The features used.
     settings
         The settings of the call, for :func:`provenance`.
+    stems_held
+        Stems were asked for but fewer than ``min_stems`` matched, so x, y
+        and the rotation about z were left at the starting transform
+        (``sigma_horizontal`` is then NaN).
+    n_trunks
+        Stems of the reference and of the new epoch that were offered for
+        matching, after those that are not trunks were left out.
     """
 
     transform: np.ndarray
@@ -89,6 +102,8 @@ class EpochAlignment:
     new: ScanFeatures | None = None
     stable: str = "stems+ground"
     settings: dict = field(default_factory=dict)
+    stems_held: bool = False
+    n_trunks: tuple[int, int] = (0, 0)
 
     @property
     def n_stems(self) -> int:
@@ -113,7 +128,8 @@ class EpochAlignment:
         """Plain-text summary for a log or a QC record."""
         lines = [
             f"Epoch alignment on {self.stable}",
-            f"  stems matched     {self.n_stems}  (residual sigma {1000 * self.stem_sigma:.1f} mm per axis)",
+            f"  stems matched     {self.n_stems}  (residual sigma {1000 * self.stem_sigma:.1f} mm per axis)"
+            + ("; too few: x, y and heading held at the start" if self.stems_held else ""),
             f"  terrain samples   {len(self.ground_residuals)}  (residual sigma {1000 * self.ground_sigma:.1f} mm)",
             f"  registration sigma {1000 * self.registration_sigma:.1f} mm "
             f"(horizontal {1000 * self.sigma_horizontal:.1f}, vertical {1000 * self.sigma_vertical:.1f})",
@@ -126,26 +142,107 @@ class EpochAlignment:
 def _features(epoch, config: CoregConfig, name: str) -> ScanFeatures:
     if isinstance(epoch, ScanFeatures):
         return epoch
+    if isinstance(epoch, (str, Path)):
+        # Read here, not in the core, so the points of each terrain cell can
+        # be counted; the scanner at the origin, as for any scan file.
+        points, _ = _read_scan(Path(epoch), config)
+        scan = prepare_scan(points, config, name=Path(epoch).stem, origin=(0.0, 0.0, 0.0))
+        scan.source = Path(epoch)
+        return scan
     return prepare_scan(epoch, config, name=name)
 
 
-def _ground(scan: ScanFeatures):
+def _cell_centres(g) -> tuple[np.ndarray, np.ndarray]:
+    """x of every column and y of every row, as the terrain is sampled."""
+    ny, nx = g.elevation.shape
+    return g.origin[0] + np.arange(nx) * g.cell_size, g.origin[1] + np.arange(ny) * g.cell_size
+
+
+def _plot_centre(scan: ScanFeatures) -> np.ndarray:
+    """Median horizontal position of an epoch's points: of all of them where
+    its terrain model counted them, else of its ICP subsample."""
+    g = scan.ground
+    if g is not None and g.counts is not None and g.counts.sum() > 0:
+        x, y = _cell_centres(g)
+
+        def median(values, weights):
+            c = np.cumsum(weights)
+            return float(values[np.searchsorted(c, 0.5 * c[-1])])
+
+        return np.array([median(x, g.counts.sum(axis=0)), median(y, g.counts.sum(axis=1))])
+    return np.median(np.asarray(scan.icp_points, dtype=float).reshape(-1, 3)[:, :2], axis=0)
+
+
+def _well_sampled(scan: ScanFeatures, min_points: int, centre=None,
+                  radius: float | None = None) -> np.ndarray | None:
+    """Observed terrain cells holding at least ``min_points`` points and, if
+    asked, within ``radius`` of ``centre``."""
     g = scan.ground
     if g is None:
         return None
+    mask = np.array(g.observed, dtype=bool)
+    if min_points > 1 and g.counts is not None:
+        mask &= g.counts >= min_points
+    if radius is not None:
+        x, y = _cell_centres(g)
+        mask &= np.hypot(x[None, :] - centre[0], y[:, None] - centre[1]) <= radius
+    return mask
+
+
+def _ground(scan: ScanFeatures, mask: np.ndarray | None = None):
+    g = scan.ground
+    if g is None:
+        return None
+    observed = g.observed if mask is None else mask
     return (np.ascontiguousarray(g.elevation, dtype=float), float(g.origin[0]), float(g.origin[1]),
-            float(g.cell_size), np.ascontiguousarray(g.observed, dtype=bool))
+            float(g.cell_size), np.ascontiguousarray(observed, dtype=bool))
 
 
-def _stems(scan: ScanFeatures) -> np.ndarray:
-    return np.array([[s.x, s.y, s.z, s.dbh] for s in scan.stem_map], dtype=float).reshape(-1, 4)
+def _stems(scan: ScanFeatures, min_height: float | None = None, weighted: bool = False):
+    """The stems offered for matching: ``(n, 4)`` rows of x, y, z and DBH,
+    their weights and their indices in the stem map. Stems whose returns stop
+    below ``min_height`` (and, when weighted, those of weight 0) are left
+    out, so that they cannot take a trunk's match."""
+    stems = list(scan.stem_map)
+    top = np.array([s.trunk_height for s in stems], dtype=float)
+    ok = np.ones(len(stems), dtype=bool)
+    if min_height is not None:
+        ok &= ~(np.isfinite(top) & (top < min_height))
+    w = np.ones(len(stems))
+    if weighted:
+        w = np.array([s.trunk_weight(None) for s in stems], dtype=float)
+        ok &= w > 0
+    keep = np.flatnonzero(ok)
+    rows = np.array([[stems[k].x, stems[k].y, stems[k].z, stems[k].dbh] for k in keep], dtype=float)
+    # Relative weights, mean 1: they say which stems to believe, not how
+    # well the stems as a whole are known.
+    weights = w[keep] / w[keep].mean() if weighted and len(keep) else np.ones(len(keep))
+    return rows.reshape(-1, 4), weights, keep
+
+
+def _warn_if_cluttered(scan: ScanFeatures, label: str, min_height: float | None) -> None:
+    c = scan.stem_map.clutter(6.0 if min_height is None else min_height)
+    if not c["cluttered"]:
+        return
+    short = ""
+    if c["short"] == c["short"]:
+        short = f", {100 * c['short']:.0f} % with no returns above them"
+    warnings.warn(
+        f"the stem map of the {label} epoch looks like understorey, not trunks: of {c['n']} "
+        f"stems {100 * c['marginal']:.0f} % span the fewest slices allowed and "
+        f"{100 * c['leaning']:.0f} % lean over 10 degrees{short}. Raise min_slices and "
+        "min_coverage of "
+        "CoregConfig.stems, or align on the ground alone", StemMapWarning, stacklevel=3)
 
 
 def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | None = None,
                  initial: np.ndarray | None = None, stem_tolerance: float = 0.3,
                  dbh_tolerance: float = 0.35, ground_spacing: float = 1.0, ground_block: float = 5.0,
                  stem_floor: float = 0.002, ground_floor: float = 0.005, huber: float = 2.0,
-                 iterations: int = 30, evaluate=None) -> EpochAlignment:
+                 iterations: int = 30, evaluate=None, ground_radius: float | None = 30.0,
+                 ground_centre=None, ground_min_points: int = 10, min_stems: int = 3,
+                 min_stem_height: float | None = 6.0,
+                 stem_weights: bool = False) -> EpochAlignment:
     """Align a later epoch onto an earlier one on features that do not change.
 
     Between surveys crowns grow, lose limbs and move in the wind, so a
@@ -202,6 +299,51 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
     evaluate
         ``(n, 3)`` points (reference frame) over which
         ``registration_sigma`` is summarised; the reference stems if None.
+    ground_radius
+        Terrain further than this (m) from ``ground_centre`` is left out.
+        Beyond the scan positions a cloud still has returns, but ever fewer
+        of them reach the ground, and what the terrain model follows there
+        is the understorey: on a plot scanned from 14 positions in one epoch
+        and 7 in the other, the two terrain models agreed to 1 cm within
+        30 m of the centre and differed by 15 cm at 45 to 60 m and by 0.5 m
+        at 60 to 80 m, which lowered the later epoch by 18 cm. None for no
+        limit.
+    ground_centre
+        ``(x, y)`` in the reference frame that ``ground_radius`` is measured
+        from; the median horizontal position of the reference epoch's points
+        if None, which lies near the middle of a plot scanned from within.
+    ground_min_points
+        Fewest points a terrain cell must hold, in either epoch, to be
+        compared. Counted over the whole cloud, so it depends on how the
+        cloud was thinned: a 0.5 m cell of bare ground in a cloud thinned
+        to 2 cm holds about 600. Applied where the points were counted
+        (:attr:`sylva.coreg.GroundModel.counts`): epochs given as clouds,
+        arrays or paths, and scans prepared from points.
+    min_stems
+        Fewest matched stems that may move the epoch horizontally. With
+        fewer, x, y and the rotation about z stay at the starting transform,
+        the terrain alone is refined, and a :class:`StemMapWarning` says so:
+        one or two stems fix neither a position nor a heading, and left
+        free the terrain's slope slides the epoch sideways (by 0.3 m on a
+        plot where no stem matched).
+    min_stem_height
+        A stem counts as a trunk only when its surface is followed up to
+        at least this height above ground (m): slab by slab above the
+        reference height, a circle of about its radius, empty inside, where
+        the stem is expected (:func:`sylva.coreg.stem_bark_heights`,
+        :attr:`sylva.coreg.Stem.trunk_height`). Circles fitted to shrubs and
+        clumps of foliage show no such surface; they are left out before
+        matching, so they cannot take a trunk's partner. Applied where the
+        height was measured (as for ``ground_min_points``); None keeps every
+        stem.
+    stem_weights
+        Weight each matched pair by its two stems' quality and uprightness
+        (:meth:`sylva.coreg.Stem.trunk_weight`, scaled to a mean of 1), so
+        that a trunk followed over many slices counts for more than a
+        marginal fit. Off by default: on a plot of clean trunks it changed
+        the alignment by under a millimetre, and where most stems were
+        understorey it concentrated the fit on a handful of them and did
+        worse than equal weights.
 
     Returns
     -------
@@ -211,7 +353,16 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
     ------
     ValueError
         If ``stable`` is unknown, or the features do not constrain the
-        alignment (too few stems matched and no shared terrain).
+        alignment (fewer than ``min_stems`` stems matched and no shared
+        terrain), or no terrain cell passes ``ground_radius`` and
+        ``ground_min_points``.
+
+    Warns
+    -----
+    StemMapWarning
+        When an epoch's stem map looks like understorey rather than trunks
+        (:meth:`sylva.coreg.StemMap.clutter`), and when fewer than
+        ``min_stems`` stems matched and the horizontal was held.
 
     Notes
     -----
@@ -233,6 +384,14 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
     if stable not in _STABLE:
         raise ValueError(f"stable must be one of {sorted(_STABLE)}, got {stable!r}")
     use_stems, use_ground = _STABLE[stable]
+    if ground_radius is not None and not ground_radius > 0:
+        raise ValueError(f"ground_radius must be positive or None, got {ground_radius!r}")
+    if ground_min_points < 1:
+        raise ValueError(f"ground_min_points must be at least 1, got {ground_min_points!r}")
+    if min_stems < 1:
+        raise ValueError(f"min_stems must be at least 1, got {min_stems!r}")
+    if min_stem_height is not None and not min_stem_height >= 0:
+        raise ValueError(f"min_stem_height must be >= 0 or None, got {min_stem_height!r}")
     cfg = config or CoregConfig(verbose=False)
     fa = _features(ref, cfg, "reference")
     fb = _features(new, cfg, "new")
@@ -250,22 +409,62 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
         if start.shape != (4, 4):
             raise ValueError(f"initial must be a (4, 4) matrix, got shape {start.shape}")
     ev = np.zeros((0, 3)) if evaluate is None else np.asarray(evaluate, dtype=float).reshape(-1, 3)
-    d = _core.change_align_on_stable(_stems(fa), _stems(fb), _ground(fa), _ground(fb),
+    # Terrain is compared where both epochs sampled it well: the reference
+    # cells within the radius (a sample of the new epoch needs one under it),
+    # and in both epochs the cells holding enough points.
+    if ground_centre is None:
+        centre_xy = _plot_centre(fa)
+    else:
+        centre_xy = np.asarray(ground_centre, dtype=float).reshape(-1)
+        if centre_xy.shape != (2,):
+            raise ValueError(f"ground_centre must be (x, y), got {ground_centre!r}")
+    min_points = int(ground_min_points)
+    mask_a = _well_sampled(fa, min_points, centre_xy, ground_radius)
+    mask_b = _well_sampled(fb, min_points)
+    if use_ground and mask_a is not None and mask_b is not None:
+        if min_points > 1 and (fa.ground.counts is None or fb.ground.counts is None):
+            warnings.warn("ground_min_points is not applied to an epoch whose terrain model has "
+                          "no point counts (a scan prepared from a file); pass the cloud, or "
+                          "its path", stacklevel=2)
+        if not mask_a.any() or not mask_b.any():
+            raise ValueError("no terrain cell passes ground_radius and ground_min_points "
+                             f"(reference {int(mask_a.sum())} cells, new {int(mask_b.sum())}); "
+                             "raise ground_radius, lower ground_min_points or set ground_centre")
+    if use_stems:
+        _warn_if_cluttered(fa, "reference", min_stem_height)
+        _warn_if_cluttered(fb, "new", min_stem_height)
+    stems_a, weights_a, index_a = _stems(fa, min_stem_height, stem_weights)
+    stems_b, weights_b, index_b = _stems(fb, min_stem_height, stem_weights)
+    d = _core.change_align_on_stable(stems_a, stems_b,
+                                     _ground(fa, mask_a), _ground(fb, mask_b),
                                      np.ascontiguousarray(start, dtype=float), np.ascontiguousarray(ev),
                                      use_stems, use_ground, float(stem_tolerance), float(dbh_tolerance),
                                      float(ground_spacing), float(ground_block), float(stem_floor),
-                                     float(ground_floor), float(huber), int(iterations))
+                                     float(ground_floor), float(huber), int(iterations),
+                                     int(min_stems), [float(v) for v in weights_a],
+                                     [float(v) for v in weights_b])
+    pairs = np.asarray(d["stem_pairs"], dtype=np.int64).reshape(-1, 2)
+    pairs = np.column_stack([index_a[pairs[:, 0]], index_b[pairs[:, 1]]]).astype(np.int64)
+    if d["stems_held"]:
+        warnings.warn(f"only {len(pairs)} stems matched (of {len(stems_a)} and {len(stems_b)} "
+                      f"trunks; min_stems is {min_stems}): x, y and the rotation about z were left "
+                      "at the starting transform and only the terrain was refined",
+                      StemMapWarning, stacklevel=2)
     settings = {"stable": stable, "stem_tolerance": stem_tolerance, "dbh_tolerance": dbh_tolerance,
                 "ground_spacing": ground_spacing, "ground_block": ground_block, "stem_floor": stem_floor, "ground_floor": ground_floor,
                 "huber": huber, "iterations": iterations,
+                "ground_radius": ground_radius, "ground_centre": [float(v) for v in centre_xy],
+                "ground_min_points": min_points, "min_stems": min_stems,
+                "min_stem_height": min_stem_height, "stem_weights": stem_weights,
                 "coreg": dataclasses.asdict(cfg)}
     return EpochAlignment(
         transform=d["transform"], registration_sigma=d["registration_sigma"],
         sigma_horizontal=d["sigma_horizontal"], sigma_vertical=d["sigma_vertical"],
         sigma_xyz=np.asarray(d["sigma_xyz"]), covariance=d["covariance"], centre=np.asarray(d["centre"]),
-        stem_pairs=d["stem_pairs"], stem_residuals=d["stem_residuals"],
+        stem_pairs=pairs, stem_residuals=d["stem_residuals"],
         ground_residuals=d["ground_residuals"], stem_sigma=d["stem_sigma"], ground_sigma=d["ground_sigma"],
-        coarse=coarse, reference=fa, new=fb, stable=stable, settings=settings)
+        coarse=coarse, reference=fa, new=fb, stable=stable, settings=settings,
+        stems_held=bool(d["stems_held"]), n_trunks=(len(stems_a), len(stems_b)))
 
 
 def _transform_xy(transform, xy, z=0.0) -> np.ndarray:

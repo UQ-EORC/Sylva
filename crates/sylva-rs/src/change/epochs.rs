@@ -55,11 +55,17 @@ pub struct AlignParams {
     pub huber: f64,
     /// Most Gauss-Newton iterations; the refinement stops earlier once a step changes the transform by a negligible amount.
     pub iterations: usize,
+    /// Fewest matched stems that may move the epoch horizontally. With
+    /// fewer, x, y and the rotation about z stay at the starting transform
+    /// and only the terrain's parameters are refined: one or two stems do
+    /// not fix a position and a heading, and without them the terrain's
+    /// slope slides the epoch sideways.
+    pub min_stem_pairs: usize,
 }
 
 impl Default for AlignParams {
     fn default() -> Self {
-        AlignParams { use_stems: true, use_ground: true, stem_tolerance: 0.3, dbh_tolerance: 0.35, ground_spacing: 1.0, ground_block: 5.0, stem_floor: 0.002, ground_floor: 0.005, huber: 2.0, iterations: 30 }
+        AlignParams { use_stems: true, use_ground: true, stem_tolerance: 0.3, dbh_tolerance: 0.35, ground_spacing: 1.0, ground_block: 5.0, stem_floor: 0.002, ground_floor: 0.005, huber: 2.0, iterations: 30, min_stem_pairs: 3 }
     }
 }
 
@@ -99,6 +105,9 @@ pub struct Alignment {
     pub ground_sigma: f64,
     /// Gauss-Newton iterations run.
     pub iterations: usize,
+    /// Stems were asked for but fewer than `min_stem_pairs` matched, so x, y
+    /// and the rotation about z were held at the starting transform.
+    pub stems_held: bool,
 }
 
 fn mad_sigma(v: &mut [f64]) -> f64 {
@@ -139,6 +148,25 @@ fn rows(v: &Point) -> [[f64; 6]; 3] {
 /// compared with the reference terrain model. `evaluate` are the points at
 /// which the uncertainty is summarised (the reference stems if empty).
 pub fn align_on_stable(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_ground: Option<&GroundModel>, ground_new: &[Point], initial: &Transform, evaluate: &[Point], p: &AlignParams) -> Result<Alignment> {
+    align_on_stable_weighted(ref_stems, new_stems, &[], &[], ref_ground, ground_new, initial, evaluate, p)
+}
+
+/// [`align_on_stable`] with a weight per stem (`ref_weights`, `new_weights`;
+/// empty for equal weights). A pair counts with the geometric mean of its
+/// two stems' weights, so a stem fitted to three slices of a shrub pulls
+/// less than a trunk followed over ten. Weights must be positive and finite.
+#[allow(clippy::too_many_arguments)]
+pub fn align_on_stable_weighted(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_weights: &[f64], new_weights: &[f64], ref_ground: Option<&GroundModel>, ground_new: &[Point], initial: &Transform, evaluate: &[Point], p: &AlignParams) -> Result<Alignment> {
+    for (w, stems, name) in [(ref_weights, ref_stems, "ref_weights"), (new_weights, new_stems, "new_weights")] {
+        if !w.is_empty() && (w.len() != stems.len() || w.iter().any(|v| !(v.is_finite() && *v > 0.0))) {
+            return Err(Error::invalid(format!("{name} must hold one positive, finite weight per stem")));
+        }
+    }
+    let pair_weight = |i: usize, j: usize| -> f64 {
+        let a = if ref_weights.is_empty() { 1.0 } else { ref_weights[i] };
+        let b = if new_weights.is_empty() { 1.0 } else { new_weights[j] };
+        (a * b).sqrt()
+    };
     if !p.use_stems && !p.use_ground {
         return Err(Error::invalid("use at least one of stems and ground"));
     }
@@ -150,8 +178,10 @@ pub fn align_on_stable(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_groun
     if !use_ground && !use_stems {
         return Err(Error::invalid("no stable features: the stems or the terrain of one epoch are missing"));
     }
-    // Parameters the features constrain.
-    let free: [bool; 6] = [use_ground, use_ground, use_stems, use_stems, use_stems, use_ground];
+    // Parameters the features constrain; the stems' three are withdrawn
+    // below while too few stems match.
+    let mut free: [bool; 6] = [use_ground, use_ground, use_stems, use_stems, use_stems, use_ground];
+    let mut stems_held = false;
     let centre = {
         let src: Vec<Point> = if use_stems { ref_stems.iter().map(|s| [s[0], s[1], s[2]]).collect() } else { ground_new.iter().map(|q| initial.apply(q)).collect() };
         let n = src.len() as f64;
@@ -192,6 +222,13 @@ pub fn align_on_stable(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_groun
             }
             let mut comps: Vec<f64> = stem_res.iter().flat_map(|r| [r[0], r[1]]).collect();
             s_sigma = mad_sigma(&mut comps).max(p.stem_floor).max(1e-6);
+            stems_held = stem_pairs.len() < p.min_stem_pairs;
+            if stems_held && !use_ground {
+                return Err(Error::invalid(format!("only {} stems matched (at least {} are needed); the stems alone cannot align the epochs", stem_pairs.len(), p.min_stem_pairs)));
+            }
+            free[2] = !stems_held;
+            free[3] = !stems_held;
+            free[4] = !stems_held;
         }
         // Terrain: height of the new terrain above the reference one.
         ground_res.clear();
@@ -223,9 +260,9 @@ pub fn align_on_stable(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_groun
             jtj += w * jv * jv.transpose();
             jtr += w * r * jv;
         };
-        for (res, v) in stem_res.iter().zip(&stem_v) {
+        for ((res, v), &(i, j)) in stem_res.iter().zip(&stem_v).zip(&stem_pairs).filter(|_| !stems_held) {
             let n = res[0].hypot(res[1]);
-            let w = (p.huber * s_sigma / n.max(1e-12)).min(1.0) / (s_sigma * s_sigma);
+            let w = pair_weight(i, j) * (p.huber * s_sigma / n.max(1e-12)).min(1.0) / (s_sigma * s_sigma);
             let j = rows(v);
             add(&j[0], res[0], w);
             add(&j[1], res[1], w);
@@ -262,9 +299,6 @@ pub fn align_on_stable(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_groun
         if moved < 1e-7 {
             break;
         }
-    }
-    if use_stems && stem_pairs.len() < 3 && !use_ground {
-        return Err(Error::invalid(format!("only {} stems matched; the stems alone cannot align the epochs", stem_pairs.len())));
     }
     // Covariance of the free parameters; NaN rows for the others.
     let idx: Vec<usize> = (0..6).filter(|&k| free[k]).collect();
@@ -322,6 +356,7 @@ pub fn align_on_stable(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], ref_groun
         stem_sigma: s_sigma,
         ground_sigma: g_sigma,
         iterations,
+        stems_held,
     })
 }
 
@@ -376,5 +411,43 @@ mod tests {
         assert!((back.0 - nalgebra::Matrix4::identity()).abs().max() < 1e-9);
         assert!(a.sigma_xyz[2].is_nan() && a.sigma_vertical.is_nan());
         assert!(align_on_stable(&[], &[], None, &[], &Transform::identity(), &[], &AlignParams::default()).is_err());
+        // Two stems cannot align the epochs on their own.
+        assert!(align_on_stable(&refs[..2], &news[..2], None, &[], &Transform::identity(), &[], &p).is_err());
+    }
+
+    #[test]
+    fn too_few_stems_leave_the_horizontal_where_it_was() {
+        // The new epoch is 4 cm high; one stem pair disagrees by 0.2 m.
+        let lift = Transform::translation(0.0, 0.0, 0.04);
+        let (g, samples) = model(&lift);
+        let refs: Vec<[f64; 4]> = vec![[15.0, 15.0, terrain(15.0, 15.0) + 1.3, 0.3]];
+        let news: Vec<[f64; 4]> = vec![[15.2, 15.0, terrain(15.0, 15.0) + 1.34, 0.3]];
+        let a = align_on_stable(&refs, &news, Some(&g), &samples, &Transform::identity(), &[], &AlignParams::default()).unwrap();
+        assert!(a.stems_held);
+        let m = a.transform.0;
+        assert!(m[(0, 3)].abs() < 1e-9 && m[(1, 3)].abs() < 1e-9 && m[(1, 0)].abs() < 1e-12, "{m}");
+        assert!((m[(2, 3)] + 0.04).abs() < 1e-3, "{m}");
+        assert!(a.sigma_horizontal.is_nan() && a.sigma_vertical.is_finite());
+        // Allowed to, the single stem and the terrain's slope move it sideways.
+        let p = AlignParams { min_stem_pairs: 1, ..Default::default() };
+        let b = align_on_stable(&refs, &news, Some(&g), &samples, &Transform::identity(), &[], &p).unwrap();
+        assert!(!b.stems_held && b.transform.0[(0, 3)].abs() > 0.01);
+    }
+
+    #[test]
+    fn stem_weights_decide_between_disagreeing_stems() {
+        // Four stems say the epoch is 2 cm east; four others, 10 cm apart
+        // from them, say 2 cm west.
+        let xy = [(5.0, 5.0), (20.0, 6.0), (8.0, 22.0), (25.0, 25.0), (12.0, 9.0), (18.0, 20.0), (6.0, 14.0), (23.0, 12.0)];
+        let refs: Vec<[f64; 4]> = xy.iter().map(|&(x, y)| [x, y, 1.3, 0.3]).collect();
+        let news: Vec<[f64; 4]> = refs.iter().enumerate().map(|(k, s)| [s[0] + if k < 4 { 0.02 } else { -0.02 }, s[1], s[2], s[3]]).collect();
+        let p = AlignParams { use_ground: false, ..Default::default() };
+        let even = align_on_stable(&refs, &news, None, &[], &Transform::identity(), &[], &p).unwrap();
+        assert!(even.transform.0[(0, 3)].abs() < 2e-3);
+        let w: Vec<f64> = (0..8).map(|k| if k < 4 { 1.0 } else { 0.01 }).collect();
+        let east = align_on_stable_weighted(&refs, &news, &w, &w, None, &[], &Transform::identity(), &[], &p).unwrap();
+        assert!((east.transform.0[(0, 3)] + 0.02).abs() < 3e-3, "{}", east.transform.0);
+        assert!(align_on_stable_weighted(&refs, &news, &w[..3], &[], None, &[], &Transform::identity(), &[], &p).is_err());
+        assert!(align_on_stable_weighted(&refs, &news, &[0.0; 8], &[], None, &[], &Transform::identity(), &[], &p).is_err());
     }
 }

@@ -173,14 +173,17 @@ fn change_align_on_stable<'py>(
     ground_floor: f64,
     huber: f64,
     iterations: usize,
+    min_stem_pairs: usize,
+    ref_weights: Vec<f64>,
+    new_weights: Vec<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (rs, ns) = (rows_from_py::<4>(ref_stems, "ref_stems")?, rows_from_py::<4>(new_stems, "new_stems")?);
     let (rg, ng) = (ground_from_py(ref_ground)?, ground_from_py(new_ground)?);
     let init = transform_from_py(initial)?;
     let ev: Vec<Point> = xyz_from_py(evaluate)?;
-    let p = epochs::AlignParams { use_stems, use_ground, stem_tolerance, dbh_tolerance, ground_spacing, ground_block, stem_floor, ground_floor, huber, iterations };
+    let p = epochs::AlignParams { use_stems, use_ground, stem_tolerance, dbh_tolerance, ground_spacing, ground_block, stem_floor, ground_floor, huber, iterations, min_stem_pairs };
     let samples = ng.as_ref().map(|g| epochs::ground_samples(g, ground_spacing)).unwrap_or_default();
-    let a = py.detach(|| epochs::align_on_stable(&rs, &ns, rg.as_ref(), &samples, &init, &ev, &p)).map_err(err)?;
+    let a = py.detach(|| epochs::align_on_stable_weighted(&rs, &ns, &ref_weights, &new_weights, rg.as_ref(), &samples, &init, &ev, &p)).map_err(err)?;
     let d = PyDict::new(py);
     d.set_item("transform", transform_to_py(py, &a.transform))?;
     let cov: Vec<Vec<f64>> = (0..6).map(|r| (0..6).map(|c| a.covariance[(r, c)]).collect()).collect();
@@ -199,6 +202,7 @@ fn change_align_on_stable<'py>(
     d.set_item("stem_sigma", a.stem_sigma)?;
     d.set_item("ground_sigma", a.ground_sigma)?;
     d.set_item("iterations", a.iterations)?;
+    d.set_item("stems_held", a.stems_held)?;
     Ok(d)
 }
 
