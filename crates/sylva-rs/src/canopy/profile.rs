@@ -143,11 +143,14 @@ pub fn gap_fraction_pattern(shots: &Shots, echo_heights: &[f64], pattern: &ScanP
 
 /// Ground plane `z = a x + b y + c` through the lowest point of every
 /// `cell` grid cell (optionally within `radius` of `centre`), by
-/// Huber-weighted least squares over `iterations` reweightings.
+/// Huber-weighted least squares over `iterations` reweightings. Points with
+/// a coordinate that is not finite are left out.
 pub fn fit_ground_plane(points: &[Point], cell: f64, centre: Option<(f64, f64)>, radius: Option<f64>, iterations: usize) -> Result<[f64; 3]> {
+    // A point with a coordinate that is not finite has no cell and no height.
+    let finite = points.iter().filter(|p| p.iter().all(|v| v.is_finite()));
     let pts: Vec<Point> = match (centre, radius) {
-        (Some((cx, cy)), Some(r)) => points.iter().filter(|p| (p[0] - cx).hypot(p[1] - cy) <= r).copied().collect(),
-        _ => points.to_vec(),
+        (Some((cx, cy)), Some(r)) => finite.filter(|p| (p[0] - cx).hypot(p[1] - cy) <= r).copied().collect(),
+        _ => finite.copied().collect(),
     };
     if pts.len() < 3 {
         return Err(Error::invalid("too few points for a ground plane"));
@@ -590,6 +593,14 @@ mod tests {
         }
         let c = fit_ground_plane(&pts, 1.0, None, None, 20).unwrap();
         assert!((c[0] - 0.1).abs() < 1e-6 && (c[1] + 0.05).abs() < 1e-6 && (c[2] - 2.0).abs() < 1e-6);
+
+        // Points that are not finite are left out, on any axis, and do not move the plane.
+        let mut bad = pts.clone();
+        bad.extend([[f64::INFINITY, 0.0, 1.0], [0.0, f64::NEG_INFINITY, 1.0], [0.0, 0.0, f64::NEG_INFINITY], [f64::NAN, 0.0, -50.0], [0.0, 0.0, f64::NAN]]);
+        assert_eq!(fit_ground_plane(&bad, 1.0, None, None, 20).unwrap(), c);
+        assert_eq!(fit_ground_plane(&bad, 1.0, Some((0.0, 0.0)), Some(10.0), 20).unwrap(), fit_ground_plane(&pts, 1.0, Some((0.0, 0.0)), Some(10.0), 20).unwrap());
+        // With nothing finite left there is no plane to fit.
+        assert!(fit_ground_plane(&[[f64::INFINITY, 0.0, 0.0]; 5], 1.0, None, None, 20).is_err());
     }
 
     #[test]

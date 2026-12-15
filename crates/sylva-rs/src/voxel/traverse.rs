@@ -187,6 +187,12 @@ pub(crate) fn walk_grid(start: &Point, end: &Point, mut visit: impl FnMut([i64; 
             t_delta[axis] = 1.0 / cosine;
             t_max[axis] = ((cell[axis] + 1) as f64 - x) / cosine;
         } else if cosine < 0.0 {
+            // A start exactly on a face lies in the voxel below it: going
+            // down, the segment is in that one from its first step and never
+            // in the one above, which `floor` names.
+            if x == cell[axis] as f64 {
+                cell[axis] -= 1;
+            }
             step[axis] = -1;
             t_delta[axis] = -1.0 / cosine;
             t_max[axis] = (x - cell[axis] as f64) / -cosine;
@@ -1104,6 +1110,37 @@ mod tests {
         let g = trace(&shots(&[([0.5, 0.5, -1.0], UP, vec![3.0, 4.5])]), &column(1.0, 5.0));
         assert_eq!(g.f[F::NumBeamsWeighted as usize], vec![1.0, 1.0, 0.5, 0.5, 0.0]);
         assert_eq!(g.f[F::HitsWeighted as usize], vec![0.0, 0.5, 0.0, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_segment_from_a_face_starts_in_the_voxel_it_goes_into() {
+        let cells = |start: Point, end: Point| {
+            let mut out = Vec::new();
+            super::walk_grid(&start, &end, |c, t0, t1, _| {
+                out.push((c, t1 - t0));
+                false
+            });
+            out
+        };
+        // Downwards from x = 4 exactly: voxel 3 first, never voxel 4.
+        let down = cells([4.0, 4.5, 4.5], [1.5, 4.5, 4.5]);
+        assert_eq!(down.iter().map(|c| c.0[0]).collect::<Vec<_>>(), vec![3, 2, 1]);
+        assert!(down.iter().all(|c| c.1 > 0.0), "{down:?}");
+        // The same on every axis at once, from a corner.
+        let corner = cells([4.0, 4.0, 4.0], [2.5, 2.5, 2.5]);
+        assert_eq!(corner.first().unwrap().0, [3, 3, 3]);
+        assert!(corner.iter().all(|c| c.0.iter().all(|&v| v < 4)), "{corner:?}");
+        // Upwards from a face is in the voxel above it, as before.
+        assert_eq!(cells([4.0, 4.5, 4.5], [6.5, 4.5, 4.5]).iter().map(|c| c.0[0]).collect::<Vec<_>>(), vec![4, 5, 6]);
+        // Along the face the segment stays in the voxel `floor` names.
+        assert_eq!(cells([4.0, 4.5, 4.5], [4.0, 4.5, 2.5]).iter().map(|c| c.0).collect::<Vec<_>>(), vec![[4, 4, 4], [4, 4, 3], [4, 4, 2]]);
+
+        // A scanner on a face inside the grid adds no beam to the voxel behind it.
+        let s = shots(&[([0.5, 0.5, 3.0], DOWN, vec![2.5])]);
+        let g = trace(&s, &column(1.0, 5.0));
+        assert_eq!(g.i[I::NumBeams as usize], vec![1, 1, 1, 0, 0]);
+        assert_eq!(g.i[I::NumMissRays as usize], vec![0, 1, 1, 0, 0]);
+        assert_eq!(g.f[F::NumBeamsWeighted as usize], vec![1.0, 1.0, 1.0, 0.0, 0.0]);
     }
 
     #[test]
