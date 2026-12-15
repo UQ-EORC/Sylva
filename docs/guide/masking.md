@@ -135,7 +135,9 @@ evaluates; the text is never run as Python.
 `height > 2 & classification != 2` needs no parentheses (unlike the same
 expression in NumPy). Values are compared as float64, and a comparison with
 NaN is false except `!=`. Boolean attributes are conditions on their own
-(`withheld & z > 1`). Errors name the problem and its position:
+(`withheld & z > 1`). Parentheses, `not` and signs may be nested 200 deep and
+500 operators chained one after another; for a long list of values use
+`in (...)`, which has no limit. Errors name the problem and its position:
 
 ```text
 ValueError: unknown attribute 'hieght' at position 0 (did you mean 'height'?); the cloud has: x, y, z, classification, height, tree_id
