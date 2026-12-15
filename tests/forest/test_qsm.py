@@ -116,7 +116,7 @@ def test_root_in_main_component(single_tree, rng):
 
 
 def _rough_trunk_tree(rng):
-    """A rough-barked trunk (5 cm radial noise), a clean branch and a foliage blob."""
+    """A rough-surfaced trunk (5 cm radial noise), a clean branch and a foliage blob."""
     n = 3000
     theta, z = rng.uniform(0, 2 * np.pi, n), rng.uniform(0, 8, n)
     r = 0.25 + rng.normal(0, 0.05, n)
@@ -140,7 +140,7 @@ def test_wood_points_paths_recover_rough_trunk(rng):
     aniso = qsm.wood_points(pc, voxel_size=None, paths=False)
     default = qsm.wood_points(pc, voxel_size=None)
     wide = qsm.wood_points(pc, voxel_size=None, reach_scale=0.03)
-    # Rough bark is neither planar nor linear: anisotropy alone drops it. The
+    # Rough stem surface is neither planar nor linear: anisotropy alone drops it. The
     # paths to the crown run through it, and a scaled reach takes the section.
     assert kept(aniso, trunk) < 0.3
     assert kept(default, trunk) > kept(aniso, trunk) + 0.1
@@ -300,7 +300,7 @@ def test_a_limb_seen_from_one_side_is_measured_and_centred():
     assert np.hypot(model.start[mid, 0], model.start[mid, 1]).max() < 0.03
 
     # Held to half a circle and left at the mean of its points, the limb is
-    # not measured and its axis runs along the bark.
+    # not measured and its axis runs along the stem surface.
     old = qsm.build_qsm(cloud, base_xy=(0.2, 0.0), min_arc_deg=180.0, place_axes=False)
     assert (old.column("n_points") == 0).all()
     mid = (old.start[:, 2] > 1) & (old.start[:, 2] < 5)

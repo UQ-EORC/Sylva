@@ -183,7 +183,7 @@ that the scans did not see far enough round. It pays at Ofental (F1
 0.649 → 0.688) and costs elsewhere (−0.10, −0.07 and −0.10).
 
 **Measured and not adopted.** Giving a seed point that two stems claim to
-the nearer bark instead of the better-supported stem (17 to 33 % of seed
+the nearer stem surface instead of the better-supported stem (17 to 33 % of seed
 points go to a stem other than the nearest): more spurious trees on 14 of
 16 runs, F1 −0.029
 at Wytham and −0.028 at Ofental. Segmenting a second time from the
@@ -493,7 +493,7 @@ four plots with this protocol:
    the thinning's. (The division of contested crowns still depends on the
    grid; see *One run is not a measurement*.) On a synthetic plot of interlocking crowns that took the
    share of tree points left unlabelled from 31 % to under 1 %.
-2. **Stems are seeded along the whole bark shell** from the ground to half a
+2. **Stems are seeded along the whole surface shell** from the ground to half a
    metre above `seed_height` (1.5 m by default, so to 2 m), and the ground cut dropped from 0.25 m to 0.1 m
    (0 with a ground classification), so a trunk is labelled to within a hand
    of the ground. Neither changed a single tree's outcome once the grid was

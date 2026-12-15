@@ -23,7 +23,7 @@ class _Row:
     """A tree of a table given as a dict of arrays."""
 
     def __init__(self, table: dict, k: int):
-        for name in ("tree_id", "x", "y", "z", "dbh", "height", "bark_height"):
+        for name in ("tree_id", "x", "y", "z", "dbh", "height", "stem_surface_height"):
             if name in table:
                 setattr(self, name, table[name][k])
         if not hasattr(self, "tree_id"):
@@ -77,13 +77,13 @@ def _stem_elevations(trees: list, transform, m: np.ndarray) -> np.ndarray:
     return np.where(np.isfinite(z), z, fallback)
 
 
-def _trunks(trees: list, min_bark_height: float | None) -> np.ndarray:
+def _trunks(trees: list, min_stem_surface_height: float | None) -> np.ndarray:
     """Indices of the trees to match: all of them, or those whose surface
-    was followed to ``min_bark_height`` (and those it was not measured for)."""
-    if min_bark_height is None:
+    was followed to ``min_stem_surface_height`` (and those it was not measured for)."""
+    if min_stem_surface_height is None:
         return np.arange(len(trees))
-    bark = np.array([float(getattr(t, "bark_height", np.nan)) for t in trees], dtype=float)
-    return np.flatnonzero(~(np.isfinite(bark) & (bark < min_bark_height)))
+    surface = np.array([float(getattr(t, "stem_surface_height", np.nan)) for t in trees], dtype=float)
+    return np.flatnonzero(~(np.isfinite(surface) & (surface < min_stem_surface_height)))
 
 
 def _tree_id(tree, k: int) -> int:
@@ -109,7 +109,7 @@ class TreeMatch:
         Per tree of the first epoch: ``survivor``, ``dead``, ``merged``
         (found in the second epoch only as part of a neighbour's stem) or
         ``split`` (found as several stems, none of them matched to it).
-        ``not_trunk`` for a tree left out by ``min_bark_height``.
+        ``not_trunk`` for a tree left out by ``min_stem_surface_height``.
     status_b
         Per tree of the second epoch: ``survivor``, ``recruit``, ``split``
         (part of a stem the first epoch saw as one with a neighbour) or
@@ -220,13 +220,13 @@ class TreeMatch:
 
     def counts(self) -> dict:
         """Numbers of survivors, deaths and recruits, and of the trees of
-        either epoch in a merge or a split; with ``min_bark_height``, also
+        either epoch in a merge or a split; with ``min_stem_surface_height``, also
         ``not_trunk``, the candidates of either epoch left out."""
         out = {"survivors": len(self.pairs), "deaths": int(np.sum(self.status_a == "dead")),
                "recruits": int(np.sum(self.status_b == "recruit")),
                "merged": int(np.sum(self.status_a == "merged") + np.sum(self.status_b == "merged")),
                "split": int(np.sum(self.status_a == "split") + np.sum(self.status_b == "split"))}
-        if self.settings.get("min_bark_height") is not None:
+        if self.settings.get("min_stem_surface_height") is not None:
             out["not_trunk"] = int(np.sum(self.status_a == "not_trunk")
                                    + np.sum(self.status_b == "not_trunk"))
         return out
@@ -257,7 +257,7 @@ class TreeMatch:
 
 def match_trees(trees_a, trees_b, max_distance: float = 1.0, transform=None, dbh_tolerance: float = 0.35,
                 max_shrink: float = 0.15, dbh_weight: float = 1.0, height_weight: float = 0.25, merge_factor: float = 0.8,
-                min_bark_height: float | None = None) -> TreeMatch:
+                min_stem_surface_height: float | None = None) -> TreeMatch:
     """Match the trees of two epochs: survivors, deaths and recruits.
 
     The second epoch's stem positions are moved by ``transform`` into the
@@ -315,19 +315,19 @@ def match_trees(trees_a, trees_b, max_distance: float = 1.0, transform=None, dbh
     merge_factor
         Test for merges and splits, as above (dimensionless; ``inf`` switches
         them off).
-    min_bark_height
+    min_stem_surface_height
         Match only the trees whose own surface was followed at least this
-        high above ground (m): ``bark_height`` of the trees
-        (:attr:`sylva.trees.Tree.bark_height` from
-        :func:`sylva.trees.detect_stems`, :attr:`sylva.coreg.Stem.bark_height`,
-        or a ``bark_height`` column). Trunks are matched to trunks first; a
+        high above ground (m): ``stem_surface_height`` of the trees
+        (:attr:`sylva.trees.Tree.stem_surface_height` from
+        :func:`sylva.trees.detect_stems`, :attr:`sylva.coreg.Stem.stem_surface_height`,
+        or a ``stem_surface_height`` column). Trunks are matched to trunks first; a
         trunk then left without a partner is matched to the other epoch's
-        remaining candidates, and a pair found there is a survivor (bark
+        remaining candidates, and a pair found there is a survivor (stem surface
         seen in one survey is enough: the stem was hidden in the other).
         Every other candidate that did not pass gets the status
         ``not_trunk`` and is neither a death nor a recruit: a circle fitted
         to a shrub in one survey and not in the next is not a tree that
-        died. Trees without a measured bark height are kept. None (the
+        died. Trees without a measured stem surface height are kept. None (the
         default) matches every tree.
 
     Returns
@@ -353,14 +353,14 @@ def match_trees(trees_a, trees_b, max_distance: float = 1.0, transform=None, dbh
     {'survivors': 14, 'deaths': 2, 'recruits': 2, 'merged': 0, 'split': 0}
     """
     ta, tb = _as_trees(trees_a, "trees_a"), _as_trees(trees_b, "trees_b")
-    if min_bark_height is not None and not min_bark_height >= 0:
-        raise ValueError(f"min_bark_height must be >= 0 or None, got {min_bark_height!r}")
+    if min_stem_surface_height is not None and not min_stem_surface_height >= 0:
+        raise ValueError(f"min_stem_surface_height must be >= 0 or None, got {min_stem_surface_height!r}")
     m = _matrix(transform)
     a, b = _table(ta), _table(tb)
     if m is not None:
         b[:, :2] = _transform_xy(m, b[:, :2], _stem_elevations(tb, transform, m))
     # Only trunks are matched; the indices the core returns are theirs.
-    ia, ib = _trunks(ta, min_bark_height), _trunks(tb, min_bark_height)
+    ia, ib = _trunks(ta, min_stem_surface_height), _trunks(tb, min_stem_surface_height)
     d = _core.change_match_trees(np.ascontiguousarray(a[ia]), np.ascontiguousarray(b[ib]),
                                  float(max_distance), float(dbh_tolerance), float(max_shrink), float(dbh_weight),
                                  float(height_weight), float(merge_factor))
@@ -380,10 +380,10 @@ def match_trees(trees_a, trees_b, max_distance: float = 1.0, transform=None, dbh
     pairs = np.asarray(d["pairs"], dtype=np.int64).reshape(-1, 2)
     pairs = np.column_stack([ia[pairs[:, 0]], ib[pairs[:, 1]]]).astype(np.int64).reshape(-1, 2)
     distance, cost = np.asarray(d["distance"], dtype=float), np.asarray(d["cost"], dtype=float)
-    if min_bark_height is not None:
+    if min_stem_surface_height is not None:
         # A trunk left without a partner may have one among the other epoch's
-        # candidates that did not pass: the same stem, its bark hidden in one
-        # survey. Bark seen in either epoch makes it a trunk, so it survived.
+        # candidates that did not pass: the same stem, its surface hidden in one
+        # survey. Stem surface seen in either epoch makes it a trunk, so it survived.
         for flip in (False, True):
             own_status, other_status = (status_b, status_a) if flip else (status_a, status_b)
             own_xy, other_xy = (b, a) if flip else (a, b)
@@ -417,13 +417,13 @@ def match_trees(trees_a, trees_b, max_distance: float = 1.0, transform=None, dbh
         settings={"max_distance": max_distance, "dbh_tolerance": dbh_tolerance, "max_shrink": max_shrink,
                   "dbh_weight": dbh_weight,
                   "height_weight": height_weight, "merge_factor": merge_factor,
-                  "min_bark_height": min_bark_height})
+                  "min_stem_surface_height": min_stem_surface_height})
     far = match.near_limit()
     if len(pairs) >= 10 and far > 0.5:
         warnings.warn(f"{100 * far:.0f} % of the {len(pairs)} survivor pairs lie more than "
                       f"{0.5 * max_distance:.2f} m apart: they look like neighbours matched by "
                       "chance, not trees that stayed put. Check the alignment, and that the "
-                      "candidates are trunks (min_bark_height)", stacklevel=2)
+                      "candidates are trunks (min_stem_surface_height)", stacklevel=2)
     return match
 
 
@@ -615,7 +615,7 @@ def tree_increments(match: TreeMatch, cloud_a: PointCloud, cloud_b: PointCloud, 
         Correlation of the slice errors of one stem in one epoch, 0 to 1.
     dbh_accuracy
         Absolute one-sigma accuracy (m) of a single-epoch DBH beyond its
-        precision (bark roughness and edge points widen every circle of a
+        precision (surface roughness and edge points widen every circle of a
         stem alike). It cancels in increments and is added only to
         ``dbh_a_se`` and ``dbh_b_se``, which :func:`plot_summary` uses for
         dead trees and recruits.

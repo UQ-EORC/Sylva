@@ -45,7 +45,7 @@ pub struct AlignParams {
     /// errors do not pass for precision.
     pub ground_block: f64,
     /// Smallest error assumed for one stem position (per axis) and one
-    /// terrain sample (m): no bark surface or terrain model is known better,
+    /// terrain sample (m): no stem surface or terrain model is known better,
     /// whatever the residuals of an unusually clean plot suggest.
     pub stem_floor: f64,
     /// Smallest error assumed for one terrain sample (m); the counterpart of `stem_floor`.

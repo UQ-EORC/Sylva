@@ -16,7 +16,7 @@ cue of [Vicari et al. (2019)](../references.md) measured as a length. Over
 the tree of shortest paths from the base on a kNN graph, the *support* of a
 point is the length of path from it to the farthest point whose path runs
 through it, and points that support at least 30 cm are wood. A leaf, or a
-bark point where a path ends, supports nothing; a sparsely scanned trunk,
+surface point where a path ends, supports nothing; a sparsely scanned trunk,
 neither planar nor linear at the neighbourhood scale, is kept because the
 paths to the crown run up it. Being a length, the measure does not depend
 on how densely the tree was sampled. The graph joins the pieces of the
@@ -24,7 +24,7 @@ cloud wherever two come within `max_edge` (1 m) of each other, so a trunk
 cut off from its crown by an occluded stretch still carries the crown's
 paths. From that wood the filter grows over the same graph, a step of at
 most 5 cm at a time, through the points whose neighbourhood is planar or
-linear (bark and branch surfaces), and then one step further whatever the
+linear (stem and branch surfaces), and then one step further whatever the
 neighbourhood, for twigs too thin to have a surface. Wood-like points the
 paths never reach (a leaf is planar too) stay out.
 
@@ -64,7 +64,7 @@ see. Three tests follow:
   on the arc (0, none; versions up to 2.1 asked for 180°);
 - on a branch, the scatter within the band is at most `noise_ratio` (1.4)
   times the median scatter on the tree's own stem, which is the scan's
-  noise as that tree shows it (range noise, registration and bark
+  noise as that tree shows it (range noise, registration and surface roughness
   together). The stem needs four sections for the test to apply.
 
 A section also needs `fit_min_points` (30) points, at any point spacing.
@@ -113,7 +113,7 @@ circle describes it.
 On simulated trees with three to six lobes of 12 to 35 % depth, scanned
 from two to four positions at 1 cm, the fluted part of the stem reads 0.57
 to 1.01 of its true volume from circles, and 1.01 to 1.02 from outlines on
-five trees of six. The sixth, with bark fissured 1.5 cm deep and seen from
+five trees of six. The sixth, with its surface fissured 1.5 cm deep and seen from
 two positions, stays at 0.82: its points scatter about the outline by more
 than the noise allows, and the circles stand. Seen from one position there
 is no outline at all (1.35 of the true volume, from circles)
@@ -220,7 +220,7 @@ of the centre, which for them is within the noise.
 Last, sections that came apart are looked for again (`ring_sections`). A
 node of the skeleton holds one connected piece of a shell of the graph, and
 where a stem is thinly or unevenly sampled its ring falls into several
-pieces: each is a strip of bark, none is a section, and a stem that was seen
+pieces: each is a strip of stem surface, none is a section, and a stem that was seen
 all round goes unmeasured in stripes. By now every such node has a place and
 a radius from its axis, and so the ring it should lie on. The points of the
 cloud within the node's slab and within a quarter of a radius of that ring
@@ -436,7 +436,7 @@ One tree of each kind, 16 rescans and 25 refits, without leaves, neighbours
 or wind: each spread is itself known to 15 to 20 %.
 
 The [benchmarks](../benchmarks/qsm.md), not these numbers, say how close
-the volumes are to felled trees. Bark roughness, wind and occlusion are
+the volumes are to felled trees. Surface roughness, wind and occlusion are
 left out, and points are moved independently. The cost is `n` model fits.
 
 ## A whole plot
@@ -476,7 +476,7 @@ with it, so check the stems first; `max_radius_dbh=0` removes the ceiling.
 
 **Foliage around the bole.** Epicormic regrowth after fire sheathes a stem in
 leaves a metre wide, and the QSM fits its circles to the foliage rather than
-the bark, while the stem detector's DBH stays on the bark.
+the stem surface, while the stem detector's DBH stays on the stem surface.
 `stem_radius_cap=1.5` sets aside every main-stem circle wider than 1.5 times
 that DBH, strong or not, so the stem follows the taper there (and counts as
 unmeasured). On 12 sheathed eucalypts at Tumbarumba it took the median QSM /
@@ -575,7 +575,7 @@ priors rather than from circles (1-2 % of the length and about half the
 volume is measured), so the weights have little to act on. Keeping the filter's graph and
 weighting its points by the graph-based confidence changes little (22.6 %).
 Weights earn their place where foliage sheathes a well-scanned stem: on a
-0.15 m stem wrapped to 7 m in leaves (weights 0.9 bark, 0.1 foliage) the
+0.15 m stem wrapped to 7 m in leaves (weights 0.9 wood, 0.1 foliage) the
 weighted model is within 10 % of the true volume where the unweighted one
 is over 30 % above it. Binary labels are the way to bring in a better
 classification than Sylva's, manual labels for instance; the graph-based
@@ -584,7 +584,7 @@ labels, though more accurate as labels, drop wood the QSM needs.
 ### Weights from reflectance and pulse deviation
 
 A scanner records more than a position. At the wavelength of a
-near-infrared instrument bark returns more than foliage, and an echo from
+near-infrared instrument wood returns more than foliage, and an echo from
 several small surfaces at once is misshapen (RIEGL's `deviation`) where one
 from a single surface is not. `leaves.radiometric_weights` turns the two
 attributes into a weight per point, to use as above:
@@ -628,7 +628,7 @@ and the two plots' stems are 14 dB apart. So:
 - read the range off the plot: the reflectance of the points on the stems
   below the crown gives the high end (their lower quartile, say), that of
   the foliage the low end;
-- expect the reflectance to help where bark is bright against the foliage
+- expect the reflectance to help where wood is bright against the foliage
   (Wombat) and little where it is not (Litchfield);
 - do not expect the deviation to add much to an export already filtered by
   it.
@@ -728,8 +728,8 @@ better with the field DBH of those trees (12 % rRMSE against 14 %).
 `qsm.build_plot(..., buttress=True)` does all of this for every tree it
 flags.
 
-**Detection** (`trees.detect_buttress`) uses only bark-like points: locally
-planar, with a near-horizontal normal. Flanges and round bark are both
+**Detection** (`trees.detect_buttress`) uses only surface-like points: locally
+planar, with a near-horizontal normal. Flanges and round stems are both
 vertical surfaces, while grass, shrubs and resprouts clumped around a stem are
 not. Two signals then decide:
 
@@ -740,13 +740,13 @@ not. Two signals then decide:
   dips between them.
 
 The top is the lowest height from which a circle explains the stem again
-and next to no bark stands out beyond it: thin flanges leave most of a slice
+and next to no stem surface stands out beyond it: thin flanges leave most of a slice
 on the circle while they still reach out from it.
 Some trunks are fluted or flanged as far up as is looked at (6 m), so that no
 slice is round and there is nothing for a circle to explain again; on four of
 the 33 buttressed harvest trees that put the top at 1.0 to 3.1 m while the
 base went on narrowing to about 4 m. For such a trunk the top is the lowest
-height from which the bark reaches no further from the centre than it does
+height from which the stem surface reaches no further from the centre than it does
 over the highest metre, which is where the base stops narrowing.
 
 On 97 harvest trees labelled by eye (Cameroon, Peru, Guyana, Indonesia and
@@ -762,14 +762,14 @@ shape works:
   gives the solid cross-section.
 - Slices are built from the top down. The part of a slice kept is the part
   connected to the section above, and the section above stands in wherever
-  the slice shows no bark, so the core carries down where near the ground
-  only the outsides of the flanges were seen. Where the slice does show bark
+  the slice shows no stem surface, so the core carries down where near the ground
+  only the outsides of the flanges were seen. Where the slice does show stem surface
   nearer the centre, the section above is not carried past it: a leaning
   stem moves on from slice to slice, and carried down whole its sections
   would pile up (a stem drifting 21 cm over 6 m came out 11 to 15 % too
   large).
 - The outline is moved in from the outer edge of the band of points to its
-  middle, where half the points lie on either side. Range noise, rough bark
+  middle, where half the points lie on either side. Range noise, a rough surface
   and a misfit between scan positions make that band wider than a raster
   cell, and its outer edge reads a round stem about 5 % large with 5 mm of
   noise.
@@ -779,7 +779,7 @@ shape works:
   everything inside it when the outline is filled, and the base comes out
   wearing a slab: on one tropical tree that was 6.6 m² of ground at the foot
   of a 3.2 m² base, 13 % of the buttress volume.
-- Where an outline stays open, the seen bark is kept, thickened to the closing
+- Where an outline stays open, the seen surface is kept, thickened to the closing
   radius, plus a circle where the points form a good arc.
 
 The stacked sections become a watertight surface (surface nets, [Gibson
@@ -799,7 +799,7 @@ one `total_volume` reports:
 fused = base.fuse(model, contiguous=True)
 fused.volume, fused.buttress_volume, fused.wood_volume
 fused.to_obj("tree.obj")        # objects "buttress" and "wood"
-fused.to_ply("tree.ply")        # one mesh, the base in bark brown
+fused.to_ply("tree.ply")        # one mesh, the base in brown
 ```
 
 The two parts stay watertight and separately labelled (`fused.part` per face)

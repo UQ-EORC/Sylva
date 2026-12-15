@@ -104,11 +104,11 @@ def detect_buttress():
     flanged = _base(1, True, False)
     out.update(_buttress("flanged_", trees.detect_buttress(flanged, base_xy=(3.0, -2.0))))
     out.update(_buttress("flanged_auto_", trees.detect_buttress(flanged)))
-    out.update(_buttress("flanged_raw_", trees.detect_buttress(flanged, base_xy=(3.0, -2.0, 100.0), bark_only=False,
+    out.update(_buttress("flanged_raw_", trees.detect_buttress(flanged, base_xy=(3.0, -2.0, 100.0), surface_only=False,
                                                                voxel=0.0, bins=24, low=1.2)))
     clutter = _base(2, False, True)
     out.update(_buttress("round_", trees.detect_buttress(clutter, base_xy=(3.0, -2.0))))
-    out.update(_buttress("round_raw_", trees.detect_buttress(clutter, base_xy=(3.0, -2.0), bark_only=False)))
+    out.update(_buttress("round_raw_", trees.detect_buttress(clutter, base_xy=(3.0, -2.0), surface_only=False)))
     both = _base(3, True, True, lean=0.02)
     out.update(_buttress("both_", trees.detect_buttress(both, max_radius=2.0, slice_height=0.2, max_height=4.0)))
     # Without a height attribute z is used; too few points for any circle.

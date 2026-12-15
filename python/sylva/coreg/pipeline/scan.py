@@ -15,7 +15,7 @@ import numpy as np
 from ... import _core
 from ..ground import GroundModel
 from ..reflectors import Reflector
-from ..stems import stem_bark_heights, stem_top_heights
+from ..stems import stem_surface_heights, stem_top_heights
 from ..transforms import _mat4, transform_points
 from .convert import _config_core, _input_core, _points, _reflector_tuples, _scan_from_core
 from .results import CoregConfig, ScanFeatures
@@ -108,7 +108,7 @@ def prepare_scan(
         Given points rather than a path, its terrain model also carries the
         number of points in each cell (:attr:`GroundModel.counts`) and its
         stems the height their returns reach (:attr:`Stem.top_height`) and
-        the height their surface is followed to (:attr:`Stem.bark_height`).
+        the height their surface is followed to (:attr:`Stem.stem_surface_height`).
     """
     cfg = config or CoregConfig()
     d = _core.coreg_prepare_scan(
@@ -126,10 +126,10 @@ def prepare_scan(
             pts = transform_points(_mat4(levelling), pts)
         scan.ground.counts = scan.ground.count_points(pts)
         tops = stem_top_heights(pts, scan.ground, scan.stem_map)
-        bark, _ = stem_bark_heights(pts, scan.ground, scan.stem_map)
-        for stem, top, b in zip(scan.stem_map, tops, bark, strict=True):
+        surface, _ = stem_surface_heights(pts, scan.ground, scan.stem_map)
+        for stem, top, b in zip(scan.stem_map, tops, surface, strict=True):
             stem.top_height = float(top)
-            stem.bark_height = float(b)
+            stem.stem_surface_height = float(b)
     return scan
 
 

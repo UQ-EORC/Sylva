@@ -19,10 +19,10 @@ q.residual                                       # per point, for mapping
 
 | figure | what it contains |
 |---|---|
-| `sigma_total` | all points about the shared circle, as the cloud stands: range noise, bark, stem shape and misregistration |
+| `sigma_total` | all points about the shared circle, as the cloud stands: range noise, surface roughness, stem shape and misregistration |
 | `sigma_corrected` | the same after moving each scan back by its offset |
-| `sigma_within` | one scan's points about their own median in the slice: range noise, bark and stem shape over the arc it saw |
-| `sigma_local` | after removing a smooth curve along that arc (constant, first and second harmonics of the angle): range noise and bark only |
+| `sigma_within` | one scan's points about their own median in the slice: range noise, surface roughness and stem shape over the arc it saw |
+| `sigma_local` | after removing a smooth curve along that arc (constant, first and second harmonics of the angle): range noise and surface roughness only |
 | `tx`, `ty` | a scan's horizontal offset from `sum (r - t . n)^2` over its points on every stem, `n` the outward normal, Huber-weighted ([Huber 1964](../references.md)); refined by moving the scans back and refitting; relative to the mean of the scans |
 | `tail_fraction` | stem points more than 4 σ off: mixed pixels at edges, ghosts |
 
@@ -30,7 +30,7 @@ A whole-stem circle has a floor: stems are not perfect cylinders. On
 synthetic trees (exact meshes, a known range noise added along each beam)
 the whole-circle spread does not drop below about 7 mm however clean the
 points. `sigma_local` takes out the shape along each scan's arc and follows
-the added noise, over a floor of 5–9 mm from the synthetic trunks' bark and
+the added noise, over a floor of 5–9 mm from the synthetic trunks' surface roughness and
 HELIOS's own noise:
 
 | added range noise | total (tree 015) | local (tree 015) |

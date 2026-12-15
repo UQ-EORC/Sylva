@@ -15,7 +15,7 @@
 //!   `g(s) = (1 + b exp(-s / 0.6)) ((S - s) / (S - s_ref))^p` (butt swell
 //!   `b`, taper exponent `p`, stem length `S`, `s_ref` 1.3 m), so that the
 //!   diameter at `s_ref` is `dbh`. The cross-section can be elliptical, carry
-//!   bark fissures of a given depth (both rescaled to keep the area of the
+//!   surface fissures of a given depth (both rescaled to keep the area of the
 //!   round section) and buttress flanges below `buttress_height`, which add
 //!   area.
 //! - **Branches.** First-order branches leave the stem from the crown base
@@ -207,8 +207,8 @@ pub struct TreeSpec {
     pub buttress_extent: f64,
     /// `a / r - 1` of the stem section (0 for round).
     pub ellipticity: f64,
-    /// Depth of bark fissures (m).
-    pub bark_depth: f64,
+    /// Depth of surface fissures (m).
+    pub fissure_depth: f64,
     /// Number of flutes (lobes) round the stem (0 for none).
     pub flutes: usize,
     /// Relative depth of the flutes at the ground: the section's radius
@@ -238,10 +238,10 @@ pub struct TreeSpec {
 
 impl TreeSpec {
     /// A spec taking the archetype's defaults: branch orders to 3, no buttresses, a
-    /// round section without bark fissures, no epicormic shoots, 2000 points per m²,
+    /// round section without surface fissures, no epicormic shoots, 2000 points per m²,
     /// pipe exponent 2, twigs down to 1.5 mm radius and breast height 1.3 m.
     pub fn new(archetype: Archetype, base: Point, dbh: f64, height: f64, seed: u64) -> Self {
-        TreeSpec { archetype, base, dbh, height, crown_radius: None, crown_base: None, max_order: 3, lean_deg: None, sweep: None, butt_swell: None, buttresses: 0, buttress_height: 1.0, buttress_extent: 0.5, ellipticity: 0.0, bark_depth: 0.0, flutes: 0, flute_depth: 0.25, flute_height: 5.0, leaf_area: None, leaf_size: None, lad: None, epicormic: 0.0, point_density: 2000.0, pipe_exponent: 2.0, min_radius: 0.0015, breast_height: 1.3, seed }
+        TreeSpec { archetype, base, dbh, height, crown_radius: None, crown_base: None, max_order: 3, lean_deg: None, sweep: None, butt_swell: None, buttresses: 0, buttress_height: 1.0, buttress_extent: 0.5, ellipticity: 0.0, fissure_depth: 0.0, flutes: 0, flute_depth: 0.25, flute_height: 5.0, leaf_area: None, leaf_size: None, lad: None, epicormic: 0.0, point_density: 2000.0, pipe_exponent: 2.0, min_radius: 0.0015, breast_height: 1.3, seed }
     }
 
     fn check(&self) -> Result<()> {
@@ -251,7 +251,7 @@ impl TreeSpec {
                 return Err(Error::invalid(format!("{name} must be a positive number, got {v}")));
             }
         }
-        let non_negative = [("buttress_height", self.buttress_height), ("buttress_extent", self.buttress_extent), ("ellipticity", self.ellipticity), ("bark_depth", self.bark_depth), ("flute_depth", self.flute_depth), ("flute_height", self.flute_height), ("epicormic", self.epicormic)];
+        let non_negative = [("buttress_height", self.buttress_height), ("buttress_extent", self.buttress_extent), ("ellipticity", self.ellipticity), ("fissure_depth", self.fissure_depth), ("flute_depth", self.flute_depth), ("flute_height", self.flute_height), ("epicormic", self.epicormic)];
         for (name, v) in non_negative {
             if !(v.is_finite() && v >= 0.0) {
                 return Err(Error::invalid(format!("{name} must be zero or more, got {v}")));
@@ -787,9 +787,9 @@ pub fn tree_model(spec: &TreeSpec) -> Result<SynthTree> {
             g.segs[i].radius = (cc * w_down[i].powf(1.0 / e)).max(spec.min_radius);
         }
     }
-    // Stem sections: ellipse, bark fissures, buttress flanges.
+    // Stem sections: ellipse, surface fissures, buttress flanges.
     let ell_az = rng.uniform(0.0, PI);
-    let bark_phase = rng.uniform(0.0, 2.0 * PI);
+    let fissure_phase = rng.uniform(0.0, 2.0 * PI);
     let n_ridges = ((2.0 * PI * r_dbh / 0.04).round() as usize).max(8) as f64;
     let flanges: Vec<f64> = (0..spec.buttresses).map(|j| 2.0 * PI * j as f64 / spec.buttresses as f64 + rng.uniform(-0.3, 0.3)).collect();
     let flange_w = 0.18;
@@ -806,11 +806,11 @@ pub fn tree_model(spec: &TreeSpec) -> Result<SynthTree> {
                 *v *= 1.0 + flute * (spec.flutes as f64 * (theta(i) - ell_az - twist)).cos();
             }
         }
-        if spec.bark_depth > 0.0 {
-            let ridge: Vec<f64> = (0..SECTION).map(|i| (n_ridges / 2.0 * theta(i) + 1.2 * (2.0 * PI * sm / 1.7 + bark_phase).sin()).sin().abs().powf(0.3)).collect();
+        if spec.fissure_depth > 0.0 {
+            let ridge: Vec<f64> = (0..SECTION).map(|i| (n_ridges / 2.0 * theta(i) + 1.2 * (2.0 * PI * sm / 1.7 + fissure_phase).sin()).sin().abs().powf(0.3)).collect();
             let mean = ridge.iter().sum::<f64>() / SECTION as f64;
             for i in 0..SECTION {
-                raw[i] += spec.bark_depth * (ridge[i] - mean);
+                raw[i] += spec.fissure_depth * (ridge[i] - mean);
             }
         }
         let rms = (raw.iter().map(|v| v * v).sum::<f64>() / SECTION as f64).sqrt();

@@ -483,7 +483,7 @@ pub struct IncrementParams {
     /// slices removes only part of the error.
     pub slice_correlation: f64,
     /// Absolute one-sigma accuracy (m) of a single-epoch DBH, beyond its
-    /// precision: bark roughness and edge points widen every circle of a
+    /// precision: surface roughness and edge points widen every circle of a
     /// stem alike. It cancels in increments and is added only to `dbh_se`.
     pub dbh_accuracy: f64,
 }

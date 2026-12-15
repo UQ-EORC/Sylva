@@ -444,13 +444,13 @@ impl FlatGrid {
 /// the order the search takes them: tree by tree, each tree's seed nodes by
 /// index. With `height_prior`, a tree's cost scale is `1 / h^power` for `h`
 /// the 95th-percentile node height within `height_prior_radius` of its stem
-/// (at least 2 m). The seed nodes are those on the bark ring: distance from
+/// (at least 2 m). The seed nodes are those on the surface ring: distance from
 /// the stem axis within `seed_radius` of half the DBH (of the axis itself
 /// without `seed_ring`), at any height below `seed_height + 0.5`.
 ///
 /// Seeding the trunk surface rather than its axis is the idea of the seed cage
 /// of Arbor (J.-R. Roussel, r-lidar; GPL-3.0-or-later), `src/seed/SeedDetector_cage.cpp`; the
-/// implementation here (real nodes on the bark shell as free sources) is Sylva's.
+/// implementation here (real nodes on the surface shell as free sources) is Sylva's.
 pub fn collect_seeds(work: &[Point], hw: &[f64], trees: &[Tree], p: &SegmentParams) -> Seeds {
     let mut out = Seeds { seeds: Vec::new(), seed_tree: Vec::new(), seed_xy: Vec::new(), seed_scale: Vec::new() };
     if trees.is_empty() || work.is_empty() {
@@ -471,7 +471,7 @@ pub fn collect_seeds(work: &[Point], hw: &[f64], trees: &[Tree], p: &SegmentPara
         } else {
             1.0
         };
-        // Seed the bark, not the axis: on a stem wider than `seed_radius` a
+        // Seed the stem surface, not the axis: on a stem wider than `seed_radius` a
         // disc around the centre lies inside the trunk, where a scan has no
         // points at all, and the tree starts with nothing (Arbor seeds a
         // whole synthetic trunk shell for the same reason).
@@ -983,7 +983,7 @@ mod seed_and_height_tests {
         let trees: Vec<Tree> = (0..9)
             .map(|i| Tree { tree_id: i as i64 + 1, x: 6.0 * (i % 3) as f64 - 6.0, y: 6.0 * (i / 3) as f64 - 6.0, dbh: 0.1 + 0.15 * (i % 4) as f64, height: f64::NAN, n_points: 0, inlier_fraction: 1.0, n_slices: 5, rmse: 0.01, lean_deg: 0.0, quality: 0.9 })
             .collect();
-        // Bark rings at seed height around every stem, plus a few exact-distance points.
+        // Surface rings at seed height around every stem, plus a few exact-distance points.
         for t in &trees {
             for k in 0..60 {
                 let a = k as f64 * 0.1047;

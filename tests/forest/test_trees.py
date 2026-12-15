@@ -278,7 +278,7 @@ def test_max_interior_drops_a_circle_that_is_full_of_points():
 
     # Its own generator: the session's stream feeds the tests that follow.
     rng = np.random.default_rng(12)
-    # A stem seen all round, and beside it a bush: a ring of bark-like points
+    # A stem seen all round, and beside it a bush: a ring of surface-like points
     # of the same size with foliage all the way across it.
     stem = make_stem(rng, 0.0, 0.0, 0.15, 6.0, density=6000)
     ring = make_stem(rng, 3.0, 0.0, 0.15, 6.0, density=6000)
@@ -310,3 +310,18 @@ def test_max_interior_drops_a_circle_that_is_full_of_points():
     assert near(kept, 0.0)[0].dbh == near(plain, 0.0)[0].dbh
     with pytest.raises(ValueError, match="max_interior"):
         trees.detect_stems(cloud, max_interior=1.5)
+
+
+def test_names_from_before_the_stem_surface_rename_still_work():
+    # bark_only and bark_depth shipped in 3.0.0: they are taken, with a warning.
+    from sylva import synthetic
+    tree = synthetic.tree_model("broadleaf", dbh=0.4, height=10.0, seed=3)
+    cloud = PointCloud(tree.points.xyz, {"height": tree.points.xyz[:, 2].copy()})
+    new = trees.detect_buttress(cloud, base_xy=(0.0, 0.0), surface_only=False)
+    with pytest.warns(DeprecationWarning, match="surface_only"):
+        old = trees.detect_buttress(cloud, base_xy=(0.0, 0.0), bark_only=False)
+    assert old["buttressed"] == new["buttressed"] and old["base_circle_fit"] == new["base_circle_fit"]
+    rough = synthetic.tree_model("broadleaf", dbh=0.4, height=10.0, seed=3, fissure_depth=0.02)
+    with pytest.warns(DeprecationWarning, match="fissure_depth"):
+        same = synthetic.tree_model("broadleaf", dbh=0.4, height=10.0, seed=3, bark_depth=0.02)
+    assert np.array_equal(same.points.xyz, rough.points.xyz) and not np.array_equal(rough.points.xyz, tree.points.xyz)

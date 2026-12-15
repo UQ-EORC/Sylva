@@ -93,14 +93,14 @@ pulse-centric `Shots` model comes from the authors' earlier canopy code.
 
 ## Written for Sylva
 
-- **Stem detection as it now stands** (`trees.detect_stems`): the bark
+- **Stem detection as it now stands** (`trees.detect_stems`): the stem surface
   prefilter, the linking of circles across layers, and the arc of a circle
   measured from point to point, with its allowance for sparse sampling
   (the share of the circle covered is the earlier detector's).
 - **In the segmentation:** measuring an edge's bend from a direction
   between the vertical and the arriving path, joining the graph's
   components where the cloud joins them, seeding from the real points of
-  the bark shell, the rule for the ground layer, the understorey sources as
+  the surface shell, the rule for the ground layer, the understorey sources as
   implemented, and `trees.merge_touching`.
 - **In the QSMs:** joining the pieces of a tree's cloud where they come
   within reach of each other, the linking of the skeleton through the

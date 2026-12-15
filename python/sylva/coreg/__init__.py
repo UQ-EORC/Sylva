@@ -92,7 +92,7 @@ from .stems import (
     StemDetectionConfig,
     StemMap,
     detect_stems,
-    stem_bark_heights,
+    stem_surface_heights,
     stem_map_from_arrays,
     stem_top_heights,
 )
@@ -162,7 +162,7 @@ __all__ = [
     "se3_log",
     "simulate_plot",
     "simulate_survey",
-    "stem_bark_heights",
+    "stem_surface_heights",
     "stem_map_from_arrays",
     "stem_top_heights",
     "transform_difference",

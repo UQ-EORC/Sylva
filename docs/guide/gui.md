@@ -226,7 +226,7 @@ not carried over.
 |---|---|
 | Ground and heights | `classification` (2 for ground) and `height` attributes; a terrain model, which can be exported |
 | Detect stems | stems with their diameters, drawn in the view and listed in the table. A stem must be found in five slices (*Fewest slices*), where `trees.detect_stems` asks for three: shrubs and foliage seldom give that many, and a tree whose stem is occluded or cut by the edge of the cloud may not either, so lower it where trees are missed |
-| Stems by hand | a stem the detection missed is added from a point clicked on its bark with the *Point* tool (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
+| Stems by hand | a stem the detection missed is added from a point clicked on its surface with the *Point* tool (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights. *Understorey height* is 10 m here, where `trees.segment_trees` has it off: low vegetation away from every stem then keeps its own points instead of flowing into the nearest tree, which matters for the structure models; it can cost a small tree its crown, so set it to 0 where the tree list matters more |
 | Prune trees | the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed by `trees.prune_trees`, which has the squat rule off unless `min_slenderness` is set (10 here); the rest are renumbered from 1 by decreasing diameter, and `tree_id` follows. Models and crown metrics made before are dropped, since the numbers change |
 | Run all steps | the four above, one after another |
@@ -295,10 +295,10 @@ pruning), the plant area profile, the structure models, the ray-traced
 voxels, voxel downsampling, and coregistration. It copies to the clipboard
 the [`sylva`](cli.md) command that does the same with the settings of the
 panel on the file of the selected layer, and writes it to the messages.
-The `trees` command also follows each stem's bark upwards and writes
-`bark_height` and `bark_slabs`, which the application's tree table does not
+The `trees` command also follows each stem's surface upwards and writes
+`stem_surface_height` and `stem_surface_slabs`, which the application's tree table does not
 have; and *Tree change* matches every detected stem, where
-`change.match_trees(min_bark_height=...)` can leave out those that are not
+`change.match_trees(min_stem_surface_height=...)` can leave out those that are not
 trunks.
 
 The command line sets fewer things than the panels. Where a setting in use

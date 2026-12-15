@@ -583,7 +583,7 @@ pub fn stem_params(ui: &mut egui::Ui, p: &mut sylva_rs::trees::stems::StemParams
         row(ui, "min_slices", "Fewest layers a chain of linked circles must span to count as a stem (count).", min_slices);
         row(ui, "max_lean_deg", "Largest lean of the fitted stem axis from vertical (degrees).", max_lean_deg);
         row(ui, "link_radius_abs", "Absolute radius tolerance for linking (so 5 cm saplings can still link).", link_radius_abs);
-        row(ui, "prefilter", "Keep only stem-like band points before slicing: locally planar surface patches with a near-horizontal normal (bark), which removes foliage and horizontal branches that bridge neighbouring stems into one cluster.", prefilter);
+        row(ui, "prefilter", "Keep only stem-like band points before slicing: locally planar surface patches with a near-horizontal normal (stem surface), which removes foliage and horizontal branches that bridge neighbouring stems into one cluster.", prefilter);
         row(ui, "prefilter_k", "Neighbours per point for the prefilter's local PCA (count).", prefilter_k);
         row(ui, "prefilter_max_nz", "Max |normal_z| for a point to count as stem surface.", prefilter_max_nz);
         row(ui, "prefilter_max_variation", "Max surface variation l1 / (l1 + l2 + l3) (0 = perfect plane).", prefilter_max_variation);
@@ -787,7 +787,7 @@ pub fn increment_params(ui: &mut egui::Ui, p: &mut sylva_rs::change::trees::Incr
         row(ui, "top_gap", "Largest vertical gap (m) between successive unassigned points continuing a tree's top.", top_gap);
         row(ui, "inlier_threshold", "Distance (m) from the RANSAC circle within which slice points are inliers; NaN for max(0.01, 3 sigma). Give both epochs the same value, so that their circles are fitted alike.", inlier_threshold);
         row(ui, "slice_correlation", "Correlation of the diameter errors of the slices of one stem in one epoch: the same scanners see every slice from the same directions, so edge effects and occlusion repeat up the stem and averaging over slices removes only part of the error.", slice_correlation);
-        row(ui, "dbh_accuracy", "Absolute one-sigma accuracy (m) of a single-epoch DBH, beyond its precision: bark roughness and edge points widen every circle of a stem alike. It cancels in increments and is added only to dbh_se.", dbh_accuracy);
+        row(ui, "dbh_accuracy", "Absolute one-sigma accuracy (m) of a single-epoch DBH, beyond its precision: surface roughness and edge points widen every circle of a stem alike. It cancels in increments and is added only to dbh_se.", dbh_accuracy);
     });
 }
 

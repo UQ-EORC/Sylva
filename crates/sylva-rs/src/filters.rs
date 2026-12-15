@@ -103,7 +103,7 @@ pub fn voxel_downsample_indices_by(points: &[Point], values: &[f64], origin: Opt
 ///
 /// The weight is `floor + (1 - floor) * product of the factors`; a missing
 /// attribute, and a NaN value, contributes a factor of 1. At the wavelength
-/// of a near-infrared scanner bark returns more than foliage, and an echo
+/// of a near-infrared scanner wood returns more than foliage, and an echo
 /// from several small surfaces is misshapen where one from a single surface
 /// is not, so the weight is a confidence that a point is wood for
 /// [`crate::qsm::weighted`]. Both ranges belong to the instrument, the

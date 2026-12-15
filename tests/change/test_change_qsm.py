@@ -196,7 +196,7 @@ def test_plot_invalid_input():
 
 # ------------------------------------------------------------------ synthetic scenario
 
-RHO = 40000.0  # scene points per m2 of bark
+RHO = 40000.0  # scene points per m2 of stem surface
 HEIGHT = 10.0
 DR = 0.01  # stem radius increment (m)
 EXTENSION = 1.0  # limb extension (m)

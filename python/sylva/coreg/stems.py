@@ -31,7 +31,7 @@ from .ground import GroundModel, fit_ground
 from .transforms import transform_points, transform_vectors
 
 __all__ = ["Stem", "StemDetectionConfig", "StemMap", "detect_stems", "stem_map_from_arrays",
-           "stem_bark_heights", "stem_top_heights"]
+           "stem_surface_heights", "stem_top_heights"]
 
 
 @dataclass
@@ -42,11 +42,11 @@ class Stem:
     in the scan's own frame (``z`` is an elevation in that frame, not a
     height). ``axis`` points up. ``top_height`` is the height above ground (m)
     up to which returns follow the stem's axis without a break
-    (:func:`stem_top_heights`), and ``bark_height`` the height up to which
+    (:func:`stem_top_heights`), and ``stem_surface_height`` the height up to which
     the stem's own surface is followed, slab by slab, as circles that are
-    empty inside (:func:`stem_bark_heights`); both NaN where they were not
+    empty inside (:func:`stem_surface_heights`); both NaN where they were not
     measured. A trunk is followed into its crown; a circle fitted to a shrub
-    ends where the shrub does, and usually shows no bark at all.
+    ends where the shrub does, and usually shows no stem surface at all.
     """
 
     x: float
@@ -61,7 +61,7 @@ class Stem:
     coverage: float = 0.0
     lean_deg: float = 0.0
     top_height: float = float("nan")
-    bark_height: float = float("nan")
+    stem_surface_height: float = float("nan")
 
     @property
     def position(self) -> np.ndarray:
@@ -76,9 +76,9 @@ class Stem:
     @property
     def trunk_height(self) -> float:
         """Height (m above ground) up to which the stem is known to be a
-        trunk: :attr:`bark_height` where it was measured, else
+        trunk: :attr:`stem_surface_height` where it was measured, else
         :attr:`top_height`, else NaN."""
-        return float(self.bark_height if np.isfinite(self.bark_height) else self.top_height)
+        return float(self.stem_surface_height if np.isfinite(self.stem_surface_height) else self.top_height)
 
     @property
     def quality(self) -> float:
@@ -599,7 +599,7 @@ def stem_top_heights(points: np.ndarray, ground: GroundModel, stems, *, radius: 
     return out
 
 
-def stem_bark_heights(points: np.ndarray, ground: GroundModel, stems, *, step: float = 0.5,
+def stem_surface_heights(points: np.ndarray, ground: GroundModel, stems, *, step: float = 0.5,
                       thickness: float = 0.3, max_height: float = 12.0, max_misses: int = 2,
                       centre_tolerance: float = 0.15,
                       radius_ratio: tuple[float, float] = (0.5, 1.3),
@@ -678,7 +678,7 @@ def stem_bark_heights(points: np.ndarray, ground: GroundModel, stems, *, step: f
     box = np.all((pts[:, :2] >= lo) & (pts[:, :2] <= hi), axis=1)
     pts = pts[box]
     heights = pts[:, 2] - ground.height_at(pts[:, :2])
-    top, seen = _core.stem_bark_heights(
+    top, seen = _core.stem_surface_heights(
         pts, np.ascontiguousarray(heights), np.ascontiguousarray(rows), float(step),
         float(thickness), float(max_height), int(max_misses), float(centre_tolerance),
         (float(radius_ratio[0]), float(radius_ratio[1])), float(max_interior),

@@ -2660,7 +2660,7 @@ mod tests {
         app.viewer.layer_mut(id).unwrap().dtm = terrain;
 
         // Stems by hand. One is deleted, with its points let go and its model; picking a point
-        // on its bark and adding a stem there finds it again, to within a centimetre or two.
+        // on its surface and adding a stem there finds it again, to within a centimetre or two.
         let gone = app.viewer.layer(id).unwrap().trees[0].clone();
         let n_trees = app.viewer.layer(id).unwrap().trees.len();
         let labelled = |app: &App, t: i64| app.viewer.layer(id).unwrap().cloud.attr_f64("tree_id").unwrap().iter().filter(|l| **l as i64 == t).count();
@@ -2682,12 +2682,12 @@ mod tests {
         let l = app.viewer.layer(id).unwrap();
         assert_eq!((l.trees.len(), labelled(&app, gone.tree_id), l.qsm.as_ref().unwrap().table.len()), (n_trees - 1, 0, had_models - 1));
         assert_eq!(l.stem_edits(), (true, false));
-        let on_bark = {
+        let on_surface = {
             let h = l.cloud.attr_f64("height").unwrap();
             let i = (0..l.cloud.len()).find(|&i| (h[i] - 1.3).abs() < 0.1 && ((l.cloud.xyz[i][0] - gone.x).hypot(l.cloud.xyz[i][1] - gone.y) - 0.5 * gone.dbh).abs() < 0.03).expect("a point on the stem");
             l.cloud.xyz[i]
         };
-        app.add_stem(id, on_bark);
+        app.add_stem(id, on_surface);
         let l = app.viewer.layer(id).unwrap();
         let added = l.trees.last().unwrap();
         assert_eq!(l.trees.len(), n_trees);
@@ -2708,7 +2708,7 @@ mod tests {
         // A new edit drops what could be redone; finding the trees anew drops the list.
         app.delete_tree(id, gone.tree_id);
         assert_eq!(app.viewer.layer(id).unwrap().stem_edits(), (true, false));
-        app.add_stem(id, on_bark);
+        app.add_stem(id, on_surface);
         let trees = app.viewer.layer(id).unwrap().trees.clone();
         app.viewer.apply(Outcome::Update { layer: id, attrs: Vec::new(), colour_by: None, trees: Some(trees), dtm: None, note: String::new() });
         assert_eq!(app.viewer.layer(id).unwrap().stem_edits(), (false, false));

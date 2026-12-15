@@ -287,7 +287,7 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
         terrain model do not pass for precision.
     stem_floor, ground_floor
         Smallest error (m) assumed for one stem position (per axis) and one
-        terrain sample. No bark surface or terrain model is known better,
+        terrain sample. No stem surface or terrain model is known better,
         whatever the residuals of an unusually clean plot suggest; on
         synthetic plots without these floors the alignment error exceeded
         its sigma.
@@ -325,7 +325,7 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
         A stem counts as a trunk only when its surface is followed up to
         at least this height above ground (m): slab by slab above the
         reference height, a circle of about its radius, empty inside, where
-        the stem is expected (:func:`sylva.coreg.stem_bark_heights`,
+        the stem is expected (:func:`sylva.coreg.stem_surface_heights`,
         :attr:`sylva.coreg.Stem.trunk_height`). Circles fitted to shrubs and
         clumps of foliage show no such surface; they are left out before
         matching, so they cannot take a trunk's partner. Applied where the

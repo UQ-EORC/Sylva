@@ -131,7 +131,7 @@ pub fn wood_scores(points: &[Point], p: &WoodParams) -> WoodScores {
     }
     let (pl, li) = planarity_linearity(points, p.k);
     let mut like: Vec<f64> = pl.iter().zip(&li).map(|(a, b)| a + b).collect();
-    // A single leaf is as planar as bark over a few centimetres. Over a
+    // A single leaf is as planar as a stem surface over a few centimetres. Over a
     // neighbourhood wider than a leaf, foliage is a jumble of orientations
     // while a trunk stays planar and a branch linear: keep the lower of the
     // two scores.
@@ -147,7 +147,7 @@ pub fn wood_scores(points: &[Point], p: &WoodParams) -> WoodScores {
 
     // 1. Support. Over the tree of shortest paths from the base, a point
     // carries the points whose paths run through it, and its support is the
-    // length of path from it to the farthest of them. A leaf, or a bark
+    // length of path from it to the farthest of them. A leaf, or a stem surface
     // point where a path ends, supports nothing; a point on a branch
     // supports the branch beyond it. Being a length, the measure does not
     // depend on how densely the tree was sampled.

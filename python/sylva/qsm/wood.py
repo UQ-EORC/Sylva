@@ -25,7 +25,7 @@ def wood_points(cloud: PointCloud, k: int = 20, threshold: float = 0.85,
     paths from the base on a kNN graph, the *support* of a point is the
     length of path from it to the farthest point whose path runs through
     it, and a point that supports at least ``min_support`` is wood. A leaf,
-    or a bark point where a path ends, supports nothing; a point on a
+    or a surface point where a path ends, supports nothing; a point on a
     branch supports the branch beyond it -- so a roughly or thinly scanned
     trunk, neither planar nor linear locally, is kept because the paths to
     the crown run up it. The graph joins the pieces of the cloud wherever
@@ -37,7 +37,7 @@ def wood_points(cloud: PointCloud, k: int = 20, threshold: float = 0.85,
     then completes it: from the wood the paths found, the filter grows over
     the same graph, a step of at most ``grow_reach`` at a time, through
     points whose planarity + linearity over ``k`` neighbours is above
-    ``threshold`` (bark and branch surfaces; with ``scale_radius`` > 0 the
+    ``threshold`` (stem and branch surfaces; with ``scale_radius`` > 0 the
     lower of that and the score over the wider neighbourhood counts: better
     leaf labels, but it removes wood a QSM needs, see
     :func:`sylva.leaves.classify_leaf_wood`), and takes ``grow_hops`` steps

@@ -115,7 +115,7 @@ mod tests {
     /// vegetation at x = 6, a crown point no tree holds, litter and ground.
     fn scene() -> (Vec<Point>, Vec<f64>, Vec<bool>, Vec<i64>, Vec<Tree>) {
         let rows: [(f64, f64, bool, i64); 8] = [
-            (0.1, 1.3, false, 1),  // 0 bark of tree 1
+            (0.1, 1.3, false, 1),  // 0 stem surface of tree 1
             (0.5, 12.0, false, 1), // 1 crown of tree 1
             (3.0, 1.0, false, 2),  // 2 the shrub
             (6.0, 0.8, false, 0),  // 3 low vegetation
@@ -148,7 +148,7 @@ mod tests {
     fn before_segmentation_the_stems_are_set_aside() {
         let (points, h, ground, _, trees) = scene();
         let p = UnderstoreyParams::default();
-        // The bark of tree 1 lies on its stem; the shrub lies on the stem found in it.
+        // The stem surface of tree 1 lies on its stem; the shrub lies on the stem found in it.
         let u = classify_understorey(&points, &h, Some(&ground), None, &trees, &p).unwrap();
         assert_eq!(u, [false, false, false, true, true, false, false, false]);
         // Without stems every low point off the ground is understorey; without ground flags the height floor still holds.

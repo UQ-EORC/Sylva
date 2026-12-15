@@ -4,7 +4,7 @@
 // see the LICENSE file. There is no warranty, to the extent permitted by law.
 //! Does a stem have buttresses, and how high do they reach?
 //!
-//! Two signals: a circle stops explaining the bark of the base (RANSAC
+//! Two signals: a circle stops explaining the surface of the base (RANSAC
 //! circles per slice), and protrusions well outside the stem radius persist
 //! at the same angle from slice to slice (flanges), where clutter does not.
 //! [`crate::qsm::buttress`] rebuilds the base once it is known to be
@@ -38,14 +38,14 @@ pub struct ButtressParams {
     /// Ridges needed to call a stem buttressed.
     pub min_ridges: usize,
     /// Use only locally planar, near-vertical surface points.
-    pub bark_only: bool,
+    pub surface_only: bool,
     /// Thin the points to this spacing first (m); 0 keeps every point.
     pub voxel: f64,
 }
 
 impl Default for ButtressParams {
     fn default() -> Self {
-        ButtressParams { max_radius: 4.0, slice_height: 0.1, max_height: 6.0, low: 1.0, bins: 36, max_circle_fit: 0.55, min_ridges: 2, bark_only: true, voxel: 0.02 }
+        ButtressParams { max_radius: 4.0, slice_height: 0.1, max_height: 6.0, low: 1.0, bins: 36, max_circle_fit: 0.55, min_ridges: 2, surface_only: true, voxel: 0.02 }
     }
 }
 
@@ -54,7 +54,7 @@ impl Default for ButtressParams {
 pub struct Buttress {
     /// Whether the stem is buttressed: a poor circle fit below `low` and at least `min_ridges` ridges.
     pub buttressed: bool,
-    /// Median share of bark points a circle explains below `low`.
+    /// Median share of surface points a circle explains below `low`.
     pub base_circle_fit: f64,
     /// The same above 2 m.
     pub stem_circle_fit: f64,
@@ -129,7 +129,7 @@ fn median_nan(v: &[f64]) -> f64 {
 ///
 /// Only points within `max_radius` of the stem centre are used (the median
 /// of the points 2.5-3.5 m up, or 1.2-1.8 m if those are under 50, when
-/// `base_xy` is `None`). With `bark_only`, only points with planarity >= 0.4
+/// `base_xy` is `None`). With `surface_only`, only points with planarity >= 0.4
 /// over 20 neighbours and a normal within 60 degrees of horizontal take
 /// part. A RANSAC circle is fitted to every slice from 0.2 m to
 /// `max_height`; bins of angle holding points beyond `1.4 r + 0.1` m in at
@@ -137,7 +137,7 @@ fn median_nan(v: &[f64]) -> f64 {
 /// when the median circle fit below `low` is under `max_circle_fit` and
 /// there are at least `min_ridges` ridges; its top is then the lowest slice
 /// from `low` up that starts three slices a circle explains again and that
-/// hold next to no bark beyond it (`1.4 r + 0.1` m from its centre). Where no
+/// hold next to no stem surface beyond it (`1.4 r + 0.1` m from its centre). Where no
 /// slice above 2 m is round (a trunk fluted or flanged all the way up), the
 /// top is the lowest height from which the base has stopped narrowing.
 pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 2]>, p: &ButtressParams) -> Result<Buttress> {
@@ -173,19 +173,19 @@ pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 
         .filter(|(q, &hh)| (q[0] - centre[0]).hypot(q[1] - centre[1]) < p.max_radius && hh >= 0.0 && hh < p.max_height + p.slice_height)
         .map(|(q, &hh)| (*q, hh))
         .unzip();
-    if p.bark_only && pts.len() > 20 {
+    if p.surface_only && pts.len() > 20 {
         let (planarity, _) = planarity_linearity(&pts, 20);
         let normals = estimate_normals(&pts, 20);
-        let bark: Vec<bool> = planarity.iter().zip(&normals).map(|(&pl, n)| pl >= 0.4 && n[2].abs() <= 0.5).collect();
+        let surface: Vec<bool> = planarity.iter().zip(&normals).map(|(&pl, n)| pl >= 0.4 && n[2].abs() <= 0.5).collect();
         let mut k = 0;
         pts.retain(|_| {
             k += 1;
-            bark[k - 1]
+            surface[k - 1]
         });
         let mut k = 0;
         h.retain(|_| {
             k += 1;
-            bark[k - 1]
+            surface[k - 1]
         });
     }
     let z0s = arange(0.2, p.max_height, p.slice_height);
@@ -257,7 +257,7 @@ pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 
             // The lowest height from which a circle explains the stem again
             // and nothing stands out beyond it, for three slices running. A
             // circle explains most of a slice as soon as the flanges are
-            // thin, while they still reach out from it: the bark beyond the
+            // thin, while they still reach out from it: the stem surface beyond the
             // circle has to be gone too (`TOP_BEYOND` of the points at most).
             let need = (0.8 * stem_fit).min(stem_fit - 0.1);
             let good: Vec<bool> = fit.iter().zip(&beyond).map(|(&f, &b)| f.is_finite() && f >= need && b <= TOP_BEYOND).collect();
@@ -273,7 +273,7 @@ pub fn detect_buttress(points: &[Point], heights: &[f64], base_xy: Option<[f64; 
             // slices as poorly as it does the base, and the test above would
             // pass at the first of them. The flanges still end where the
             // base stops narrowing: the lowest height from which the reach
-            // of the bark from the centre stays within an eighth of what it
+            // of the stem surface from the centre stays within an eighth of what it
             // is over the highest metre, for half a metre running.
             let reach: Vec<f64> = slices
                 .iter()
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn flanged_bases_are_buttressed_and_round_ones_are_not() {
-        let p = ButtressParams { bark_only: false, ..Default::default() };
+        let p = ButtressParams { surface_only: false, ..Default::default() };
         let (pts, h) = base(true);
         let b = detect_buttress(&pts, &h, Some([0.0, 0.0]), &p).unwrap();
         assert!(b.buttressed && b.ridges >= 2, "{b:?}");
@@ -359,7 +359,7 @@ mod tests {
             })
             .collect();
         let h: Vec<f64> = pts.iter().map(|q| q[2]).collect();
-        let b = detect_buttress(&pts, &h, Some([0.0, 0.0]), &ButtressParams { bark_only: false, ..Default::default() }).unwrap();
+        let b = detect_buttress(&pts, &h, Some([0.0, 0.0]), &ButtressParams { surface_only: false, ..Default::default() }).unwrap();
         assert!(b.buttressed, "{b:?}");
         assert!(b.stem_circle_fit < 0.5, "the trunk should not read as round: {b:?}");
         assert!((2.4..=3.6).contains(&b.top), "{b:?}");

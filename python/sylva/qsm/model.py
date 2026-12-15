@@ -663,7 +663,7 @@ def build_qsm(cloud: PointCloud, base_xy=None, k: int = 15, max_edge: float = 1.
         every main-stem circle wider than this many times it, however well
         fitted; the stem follows the taper there and those cylinders count as
         unmeasured. For boles sheathed in foliage (epicormic regrowth after
-        fire), whose circles fit the foliage rather than the bark; a stem is
+        fire), whose circles fit the foliage rather than the stem; a stem is
         nowhere above breast height much wider than at it. 1.5 brought 12
         sheathed Tumbarumba eucalypts from a median QSM / field DBH of 2.2
         to 0.98 (their volume from 105 to 36 m³) and changed 8 clean ones by

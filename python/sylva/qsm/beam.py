@@ -8,7 +8,7 @@ tree, :func:`radius_sigma` carries them to the radius of each cylinder, and
 uncertainties and reports how far the volumes, lengths and radii move.
 
 These are measures of precision under the beam model. They do not say how
-close a model is to the tree, and they leave out bark roughness, wind,
+close a model is to the tree, and they leave out surface roughness, wind,
 occlusion and anything else the beam model does not hold.
 
 References

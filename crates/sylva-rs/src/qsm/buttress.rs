@@ -9,23 +9,23 @@
 //! them. Here the base is rebuilt volumetrically instead, so any shape works:
 //!
 //! 1. The points are cut into thin horizontal slices and each is rasterised.
-//! 2. A morphological closing bridges the gaps occlusion leaves in the bark,
+//! 2. A morphological closing bridges the gaps occlusion leaves in the stem surface,
 //!    and flood-filling from outside gives the solid cross-section, however
-//!    irregular. Where the outline stays open (part of the bark unseen), the
-//!    seen bark is kept, thickened to the closing radius, plus a circle where
+//!    irregular. Where the outline stays open (part of the surface unseen), the
+//!    seen surface is kept, thickened to the closing radius, plus a circle where
 //!    the points are a good arc of a round stem.
 //! 3. Slices are built from the top down. A buttress only widens towards the
 //!    ground, so the part of a slice kept is the part that connects to the
 //!    section above (neighbouring stems, shrubs and logs stay out), and the
-//!    section above stands in wherever the slice shows no bark: the core
+//!    section above stands in wherever the slice shows no stem surface: the core
 //!    carries down where near the ground only the outsides of the flanges
-//!    were seen. Where the slice does show bark nearer the centre, the
+//!    were seen. Where the slice does show stem surface nearer the centre, the
 //!    section above is not carried past it, so a leaning stem does not grow
 //!    by its own drift.
 //! 4. The buttress ends where the cross-section becomes convex again
 //!    (solidity, area over convex-hull area).
 //! 5. The outline is moved in from the outer edge of the band of points to
-//!    its middle, where the bark is.
+//!    its middle, where the stem surface is.
 //! 6. The stacked cross-sections are turned into a watertight surface by
 //!    surface nets (Gibson 1998); the volume is the sum of slice areas.
 
@@ -98,13 +98,13 @@ pub struct Buttress {
     /// Buttress top as absolute z, `ground_z + top` (m).
     pub top_z: f64,
     /// Per slice: bottom height (m), area (m²), solidity, and whether the
-    /// outline stayed open (part of the bark unseen).
+    /// outline stayed open (part of the surface unseen).
     pub heights: Vec<f64>,
     /// Cross-section area of each slice (m²).
     pub areas: Vec<f64>,
     /// Area over convex-hull area of each slice (0-1; 1 is convex).
     pub solidities: Vec<f64>,
-    /// Whether each slice's outline stayed open (part of the bark unseen).
+    /// Whether each slice's outline stayed open (part of the surface unseen).
     pub open: Vec<bool>,
 }
 
@@ -376,19 +376,19 @@ fn taubin(verts: &mut [Point], faces: &[[u32; 3]], passes: usize) {
     }
 }
 
-/// Angular bins about a section's centre in which a slice's bark is looked for.
+/// Angular bins about a section's centre in which a slice's stem surface is looked for.
 const SECTORS: usize = 72;
 
 /// Add to `mask` the cells of the section `above` that this slice does not
 /// speak against.
 ///
 /// A base only widens towards the ground, so where a slice shows nothing
-/// (bark unseen, or too few points) the section above stands in for it. But
+/// (surface unseen, or too few points) the section above stands in for it. But
 /// a stem that leans has moved on by the next slice, and the section above
 /// then overhangs it on one side: carried down whole, every section would
 /// hold all those above it and a leaning stem would grow by its own drift.
 /// Seen from the centre of the section above, the outermost point of this
-/// slice in each direction is where the bark is now; a cell of the section
+/// slice in each direction is where the stem surface is now; a cell of the section
 /// above that lies beyond it is air, and is left out. Directions with no
 /// point keep the section above.
 fn carry_down(g: &Grid, above: &[bool], pts: &[[f64; 2]], min_points: usize, mask: &mut [bool]) {
@@ -433,12 +433,12 @@ fn carry_down(g: &Grid, above: &[bool], pts: &[[f64; 2]], min_points: usize, mas
     }
 }
 
-/// How far inside the raster's outline the bark lies (m): the median, over
+/// How far inside the raster's outline the stem surface lies (m): the median, over
 /// the points near the outline, of their depth below it.
 ///
 /// A section is the filled outline of the cells that hold points, so its
 /// edge is the outer edge of the band of points: with noise in the range,
-/// roughness in the bark and a misfit between scan positions, the band is
+/// roughness in the stem surface and a misfit between scan positions, the band is
 /// wider than a cell and the section too large by half its width all the
 /// way round. The surface is the middle of the band, where half the points
 /// lie on either side. The outline counted in the areas runs through the
@@ -470,7 +470,7 @@ fn outline_inset(g: &Grid, filled: &[Vec<bool>], slices: &[Vec<[f64; 2]>], open:
                     }
                 }
             }
-            // Points deep inside (a hollow closed over, a neighbour's bark
+            // Points deep inside (a hollow closed over, a neighbour's surface
             // taken in) are not on this outline.
             if best <= REACH as f64 * g.res {
                 depth.push(best - g.res);
@@ -590,7 +590,7 @@ pub fn buttress_mesh(points: &[Point], heights: &[f64], cx: f64, cy: f64, ground
     let mut filled: Vec<Vec<bool>> = vec![Vec::new(); nz];
     // Top down: a buttress only widens towards the ground, so the part of a
     // slice that belongs to the stem is the part that connects to the section
-    // above, and the section above stands in where the slice shows no bark
+    // above, and the section above stands in where the slice shows no stem surface
     // (`carry_down`). That carries the core down where near the ground only
     // the outsides of the flanges were seen. A section may only widen so
     // fast on the way down.
@@ -621,13 +621,13 @@ pub fn buttress_mesh(points: &[Point], heights: &[f64], cx: f64, cy: f64, ground
             let wall = dilate(&g, &hit, &kernel);
             let inside: Vec<bool> = outside(&g, &wall).iter().map(|o| !o).collect();
             let solid = pick(&erode(&g, &inside, &kernel));
-            // Did the closing enclose anything beyond the dilated bark itself?
+            // Did the closing enclose anything beyond the dilated stem surface itself?
             let enclosed = solid.iter().zip(&wall).filter(|(s, w)| **s && !**w).count();
             if enclosed > 0 {
                 solid
             } else {
-                // The outline did not close (part of the bark unseen): keep the
-                // seen bark thickened by the closing radius, which makes a flange
+                // The outline did not close (part of the surface unseen): keep the
+                // seen surface thickened by the closing radius, which makes a flange
                 // seen only from outside a flange of plausible thickness, plus a
                 // circle where the points are a good arc of a round stem.
                 open[k] = true;
@@ -689,7 +689,7 @@ pub fn buttress_mesh(points: &[Point], heights: &[f64], cx: f64, cy: f64, ground
     out.top_z = ground_z + out.top;
     out.heights = (0..top_k).map(|k| k as f64 * p.slice).collect();
     // The outline of the raster is the outer edge of the band of points; the
-    // bark is the middle of it.
+    // stem surface is the middle of it.
     let inset = outline_inset(&g, &filled[..top_k], &slices[..top_k], &open[..top_k], p.min_points).clamp(-g.res, p.close_radius);
     out.areas = (0..top_k).map(|k| (stats[k].0 - inset * outline_length(&g, &filled[k])).max(0.0)).collect();
     out.solidities = stats[..top_k].iter().map(|s| s.1).collect();

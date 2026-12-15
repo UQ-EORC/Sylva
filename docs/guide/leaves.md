@@ -34,7 +34,7 @@ is either cylindrical (a circle fits its cross-section) or linear; a piece
 thicker than the wood below it on its path is rejected. Wood then spreads
 down every path to the base and to close neighbours. Judging a 10–100 cm
 *segment* rather than a 5 cm neighbourhood is what makes it work: over a few
-centimetres a leaf is as planar as bark.
+centimetres a leaf is as planar as a stem surface.
 
 `method="paths"` is the QSM's own wood filter (shortest paths plus local
 anisotropy, here with a second 10 cm scale). It keeps nearly all the wood and

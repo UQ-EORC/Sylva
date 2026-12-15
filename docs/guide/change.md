@@ -109,11 +109,11 @@ fits circles to shrubs and clumps of foliage, and those do not recur between
 surveys. Three safeguards apply:
 
 - a stem is offered for matching only when its own surface is followed up
-  to `min_stem_height` (6 m). `sylva.coreg.stem_bark_heights` climbs from
+  to `min_stem_height` (6 m). `sylva.coreg.stem_surface_heights` climbs from
   the reference height in 0.5 m slabs and looks in each for a circle of
   about the stem's radius, empty inside, where the stem is expected; a
-  shrub under a tree's crown has returns above it but no bark.
-  `prepare_scan` records the result as `Stem.bark_height`, beside
+  shrub under a tree's crown has returns above it but no stem surface.
+  `prepare_scan` records the result as `Stem.stem_surface_height`, beside
   `Stem.top_height`, the height the returns as such reach
   (`stem_top_heights`);
 - a `StemMapWarning` is raised when a stem map looks like understorey
@@ -151,7 +151,7 @@ the stem taper) and does not take an unknown one for zero: after
 A project of several scans per epoch is aligned through its registered,
 merged cloud (`sylva.coreg.merge_clouds`), or through scans already prepared
 with `sylva.coreg.prepare_scan`. Prepare them from points, not from a file
-path: only then are the point counts and bark heights recorded that
+path: only then are the point counts and stem surface heights recorded that
 `ground_min_points` and `min_stem_height` need, and without them those two
 limits are not applied. `al.apply(cloud)` moves any cloud of the new
 epoch into the reference frame.
@@ -176,11 +176,11 @@ Detection favours recall, so some candidates are shrubs, clumps of foliage
 or low branches, and those do not recur between surveys: matched as they
 are, each is a death in one epoch and a recruit in the other.
 `trees.detect_stems` therefore follows every candidate's surface upwards
-(`trees.bark_heights`: from breast height, every 0.5 m, a circle of about
+(`trees.stem_surface_heights`: from breast height, every 0.5 m, a circle of about
 the stem's radius, empty inside, where the stem is expected) and records how
-far it goes as `Tree.bark_height`. `match_trees(..., min_bark_height=6)`
+far it goes as `Tree.stem_surface_height`. `match_trees(..., min_stem_surface_height=6)`
 matches trunks to trunks; a trunk left without a partner is then matched to
-the other epoch's remaining candidates, since bark seen in one survey is
+the other epoch's remaining candidates, since stem surface seen in one survey is
 enough (the stem was hidden in the other); and every other candidate that
 did not pass is `not_trunk`, neither a death nor a recruit. On a 50 x 40 m
 section of a temperate forest scanned three years apart this took the

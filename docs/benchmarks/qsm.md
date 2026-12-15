@@ -144,7 +144,7 @@ trees with fluted trunks (three to six lobes, 12 to 35 % deep, one to four
 scan positions), whose whole volume is read with 11 % rRMSE at 1 cm and
 12 % at 3 cm where circles give 18 and 19 %; that set is a development
 set too. Of the eight, one seen from a single position gets no outline and
-reads 19 % high, and one with bark fissured 1.5 cm deep, seen from two,
+reads 19 % high, and one with its surface fissured 1.5 cm deep, seen from two,
 keeps its circles and reads 24 % low.
 
 On the 72 trees the step moves ten by more than 1 %: −0.2 % bias and 14.4 %
