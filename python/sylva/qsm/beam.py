@@ -167,7 +167,11 @@ def radius_sigma(cloud, origins, qsm, **beam) -> np.ndarray:
     The value is the uncertainty of a circle fitted to these points, which
     is not exactly how the model's radius was reached (sections are fitted
     over a length of stem, and radii are smoothed along it). It holds the
-    point noise only and treats the points as independent. Pass it to
+    point noise only and treats the points as independent. On synthetic
+    trees with known cylinders the true radius was within two of these
+    values for 4 to 65 % of the fitted cylinders, not 95 %, while the
+    values did order the cylinders by their error (rank correlation +0.42
+    to +0.66): use it to rank cylinders, not as an error bar. Pass it to
     :func:`sylva.change.compare_qsms` as ``radius_sigma_a`` or
     ``radius_sigma_b``.
     """
@@ -202,7 +206,9 @@ class QSMUncertainty:
         The same metrics over the refits, ``{name: (n,) array}``.
     radius_sd
         Standard deviation of each cylinder's radius over the refits that
-        had a cylinder in its place (m); NaN with fewer than two.
+        had a cylinder in its place (m); NaN with fewer than two. It ranks
+        cylinders by how well their radius is pinned down and is not an
+        error bar on the radius.
     found
         Share of the refits that had a cylinder in each cylinder's place.
         A cylinder found in few of them is not a stable part of the model.

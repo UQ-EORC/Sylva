@@ -432,7 +432,11 @@ a branch the median variance of the measured cylinders is added to
 `radius_sigma` squared. Parts seen from one side, from far off or by few
 points then carry a wider uncertainty than the rest. The spread of each
 radius over refits (`qsm.uncertainty(...).radius_sd`, which can include
-registration error) can be passed the same way.
+registration error) can be passed the same way. Neither is an error bar on
+the radius: on synthetic trees the true radius lay within two of them far
+less often than 95 % of the time ([QSMs](qsm.md#precision-from-the-beam)).
+They say which parts are less well pinned down than others, so they are
+added to `radius_sigma`, which stays as the floor, and do not replace it.
 
 ```python
 sa = qsm.radius_sigma(tree_2020, scanners_2020, model_2020)

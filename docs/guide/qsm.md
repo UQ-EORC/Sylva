@@ -383,6 +383,7 @@ u.found                                             # per cylinder: share of the
   each cylinder's points. Points all round give about `sigma / sqrt(n)`.
   Points on one side give more, because a wider circle further back fits
   a partial arc nearly as well. A radius that came from a prior is NaN.
+  Use it to rank cylinders, not as an error bar (see below).
 - `uncertainty` moves every point by a draw from its own uncertainty,
   builds the model again, and repeats. The spread of a metric over the
   refits is its precision. `registration_sigma` also shifts each scan as a
@@ -397,6 +398,43 @@ was 0.16 mm (median) and the spread of the same radii over 25 refits
 0.17 mm; from one position, 0.35 mm and 0.34 mm. The beam alone moved the
 total volume by 0.1 % and the branch volume by 1.6 %. Adding 5 mm of
 registration error moved them by 4.7 % and 13 %.
+
+**Checked against known trees.** Synthetic trees with known cylinders
+(`synthetic.tree_model`, 15 m, 0.30 m DBH, wood only) were scanned with the
+VZ-400i beam model from 8 m, 16 times each with new ranging noise and the
+scanner positions moved by about 5 cm, and `uncertainty` was run on the
+first scan alone. Six setups: a broadleaf from one, three and six
+positions, a eucalypt and a conifer from three, and the broadleaf from
+three with 5 mm of real registration error.
+
+- *The spread of the volumes is the repeatability, a little low.* The
+  predicted spread of total, stem and branch volume was 0.60 to 0.90 of the
+  spread over the rescans in 16 of 18 cases, over a range from 0.2 % to
+  21 %. With the registration error, total volume spread by 8.3 % over the
+  rescans and 5.8 % was predicted. The spread of DBH and of height is not
+  reliable (0.3 to 7 times the real one).
+- *The spread is not an error bar against the tree.* The eucalypt's volume
+  was 3.1 % low with a predicted spread of 0.18 %, and total length was 19
+  to 39 % short everywhere with a spread near 0.3 %.
+- *`found` tells which cylinders to believe.* Cylinders fitted to points
+  and found in at least 90 % of the refits (77 to 95 % of the volume) had a
+  true cylinder in their place in 98 to 100 % of cases and a median radius
+  error of 1 to 2 %. Fitted cylinders found less often had a median error
+  of 8 to 24 %. Of the prior-filled cylinders, 14 to 16 % of those found
+  in at least 90 % of the refits had no true cylinder in their place, and
+  48 to 61 % of those found in under half.
+- *`radius_sigma` and `radius_sd` rank cylinders; they are not error
+  bars.* The true radius was within two `radius_sigma` for 4 to 65 % of
+  the fitted cylinders and within two `radius_sd` for 32 to 89 %, where an
+  error bar would give 95 %. The radii carry a bias the point noise does
+  not explain (stem radii 0.3 to 0.4 mm small from three or six positions,
+  against a `radius_sigma` near 0.1 mm). Both do order the cylinders by
+  their error: rank correlation +0.42 to +0.66 for `radius_sigma` and
+  +0.34 to +0.63 for `radius_sd`. So read a large value as a cylinder to
+  doubt, and do not read a small one as an accuracy.
+
+One tree of each kind, 16 rescans and 25 refits, without leaves, neighbours
+or wind: each spread is itself known to 15 to 20 %.
 
 These are measures of precision under the beam model, not of accuracy: a
 model can be repeatable and wrong, and the benchmarks, not these numbers,
