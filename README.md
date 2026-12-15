@@ -57,9 +57,9 @@ for what was ported and from where.
 
 ## Contributing
 
-If you notice anything strange, please raise an issue [here](https://github.com/UQ-EORC/Sylva/issues).
-
-Feedback, issues, and PRs all welcome. For issues please use [GitHub issues](https://github.com/UQ-EORC/Sylva/issues) (not a personal message) so the community can benefit.
+Feedback and pull requests are welcome. Report problems as
+[GitHub issues](https://github.com/UQ-EORC/Sylva/issues), not by personal
+message, so that others can find them.
 
 ## Citation
 

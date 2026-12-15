@@ -80,7 +80,7 @@ example runs in about 10 s.
 
 ## Aligning the surveys
 
-Two surveys are never quite in one frame: GNSS/INS trajectories drift by
+Two surveys are never exactly in one frame: GNSS/INS trajectories drift by
 centimetres to decimetres between flights, and a vertical offset of 10 cm
 over a hectare is 1,000 m³ of spurious change in a DTM difference.
 `align_surveys` estimates the offsets of the second survey on surfaces that

@@ -138,6 +138,7 @@ r["height"], r["pai_hinge_profile"], r["pavd_hinge"]
   spatially explicit.
 - **Ground.** `fit_ground_plane` fits a robust plane through the lowest
   point of each grid cell, after [Calders et al. (2014)](../references.md).
+  Points with a coordinate that is not finite are left out.
   Heights are only used for the profile. Returns below the ground
   model still count, in the lowest bin: an upward pulse cannot hit the
   ground.

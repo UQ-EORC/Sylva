@@ -136,7 +136,7 @@ needs to fit in memory. `--understorey-height 5` lets the low vegetation
 away from every stem keep its own points: it competes for points as a plant
 5 m tall would, and what it wins is left without a tree, instead of the
 grass, shrubs and saplings around a stem joining that tree. It is the
-`understorey_height` of [`segment_trees`](trees.md#3-segmentation), off at 0,
+`understorey_height` of [`segment_trees`](trees.md#3-segmentation-and-pruning), off at 0,
 and can cost a few small trees. `--merge-touching` is the
 share of a tree's points that must lie within 10 cm of a larger neighbour
 for the two to be merged after segmentation: a stem that is really part of

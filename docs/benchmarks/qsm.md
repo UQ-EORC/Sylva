@@ -21,7 +21,7 @@ is 0.103. With the clouds thinned to 3 and 5 cm the volume rRMSE is 15.2 %
 and 18.0 %
 ([QSM guide](../guide/qsm.md#how-fine-does-the-cloud-have-to-be)). Version
 2.2.0 scored +0.5 % / 16.8 % / 0.992 on these trees; what moved it is one
-fault found on a tree of this very set, so the difference is not a test of
+fault found on a tree of this set, so the difference is not a test of
 the fix ([below](#sections-that-are-not-circles-and-sections-in-pieces)).
 
 ### Trees that played no part in the rule for unmeasured radii
