@@ -52,6 +52,10 @@ def _origins(cloud, origins, scan_attr: str) -> tuple[np.ndarray, np.ndarray]:
     if o.ndim != 2 or o.shape[1] != 3:
         raise ValueError(f"origins must be one position, (n_points, 3) or (n_scans, 3), got shape {o.shape}")
     attrs = cloud.attrs if isinstance(cloud, PointCloud) else {}
+    if len(o) == n:
+        # A row per point, whether or not the cloud also names its scans.
+        _, scan = np.unique(o, axis=0, return_inverse=True)
+        return np.ascontiguousarray(o), np.asarray(scan, dtype=np.int64).reshape(-1)
     if scan_attr in attrs:
         scan = np.asarray(attrs[scan_attr])
         if scan.dtype.kind not in "iu":
@@ -60,9 +64,6 @@ def _origins(cloud, origins, scan_attr: str) -> tuple[np.ndarray, np.ndarray]:
         if len(scan) and (scan.min() < 0 or scan.max() >= len(o)):
             raise ValueError(f"{scan_attr!r} runs from {scan.min()} to {scan.max()} but origins has {len(o)} rows")
         return np.ascontiguousarray(o[scan]), scan
-    if len(o) == n:
-        _, scan = np.unique(o, axis=0, return_inverse=True)
-        return np.ascontiguousarray(o), np.asarray(scan, dtype=np.int64).reshape(-1)
     raise ValueError(f"origins has {len(o)} rows for {n} points and the cloud has no {scan_attr!r} attribute to "
                      "say which scan each point came from")
 
@@ -93,7 +94,8 @@ def beam_sigma(cloud, origins, qsm, *, scan_attr: str = "scan_id", beam_diameter
         Scanner positions in the cloud's frame: one position for a single
         scan, ``(n_points, 3)`` with the position each point was measured
         from, or ``(n_scans, 3)`` when the cloud has a ``scan_attr``
-        attribute holding each point's row.
+        attribute holding each point's row. An array with one row per point
+        is read as per-point positions whatever attributes the cloud has.
     qsm
         The model fitted to the points (:class:`QSM` or cylinder array).
     scan_attr
@@ -141,8 +143,8 @@ def radius_sigma(cloud, origins, qsm, **beam) -> np.ndarray:
     """Measurement uncertainty of each cylinder's radius (m).
 
     A circle fitted to the points of a cylinder is moved by each point's
-    error along its surface normal. With the points weighted by their normal
-    variance from :func:`beam_sigma`, the covariance of the circle follows,
+    error along its surface normal. With the points weighted by the inverse of
+    their normal variance from :func:`beam_sigma`, the covariance of the circle follows,
     and the radius uncertainty is the root of its radius term. Points all
     round the cylinder give about ``sigma / sqrt(n)``; points on one side
     give far more, because a wider circle further back fits a partial arc

@@ -120,7 +120,37 @@ fn axis_samples(q: &Qsm, step: f64) -> (Vec<Point>, Vec<usize>) {
     (pts, owner)
 }
 
-/// Axis samples nearest each query looked at when choosing its cylinder.
+/// Points on every cylinder's surface, no further apart than `step` along it
+/// or round it, with the cylinder each belongs to. A point on a thick stem is
+/// a radius away from the stem's axis and may be nearer the axis of a branch
+/// leaving it, so the cylinder a point lies on is looked for among surfaces.
+fn surface_samples(q: &Qsm, step: f64) -> (Vec<Point>, Vec<usize>) {
+    let (mut pts, mut owner) = (Vec::new(), Vec::new());
+    for (i, c) in q.cylinders.iter().enumerate() {
+        let la = norm(&c.axis);
+        if !(c.length.is_finite() && c.radius.is_finite() && c.radius >= 0.0 && la > 1e-9 && c.start.iter().all(|v| v.is_finite())) {
+            continue;
+        }
+        let axis = scale(&c.axis, 1.0 / la);
+        let seed = if axis[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let u = cross(&axis, &seed);
+        let u = scale(&u, 1.0 / norm(&u));
+        let v = cross(&axis, &u);
+        let along = (c.length / step).ceil().max(1.0) as usize;
+        let round = ((std::f64::consts::TAU * c.radius / step).ceil() as usize).max(6);
+        for j in 0..=along {
+            let centre = add(&c.start, &scale(&c.axis, c.length * j as f64 / along as f64));
+            for k in 0..round {
+                let (s, co) = (std::f64::consts::TAU * k as f64 / round as f64).sin_cos();
+                pts.push(add(&centre, &add(&scale(&u, c.radius * co), &scale(&v, c.radius * s))));
+                owner.push(i);
+            }
+        }
+    }
+    (pts, owner)
+}
+
+/// Samples nearest each query looked at when choosing its cylinder.
 const CANDIDATES: usize = 8;
 /// Spacing of the axis samples (m).
 const AXIS_STEP: f64 = 0.05;
@@ -136,7 +166,7 @@ pub fn point_sigmas(xyz: &[Point], origins: &[Point], qsm: &Qsm, beam: &BeamPara
     if origins.len() != xyz.len() {
         return Err(Error::invalid(format!("origins has {} rows but there are {} points", origins.len(), xyz.len())));
     }
-    let (samples, owner) = axis_samples(qsm, AXIS_STEP);
+    let (samples, owner) = surface_samples(qsm, AXIS_STEP);
     let near = if samples.is_empty() { Vec::new() } else { knn(&samples, xyz, CANDIDATES).1 };
     let max_alpha = beam.max_incidence.to_radians();
     let rows: Vec<(i64, f64, f64, f64, f64)> = xyz
@@ -371,6 +401,26 @@ mod tests {
         assert!((off.incidence[0] - 80.0).abs() < 1e-9);
         assert!(point_sigmas(&xyz, &origins[..2], &q, &beam).is_err());
         assert!(point_sigmas(&xyz, &origins, &q, &BeamParams { max_incidence: 90.0, ..beam }).is_err());
+    }
+
+    #[test]
+    fn stem_points_beside_a_branch_stay_on_the_stem() {
+        // A 0.3 m stem with a thin branch leaving it along +x at 1 m.
+        let mut q = Qsm { cylinders: (0..4).map(|k| Cylinder { start: [0.0, 0.0, k as f64 * 0.5], axis: [0.0, 0.0, 1.0], length: 0.5, radius: 0.3, parent: k as i64 - 1, branch_order: 0, branch_id: 0, n_points: 100 }).collect() };
+        for k in 0..10 {
+            q.cylinders.push(Cylinder { start: [0.1 * k as f64, 0.0, 1.0], axis: [1.0, 0.0, 0.0], length: 0.1, radius: 0.02, parent: if k == 0 { 1 } else { 3 + k as i64 }, branch_order: 1, branch_id: 1, n_points: 30 });
+        }
+        // Stem surface points round the branch exit, 6 to 15 cm from its axis.
+        let mut xyz = Vec::new();
+        for dz in [-0.15, -0.06, 0.06, 0.15] {
+            for a in [-0.4f64, -0.2, 0.0, 0.2, 0.4] {
+                xyz.push([0.3 * a.cos(), 0.3 * a.sin(), 1.0 + dz]);
+            }
+        }
+        let origins = vec![[6.0, 0.0, 1.0]; xyz.len()];
+        let s = point_sigmas(&xyz, &origins, &q, &BeamParams::default()).unwrap();
+        assert!(s.cylinder.iter().all(|&c| (0..4).contains(&c)), "{:?}", s.cylinder);
+        assert!(s.incidence.iter().all(|&i| i < 30.0), "{:?}", s.incidence);
     }
 
     #[test]

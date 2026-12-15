@@ -71,6 +71,9 @@ def test_origins_per_point_per_scan_or_single(scanned):
     per_scan = qsm.radius_sigma(PointCloud(xyz, {"scan_id": scan}), np.array(THREE), model)
     named = qsm.radius_sigma(PointCloud(xyz, {"position": scan}), np.array(THREE), model, scan_attr="position")
     assert np.array_equal(per_point, per_scan, equal_nan=True) and np.array_equal(per_point, named, equal_nan=True)
+    # A row per point is per-point positions, even on a cloud that names its scans.
+    both = qsm.radius_sigma(PointCloud(xyz, {"scan_id": scan}), origins, model)
+    assert np.array_equal(per_point, both, equal_nan=True)
     one = qsm.beam_sigma(xyz, THREE[0], model)
     assert np.allclose(one["radial"], 0.5 * (0.0035 + np.linalg.norm(xyz - THREE[0], axis=1) * np.tan(0.000175)))
     with pytest.raises(ValueError, match="no 'scan_id' attribute"):
