@@ -39,7 +39,7 @@ labels = trees.segment_trees(cloud, stems)         # tree_id per point
 | [`sylva.registration`](api/registration.md) | Kabsch, point-to-point / point-to-plane (trimmed) ICP, scan merging, overlay and stem cross-section plots to check a registration by eye |
 | [`sylva.registration_report`](api/registration_report.md) | a self-contained HTML report on how well a set of scans agree: pair residuals, a map of the survey, the worst pairs up close |
 | [`sylva.coreg`](api/coreg.md) | marker-free coregistration of scan positions from the trees and the ground, with reflectors where present, and a report of the stem agreement |
-| [`sylva.qsm`](api/qsm.md) | cylinder fitting, geodesic skeletonisation, cylinder QSMs with volumes and branch orders, a QSM for every tree of a plot, buttress meshes, `_trees.txt` export |
+| [`sylva.qsm`](api/qsm.md) | cylinder fitting, geodesic skeletonisation, cylinder QSMs with volumes and branch orders, a QSM for every tree of a plot, buttress meshes, `_trees.txt` export, precision of a model from the beam that measured its points |
 | [`sylva.change`](api/change.md) | change between two epochs of a plot: alignment, tree matching and increments, plot summaries, point change (C2C, M3C2, DEM of difference, voxel occupancy), QSM change, each labelled trusted or not |
 | [`sylva.als`](api/als.md) | airborne lidar over tiled areas: catalogues and buffered chunks, ground, DTM, CHM, normalisation, filtering, retiling and thinning |
 | [`sylva.als.metrics`](api/als_metrics.md) | area-based metrics (the standard height, intensity and return-number set, cover, gap fraction) as rasters or plot tables |
@@ -65,7 +65,8 @@ labels = trees.segment_trees(cloud, stems)         # tree_id per point
   the Parquet shots file format.
 - [Ray-traced voxels](guide/voxels.md): echo-weighted attenuation and plant
   area density.
-- [QSMs](guide/qsm.md): wood filtering and cylinder models of single trees.
+- [QSMs](guide/qsm.md): wood filtering, cylinder models of trees and plots,
+  and their precision.
 - [Coordinates](guide/coordinates.md), [interpolation](guide/interpolation.md)
   and [masking](guide/masking.md): moving clouds between frames and
   coordinate systems, carrying values between clouds and grids, and selecting

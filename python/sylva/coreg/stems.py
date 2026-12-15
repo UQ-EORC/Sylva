@@ -167,16 +167,16 @@ class StemMap:
         Parameters
         ----------
         min_top_height
-            Height (m) the returns along a trunk are expected to reach.
+            Height (m) a trunk's surface is expected to be followed to.
 
         Returns
         -------
         dict
             ``n`` stems; the shares ``marginal`` (chained over no more slices
             than the fewest in the map, when that is at most 3), ``leaning``
-            (more than 10 degrees), ``short`` (:attr:`Stem.trunk_height` below
-            ``min_top_height``; NaN when not measured) and ``crowded``
-            (another stem within 0.5 m); and ``cluttered``, True when the map
+            (more than 10 degrees) and ``short`` (:attr:`Stem.trunk_height`
+            below ``min_top_height``; NaN when not measured); and
+            ``cluttered``, True when the map
             has at least 20 stems and most are marginal and leaning, or most
             are short. Such a map is mostly circles fitted to shrubs and
             foliage, and its stems do not recur between surveys.
@@ -184,7 +184,7 @@ class StemMap:
         n = len(self.stems)
         if n == 0:
             return {"n": 0, "marginal": float("nan"), "leaning": float("nan"),
-                    "short": float("nan"), "crowded": float("nan"), "cluttered": False}
+                    "short": float("nan"), "cluttered": False}
         slices = np.array([s.n_slices for s in self.stems])
         lean = np.array([abs(s.lean_deg) for s in self.stems])
         top = np.array([s.trunk_height for s in self.stems], dtype=float)
@@ -192,23 +192,10 @@ class StemMap:
         leaning = float(np.mean(lean > 10.0))
         known = np.isfinite(top)
         short = float(np.mean(top[known] < min_top_height)) if known.any() else float("nan")
-        xy = self.xy
-        crowded = 0.0
-        if n > 1:
-            order = np.argsort(xy[:, 0])
-            x, y = xy[order, 0], xy[order, 1]
-            near = np.zeros(n, dtype=bool)
-            for k in range(n):
-                hi = np.searchsorted(x, x[k] + 0.5, side="right")
-                d = np.hypot(x[k + 1:hi] - x[k], y[k + 1:hi] - y[k]) < 0.5
-                if d.any():
-                    near[k] = True
-                    near[k + 1:hi][d] = True
-            crowded = float(near.mean())
-        mostly_short = short == short and short > 0.5
+        mostly_short = np.isfinite(short) and short > 0.5
         cluttered = n >= 20 and ((marginal > 0.6 and leaning > 0.5) or mostly_short)
         return {"n": n, "marginal": marginal, "leaning": leaning, "short": short,
-                "crowded": crowded, "cluttered": bool(cluttered)}
+                "cluttered": bool(cluttered)}
 
     @property
     def positions(self) -> np.ndarray:

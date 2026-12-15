@@ -200,9 +200,9 @@ def _ground(scan: ScanFeatures, mask: np.ndarray | None = None):
 
 def _stems(scan: ScanFeatures, min_height: float | None = None, weighted: bool = False):
     """The stems offered for matching: ``(n, 4)`` rows of x, y, z and DBH,
-    their weights and their indices in the stem map. Stems whose returns stop
-    below ``min_height`` (and, when weighted, those of weight 0) are left
-    out, so that they cannot take a trunk's match."""
+    their weights and their indices in the stem map. Stems whose surface is
+    not followed to ``min_height`` (and, when weighted, those of weight 0) are
+    left out, so that they cannot take a trunk's match."""
     stems = list(scan.stem_map)
     top = np.array([s.trunk_height for s in stems], dtype=float)
     ok = np.ones(len(stems), dtype=bool)
@@ -225,11 +225,11 @@ def _warn_if_cluttered(scan: ScanFeatures, label: str, min_height: float | None)
     if not c["cluttered"]:
         return
     short = ""
-    if c["short"] == c["short"]:
-        short = f", {100 * c['short']:.0f} % with no returns above them"
+    if np.isfinite(c["short"]):
+        short = f", {100 * c['short']:.0f} % not followed up as a trunk"
     warnings.warn(
         f"the stem map of the {label} epoch looks like understorey, not trunks: of {c['n']} "
-        f"stems {100 * c['marginal']:.0f} % span the fewest slices allowed and "
+        f"stems {100 * c['marginal']:.0f} % span three slices or fewer and "
         f"{100 * c['leaning']:.0f} % lean over 10 degrees{short}. Raise min_slices and "
         "min_coverage of "
         "CoregConfig.stems, or align on the ground alone", StemMapWarning, stacklevel=3)
@@ -300,20 +300,16 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
         ``(n, 3)`` points (reference frame) over which
         ``registration_sigma`` is summarised; the reference stems if None.
     ground_radius
-        Terrain further than this (m) from ``ground_centre`` is left out.
-        Beyond the scan positions a cloud still has returns, but ever fewer
-        of them reach the ground, and what the terrain model follows there
-        is the understorey: on a plot scanned from 14 positions in one epoch
-        and 7 in the other, the two terrain models agreed to 1 cm within
-        30 m of the centre and differed by 15 cm at 45 to 60 m and by 0.5 m
-        at 60 to 80 m, which lowered the later epoch by 18 cm. None for no
-        limit.
+        Terrain further than this (m) from ``ground_centre`` is left out;
+        set it to the reach of the scan positions. Beyond them few returns
+        reach the ground and the terrain model follows the understorey. None
+        for no limit.
     ground_centre
         ``(x, y)`` in the reference frame that ``ground_radius`` is measured
         from; the median horizontal position of the reference epoch's points
         if None, which lies near the middle of a plot scanned from within.
     ground_min_points
-        Fewest points a terrain cell must hold, in either epoch, to be
+        Fewest points a terrain cell must hold, in each epoch, to be
         compared. Counted over the whole cloud, so it depends on how the
         cloud was thinned: a 0.5 m cell of bare ground in a cloud thinned
         to 2 cm holds about 600. Applied where the points were counted
@@ -324,8 +320,7 @@ def align_epochs(ref, new, stable: str = "stems+ground", config: CoregConfig | N
         fewer, x, y and the rotation about z stay at the starting transform,
         the terrain alone is refined, and a :class:`StemMapWarning` says so:
         one or two stems fix neither a position nor a heading, and left
-        free the terrain's slope slides the epoch sideways (by 0.3 m on a
-        plot where no stem matched).
+        free the terrain's slope slides the epoch sideways.
     min_stem_height
         A stem counts as a trunk only when its surface is followed up to
         at least this height above ground (m): slab by slab above the

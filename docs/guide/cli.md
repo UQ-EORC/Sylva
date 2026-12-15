@@ -125,7 +125,9 @@ those read ESRI ASCII grids only.
 
 Runs detection, segmentation, merging of touching trees, heights, pruning and crown metrics on a
 height-normalised cloud and writes one CSV row per tree: `tree_id`, `x`,
-`y`, `dbh`, `height`, quality columns and the crown metrics. Without `-o` the
+`y`, `dbh`, `height`, quality columns, the crown metrics, and `bark_height`
+and `bark_slabs` (how far up the stem's own surface is followed; see
+[Trees](trees.md)). Without `-o` the
 CSV is written beside the input as `<input>_trees.csv`; `-o -` prints it to
 stdout. The header is written even when no tree is found. `--segment`
 writes the cloud with a `tree_id` attribute and every attribute of the input. `--voxel` is the thinning of the segmentation graph: 0.05 m halves the

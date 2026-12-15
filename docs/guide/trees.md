@@ -56,7 +56,19 @@ stems[0]                                   # Tree(tree_id=1, x=..., y=..., dbh=.
 5. DBH is read from a linear taper at 1.3 m.
 
 Detection favours recall. The candidates include low branches, shrubs and
-duplicates, and the next steps remove them. Settings that matter:
+duplicates, and the next steps remove them.
+
+Each candidate also gets a bark height: `trees.bark_heights` climbs from
+1.3 m in 0.5 m slabs and looks in each for a circle of about the stem's
+radius, empty inside, where the stem is expected. A trunk is followed to
+the crown; a circle fitted through a shrub is not followed at all. The
+result is `Tree.bark_height` (m above the ground; with `bark_slabs` in
+`Tree.extra`). `detect_stems(cloud, min_bark_height=6.0)` keeps only the
+candidates followed that far, and `bark=False` skips the step.
+`change.match_trees` takes the same limit, so that candidates which are not
+trunks count as neither deaths nor recruits.
+
+Settings that matter:
 
 | Setting | Default | Change when |
 |---|---|---|

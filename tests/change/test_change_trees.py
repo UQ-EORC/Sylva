@@ -318,7 +318,7 @@ def test_stem_top_heights_tell_a_trunk_from_a_shrub():
     assert len(stem_top_heights(pts, ground, [])) == 0
     c = StemMap([Stem(float(i), 0.0, 1.3, 0.3, n_slices=3, lean_deg=14.0, top_height=3.0)
                  for i in range(30)]).clutter()
-    assert c["cluttered"] and c["marginal"] == 1.0 and c["short"] == 1.0 and c["crowded"] == 0.0
+    assert c["cluttered"] and c["marginal"] == 1.0 and c["short"] == 1.0
     assert not stems.clutter()["cluttered"] and StemMap([]).clutter()["n"] == 0
 
 

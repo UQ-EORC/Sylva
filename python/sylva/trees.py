@@ -314,12 +314,10 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", *, bark: bool =
     min_bark_height
         Keep only the candidates whose surface is followed at least this
         high above ground (m). None (the default) keeps them all, as
-        detection favours recall. 6 m leaves the trunks: where the
-        understorey is dense most candidates are shrubs, and of about 500
-        candidates on such a plot it kept a handful; on a plot of clean
-        stems it kept just over half, the stems that fork low, are hidden
-        from most positions or are shorter than that going with the rest.
-        Use it to pick trunks to align or match on, not to count trees.
+        detection favours recall. 6 m leaves the trunks, and also drops
+        stems that fork low, are hidden from most positions or are shorter
+        than that: use it to pick trunks to align or match on, not to count
+        trees.
     **params
         The keyword parameters above.
 

@@ -7,7 +7,8 @@
 A QSM is a set of connected cylinders. :func:`build_qsm` bins geodesic
 distance from the base over a kNN graph, splits bins into connected segments
 (Verroust and Lazarus 2000; Xu et al. 2007), fits a RANSAC cylinder to each
-and links parents.
+and links parents. :func:`uncertainty` gives the precision of a model from
+the beam that measured its points (:mod:`sylva.qsm.beam`).
 """
 
 from .beam import (  # noqa: F401

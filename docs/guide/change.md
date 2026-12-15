@@ -56,7 +56,7 @@ print(al.report())
 print(summary.report())
 ```
 
-The alignment matches the 14 surviving stems and 1,448 terrain samples; its
+The alignment matches the 14 surviving stems and 1,355 terrain samples; its
 registration sigma is 1.3 mm, and the transform differs from the true one
 by 0.1 mm horizontally and 0.9 mm vertically at the plot centre, 1.4 times
 its vertical sigma of 0.6 mm. `m.counts()` gives 14 survivors, 2 deaths and
@@ -117,8 +117,8 @@ surveys. Three safeguards apply:
   `Stem.top_height`, the height the returns as such reach
   (`stem_top_heights`);
 - a `StemMapWarning` is raised when a stem map looks like understorey
-  (`StemMap.clutter()`: most stems chained over the fewest slices allowed and
-  leaning, or most with nothing above them);
+  (`StemMap.clutter()`: most stems leaning and chained over three slices or
+  fewer, or most with a surface that is not followed to `min_stem_height`);
 - with fewer than `min_stems` (3) matched stems, x, y and the rotation about z
   stay at the starting transform and only the terrain is refined, with a
   warning. One or two stems fix neither a position nor a heading, and the
@@ -150,7 +150,10 @@ the stem taper) and does not take an unknown one for zero: after
 
 A project of several scans per epoch is aligned through its registered,
 merged cloud (`sylva.coreg.merge_clouds`), or through scans already prepared
-with `sylva.coreg.prepare_scan`. `al.apply(cloud)` moves any cloud of the new
+with `sylva.coreg.prepare_scan`. Prepare them from points, not from a file
+path: only then are the point counts and bark heights recorded that
+`ground_min_points` and `min_stem_height` need, and without them those two
+limits are not applied. `al.apply(cloud)` moves any cloud of the new
 epoch into the reference frame.
 
 ### Matching trees
@@ -486,11 +489,10 @@ a branch the median variance of the measured cylinders is added to
 `radius_sigma` squared. Parts seen from one side, from far off or by few
 points then carry a wider uncertainty than the rest. The spread of each
 radius over refits (`qsm.uncertainty(...).radius_sd`, which can include
-registration error) can be passed the same way. Neither is an error bar on
-the radius: on synthetic trees the true radius lay within two of them far
-less often than 95 % of the time ([QSMs](qsm.md#precision-from-the-beam)).
-They say which parts are less well pinned down than others, so they are
-added to `radius_sigma`, which stays as the floor, and do not replace it.
+registration error) can be passed the same way. Both rank cylinders and
+are not error bars ([QSMs](qsm.md#precision-from-the-beam)), so they are
+added to `radius_sigma`, which stays as the floor. `compare_plot_qsms`
+does not take them: they belong to one pair of models.
 
 ```python
 sa = qsm.radius_sigma(tree_2020, scanners_2020, model_2020)

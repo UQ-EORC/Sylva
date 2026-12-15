@@ -360,10 +360,10 @@ sigma_range  = range_sigma + sigma_radial * tan(incidence)
 Three functions use this. All need the scanner position of every point:
 one position for a single scan, a position per point, or a position per
 scan with a `scan_id` attribute on the cloud (`registration.merge_scans`
-adds one).
+adds one). For a tree in leaf, give the wood points only.
 
 ```python
-s = qsm.beam_sigma(tree, scanners, model)           # per point: radial, range, incidence, normal, mean
+s = qsm.beam_sigma(tree, scanners, model)           # per point: cylinder, radial, range, incidence, normal, mean
 r = qsm.radius_sigma(tree, scanners, model)         # per cylinder: radius uncertainty (m)
 
 u = qsm.uncertainty(tree, scanners, n=25, registration_sigma=0.005)
@@ -375,15 +375,14 @@ u.found                                             # per cylinder: share of the
 
 - `beam_sigma` reads each point's incidence angle from the cylinder it
   lies on. Angles past `max_incidence` (80 degrees), and points off the
-  model, take `max_incidence`. Set `beam_diameter`, `beam_divergence` and
-  `range_sigma` for the instrument; the defaults are near a RIEGL VZ-400i.
-  The beam settings are the width that holds one standard deviation either
-  side of the axis, which is half of a width quoted at 1/e2.
+  model, take `max_incidence`. Set `range_sigma` to the instrument's
+  ranging precision, and `beam_diameter` and `beam_divergence` to half the
+  1/e2 figures on its data sheet (RIEGL VZ-400i: 7 mm and 0.35 mrad, so
+  0.0035 and 0.000175, the defaults).
 - `radius_sigma` carries the point uncertainties to a circle fitted to
   each cylinder's points. Points all round give about `sigma / sqrt(n)`.
   Points on one side give more, because a wider circle further back fits
   a partial arc nearly as well. A radius that came from a prior is NaN.
-  Use it to rank cylinders, not as an error bar (see below).
 - `uncertainty` moves every point by a draw from its own uncertainty,
   builds the model again, and repeats. The spread of a metric over the
   refits is its precision. `registration_sigma` also shifts each scan as a
@@ -407,25 +406,25 @@ first scan alone. Six setups: a broadleaf from one, three and six
 positions, a eucalypt and a conifer from three, and the broadleaf from
 three with 5 mm of real registration error.
 
-- *The spread of the volumes is the repeatability, a little low.* The
-  predicted spread of total, stem and branch volume was 0.60 to 0.90 of the
-  spread over the rescans in 16 of 18 cases, over a range from 0.2 % to
+- *The predicted spread of the volumes is about 0.8 of the repeatability.*
+  For total, stem and branch volume it was 0.54 to 1.05 of the spread over
+  the rescans in 17 of 18 cases (median 0.80), over a range from 0.1 % to
   21 %. With the registration error, total volume spread by 8.3 % over the
-  rescans and 5.8 % was predicted. The spread of DBH and of height is not
+  rescans and 5.9 % was predicted. The spread of DBH and of height is not
   reliable (0.3 to 7 times the real one).
 - *The spread is not an error bar against the tree.* The eucalypt's volume
-  was 3.1 % low with a predicted spread of 0.18 %, and total length was 19
+  was 3.1 % low with a predicted spread of 0.17 %, and total length was 19
   to 39 % short everywhere with a spread near 0.3 %.
 - *`found` tells which cylinders to believe.* Cylinders fitted to points
   and found in at least 90 % of the refits (77 to 95 % of the volume) had a
   true cylinder in their place in 98 to 100 % of cases and a median radius
   error of 1 to 2 %. Fitted cylinders found less often had a median error
-  of 8 to 24 %. Of the prior-filled cylinders, 14 to 16 % of those found
+  of 5 to 24 %. Of the prior-filled cylinders, 14 to 16 % of those found
   in at least 90 % of the refits had no true cylinder in their place, and
-  48 to 61 % of those found in under half.
+  48 to 62 % of those found in under half.
 - *`radius_sigma` and `radius_sd` rank cylinders; they are not error
   bars.* The true radius was within two `radius_sigma` for 4 to 65 % of
-  the fitted cylinders and within two `radius_sd` for 32 to 89 %, where an
+  the fitted cylinders and within two `radius_sd` for 31 to 89 %, where an
   error bar would give 95 %. The radii carry a bias the point noise does
   not explain (stem radii 0.3 to 0.4 mm small from three or six positions,
   against a `radius_sigma` near 0.1 mm). Both do order the cylinders by
@@ -436,13 +435,9 @@ three with 5 mm of real registration error.
 One tree of each kind, 16 rescans and 25 refits, without leaves, neighbours
 or wind: each spread is itself known to 15 to 20 %.
 
-These are measures of precision under the beam model, not of accuracy: a
-model can be repeatable and wrong, and the benchmarks, not these numbers,
-say how close the volumes are to felled trees. The redrawn clouds add noise
-to points that already carry it, so the spread is somewhat wide. Bark
-roughness, wind and occlusion are left out, and points are moved
-independently. The cost is `n` model fits. Use wood points only for a tree
-in leaf.
+The [benchmarks](../benchmarks/qsm.md), not these numbers, say how close
+the volumes are to felled trees. Bark roughness, wind and occlusion are
+left out, and points are moved independently. The cost is `n` model fits.
 
 ## A whole plot
 

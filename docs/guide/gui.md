@@ -296,6 +296,11 @@ pruning), the plant area profile, the structure models, the ray-traced
 voxels, voxel downsampling, and coregistration. It copies to the clipboard
 the [`sylva`](cli.md) command that does the same with the settings of the
 panel on the file of the selected layer, and writes it to the messages.
+The `trees` command also follows each stem's bark upwards and writes
+`bark_height` and `bark_slabs`, which the application's tree table does not
+have; and *Tree change* matches every detected stem, where
+`change.match_trees(min_bark_height=...)` can leave out those that are not
+trunks.
 
 The command line sets fewer things than the panels. Where a setting in use
 differs from the library's value and the command has no option for it, the
