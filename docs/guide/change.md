@@ -478,6 +478,26 @@ uncertainties allow. A fitted bin far out of line is almost always a
 radius the QSM regularised, typically the stem tip tapered to its apex;
 it is reported, left out of the mean and counted as untrusted volume.
 
+`radius_sigma` is one number for the whole tree. With the points and the
+scanner positions of an epoch, `qsm.radius_sigma` gives a measurement
+uncertainty for each cylinder from the beam that measured it, and
+`radius_sigma_a` and `radius_sigma_b` take those: in a stem bin and along
+a branch the median variance of the measured cylinders is added to
+`radius_sigma` squared. Parts seen from one side, from far off or by few
+points then carry a wider uncertainty than the rest. The spread of each
+radius over refits (`qsm.uncertainty(...).radius_sd`, which can include
+registration error) can be passed the same way. Neither is an error bar on
+the radius: on synthetic trees the true radius lay within two of them far
+less often than 95 % of the time ([QSMs](qsm.md#precision-from-the-beam)).
+They say which parts are less well pinned down than others, so they are
+added to `radius_sigma`, which stays as the floor, and do not replace it.
+
+```python
+sa = qsm.radius_sigma(tree_2020, scanners_2020, model_2020)
+sb = qsm.radius_sigma(tree_2025, scanners_2025, model_2025)
+c = change.compare_qsms(model_2020, model_2025, radius_sigma_a=sa, radius_sigma_b=sb)
+```
+
 **Branches.** Branches are matched one order at a time, parents first. A
 pair is admissible when the bases lie within `max_base_distance` (0.5 m)
 and the directions over the first metre within `max_angle` (35 degrees);

@@ -1992,6 +1992,44 @@ fn stem_noise<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReado
     Ok(d)
 }
 
+/// Beam uncertainty of every point and the radius uncertainty of every
+/// cylinder that follows from it.
+#[pyfunction]
+#[pyo3(signature = (xyz, origins, cylinders, beam_diameter=0.0035, beam_divergence=0.000175, range_sigma=0.003, max_incidence=80.0, max_distance=0.05))]
+#[allow(clippy::too_many_arguments)]
+fn qsm_beam_sigmas<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, origins: PyReadonlyArray2<f64>, cylinders: PyReadonlyArray2<f64>, beam_diameter: f64, beam_divergence: f64, range_sigma: f64, max_incidence: f64, max_distance: f64) -> PyResult<Bound<'py, PyDict>> {
+    use sylva_rs::qsm::uncertainty as qu;
+    let p = xyz_from_py(xyz)?;
+    let o = xyz_from_py(origins)?;
+    let q = qsm_from_rows(cylinders)?;
+    let beam = qu::BeamParams { diameter: beam_diameter, divergence: beam_divergence, range_sigma, max_incidence, max_distance };
+    let (s, r) = py
+        .detach(|| {
+            let s = qu::point_sigmas(&p, &o, &q, &beam)?;
+            let r = qu::radius_sigmas(&p, &q, &s)?;
+            Ok::<_, sylva_rs::Error>((s, r))
+        })
+        .map_err(err)?;
+    let d = PyDict::new(py);
+    d.set_item("cylinder", s.cylinder.into_pyarray(py))?;
+    d.set_item("radial", s.radial.into_pyarray(py))?;
+    d.set_item("range", s.range.into_pyarray(py))?;
+    d.set_item("incidence", s.incidence.into_pyarray(py))?;
+    d.set_item("normal", s.normal.into_pyarray(py))?;
+    d.set_item("radius_sigma", r.into_pyarray(py))?;
+    Ok(d)
+}
+
+/// Radius another model has where each cylinder of the reference is.
+#[pyfunction]
+#[pyo3(signature = (reference, other, tolerance=0.05, max_angle=45.0))]
+fn qsm_matched_radii<'py>(py: Python<'py>, reference: PyReadonlyArray2<f64>, other: PyReadonlyArray2<f64>, tolerance: f64, max_angle: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let a = qsm_from_rows(reference)?;
+    let b = qsm_from_rows(other)?;
+    let r = py.detach(|| sylva_rs::qsm::uncertainty::matched_radii(&a, &b, tolerance, max_angle)).map_err(err)?;
+    Ok(r.into_pyarray(py))
+}
+
 #[pyfunction]
 fn qsm_summary<'py>(py: Python<'py>, cylinders: PyReadonlyArray2<f64>) -> PyResult<Bound<'py, PyDict>> {
     qsm_to_py(py, &qsm_from_rows(cylinders)?)
@@ -2217,6 +2255,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(build_qsm, m)?,
         wrap_pyfunction!(skeletonize, m)?,
         wrap_pyfunction!(qsm_summary, m)?,
+        wrap_pyfunction!(qsm_beam_sigmas, m)?,
+        wrap_pyfunction!(qsm_matched_radii, m)?,
         wrap_pyfunction!(qsm_write_csv, m)?,
         wrap_pyfunction!(qsm_mesh, m)?,
         wrap_pyfunction!(progress_state, m)?,

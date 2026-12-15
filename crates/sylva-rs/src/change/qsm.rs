@@ -419,6 +419,9 @@ struct Geom {
     /// Scatter of the measured radii about a line along the branch (m); NaN
     /// with fewer than three.
     scatter: f64,
+    /// Median measurement variance of the measured radii (m2), from the
+    /// per-cylinder uncertainties given with the model; 0 without them.
+    beam2: f64,
     /// Radius of the cylinder the branch grows from (0 for a root).
     parent_radius: f64,
 }
@@ -445,12 +448,27 @@ fn line_at_zero(pts: &[(f64, f64)]) -> (f64, f64) {
     (my - slope * mx, (ss / dof).sqrt())
 }
 
+/// Median of the squared uncertainties of the cylinders `idx` (m2), over
+/// those that have a finite one; 0 when none has, or none were given. The
+/// median, so that one cylinder whose points cannot tell its radius (a thin
+/// arc) does not speak for the others.
+fn median_variance(sigma: Option<&[f64]>, idx: impl Iterator<Item = usize>) -> f64 {
+    let Some(sigma) = sigma else { return 0.0 };
+    let mut v: Vec<f64> = idx.filter(|&i| sigma[i].is_finite()).map(|i| sigma[i] * sigma[i]).collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
 fn angle_deg(a: &Point, b: &Point) -> f64 {
     let c = dot(a, b) / (norm(a) * norm(b)).max(1e-18);
     c.clamp(-1.0, 1.0).acos().to_degrees()
 }
 
-fn geometry(q: &Qsm, reach: f64) -> Vec<Geom> {
+fn geometry(q: &Qsm, reach: f64, sigma: Option<&[f64]>) -> Vec<Geom> {
     let cyl = &q.cylinders;
     let table = branches(q);
     let chains = chains(cyl);
@@ -500,6 +518,7 @@ fn geometry(q: &Qsm, reach: f64) -> Vec<Geom> {
                 mean_radius: b.mean_radius,
                 measured: b.measured_fraction,
                 scatter: line_at_zero(&pts).1,
+                beam2: median_variance(sigma, order.iter().copied().filter(|&i| cyl[i].n_points > 0)),
                 parent_radius: if first.parent >= 0 { cyl[first.parent as usize].radius } else { 0.0 },
                 cylinders: order,
             }
@@ -620,7 +639,7 @@ fn unmatched(g: &Geom, cyl: &[Cylinder], grid: Option<&StateGrid>, absent: Branc
         status,
         observed_share,
         filled_share,
-        volume_sigma: 2.0 * PI * g.mean_radius * g.length * (scatter * scatter + p.radius_sigma * p.radius_sigma).sqrt(),
+        volume_sigma: 2.0 * PI * g.mean_radius * g.length * (scatter * scatter + p.radius_sigma * p.radius_sigma + g.beam2).sqrt(),
         trusted: status == absent && g.measured >= p.min_measured,
     }
 }
@@ -632,12 +651,14 @@ struct StemBins {
     length: Vec<f64>,
     measured: Vec<f64>,
     fits: Vec<Vec<(f64, f64)>>,
+    /// Measured cylinders whose middle lies in each bin.
+    members: Vec<Vec<usize>>,
 }
 
 fn stem_bins(q: &Qsm, base_z: f64, step: f64, n: usize) -> StemBins {
-    let mut out = StemBins { volume: vec![0.0; n], length: vec![0.0; n], measured: vec![0.0; n], fits: vec![Vec::new(); n] };
+    let mut out = StemBins { volume: vec![0.0; n], length: vec![0.0; n], measured: vec![0.0; n], fits: vec![Vec::new(); n], members: vec![Vec::new(); n] };
     let bin_of = |z: f64| ((z / step).floor().max(0.0) as usize).min(n.saturating_sub(1));
-    for c in q.cylinders.iter().filter(|c| c.branch_order == 0) {
+    for (i, c) in q.cylinders.iter().enumerate().filter(|(_, c)| c.branch_order == 0) {
         let (zs, ze) = (c.start[2] - base_z, c.end()[2] - base_z);
         let (lo, hi) = (zs.min(ze), zs.max(ze));
         if !(lo.is_finite() && hi.is_finite()) || n == 0 {
@@ -665,6 +686,7 @@ fn stem_bins(q: &Qsm, base_z: f64, step: f64, n: usize) -> StemBins {
             let mid = (zs + ze) / 2.0;
             let k = bin_of(mid);
             out.fits[k].push((mid - (k as f64 + 0.5) * step, c.radius));
+            out.members[k].push(i);
         }
     }
     out
@@ -766,9 +788,29 @@ fn taper_mean(taper: &mut [TaperBin], clip: f64) -> (f64, f64, usize) {
 /// grid of the later epoch) checks lost branches and `grid_a` new ones; see
 /// the module notes.
 pub fn compare_qsms(a: &Qsm, b: &Qsm, grid_a: Option<&StateGrid>, grid_b: Option<&StateGrid>, p: &CompareParams) -> Result<QsmChange> {
+    compare_qsms_with(a, b, grid_a, grid_b, p, None, None)
+}
+
+/// [`compare_qsms`] with a measurement uncertainty for the radius of each
+/// cylinder (m), as [`crate::qsm::uncertainty::radius_sigmas`] gives from the
+/// points and the beam. `sigma_a` and `sigma_b` hold one value per cylinder
+/// of their model. In a stem bin, and along a branch, the median variance of
+/// the measured cylinders is added to `radius_sigma` squared; a cylinder
+/// with a value that is not finite is left out of that median.
+pub fn compare_qsms_with(a: &Qsm, b: &Qsm, grid_a: Option<&StateGrid>, grid_b: Option<&StateGrid>, p: &CompareParams, sigma_a: Option<&[f64]>, sigma_b: Option<&[f64]>) -> Result<QsmChange> {
     p.check()?;
     a.check()?;
     b.check()?;
+    for (name, sigma, q) in [("radius_sigma_a", sigma_a, a), ("radius_sigma_b", sigma_b, b)] {
+        if let Some(s) = sigma {
+            if s.len() != q.len() {
+                return Err(Error::invalid(format!("{name} has {} values but the model has {} cylinders", s.len(), q.len())));
+            }
+            if s.iter().any(|&v| v < 0.0) {
+                return Err(Error::invalid(format!("{name} must not be negative")));
+            }
+        }
+    }
     let bz = if a.is_empty() { base_z(b) } else { base_z(a) };
     let ma = tree_metrics(a, p.crown_branch_length, p.crown_slice);
     let mb = tree_metrics(b, p.crown_branch_length, p.crown_slice);
@@ -785,7 +827,8 @@ pub fn compare_qsms(a: &Qsm, b: &Qsm, grid_a: Option<&StateGrid>, grid_b: Option
         let share = |m: f64, l: f64| if l > 0.0 { m / l } else { 0.0 };
         let (measured_a, measured_b) = (share(sa.measured[k], sa.length[k]), share(sb.measured[k], sb.length[k]));
         let rs2 = p.radius_sigma * p.radius_sigma;
-        let sigma = (sda * sda + sdb * sdb + 2.0 * rs2).sqrt();
+        let beam2 = median_variance(sigma_a, sa.members[k].iter().copied()) + median_variance(sigma_b, sb.members[k].iter().copied());
+        let sigma = (sda * sda + sdb * sdb + 2.0 * rs2 + beam2).sqrt();
         let trusted = sa.fits[k].len() >= p.min_fits && sb.fits[k].len() >= p.min_fits && measured_a >= p.min_measured && measured_b >= p.min_measured && sigma.is_finite() && (rb - ra).is_finite();
         taper.push(TaperBin {
             z0: k as f64 * p.height_step,
@@ -818,8 +861,8 @@ pub fn compare_qsms(a: &Qsm, b: &Qsm, grid_a: Option<&StateGrid>, grid_b: Option
     let stem_sigma = var.sqrt();
 
     // Branches.
-    let ga = geometry(a, p.direction_reach);
-    let gb = geometry(b, p.direction_reach);
+    let ga = geometry(a, p.direction_reach, sigma_a);
+    let gb = geometry(b, p.direction_reach, sigma_b);
     let pairs = match_branches(&ga, &gb, p);
     let mut matched_a = vec![false; ga.len()];
     let mut matched_b = vec![false; gb.len()];
@@ -835,7 +878,7 @@ pub fn compare_qsms(a: &Qsm, b: &Qsm, grid_a: Option<&StateGrid>, grid_b: Option
             let (x, y) = (&ga[ia], &gb[ib]);
             let s2 = |s: f64| if s.is_finite() { s * s } else { 0.0 };
             // The stem's uncertainty comes from its height bins.
-            let volume_sigma = if x.order == 0 { stem_sigma } else { 2.0 * PI * (x.mean_radius + y.mean_radius) / 2.0 * x.length.min(y.length) * (s2(x.scatter) + s2(y.scatter) + 2.0 * rs2).sqrt() };
+            let volume_sigma = if x.order == 0 { stem_sigma } else { 2.0 * PI * (x.mean_radius + y.mean_radius) / 2.0 * x.length.min(y.length) * (s2(x.scatter) + s2(y.scatter) + 2.0 * rs2 + x.beam2 + y.beam2).sqrt() };
             BranchMatch {
                 id_a: x.id,
                 id_b: y.id,
@@ -1253,6 +1296,31 @@ mod tests {
             }
         }
         Qsm { cylinders: c }
+    }
+
+    #[test]
+    fn cylinder_uncertainties_widen_the_bins_they_fall_in() {
+        let a = model(0.2, 0.0, &[(5.0, 0.0, 1.0)], |_| 50);
+        let b = model(0.2, 0.01, &[(5.0, 0.0, 1.0)], |_| 50);
+        let p = CompareParams::default();
+        let plain = compare_qsms(&a, &b, None, None, &p).unwrap();
+        // 4 mm on the later model's stem above 5 m and on its limb, nothing known elsewhere.
+        let sigma_b: Vec<f64> = b.cylinders.iter().map(|c| if c.branch_order > 0 || c.start[2] >= 5.0 { 0.004 } else { f64::NAN }).collect();
+        let c = compare_qsms_with(&a, &b, None, None, &p, None, Some(&sigma_b)).unwrap();
+        for (k, (t, u)) in plain.taper.iter().zip(&c.taper).enumerate() {
+            let want = if k >= 5 { (t.sigma * t.sigma + 0.004 * 0.004).sqrt() } else { t.sigma };
+            assert!((u.sigma - want).abs() < 1e-12, "bin {k}: {} {want}", u.sigma);
+            assert_eq!(u.increment, t.increment);
+        }
+        let limb = |c: &QsmChange| c.matched.iter().find(|m| m.order_a == 1).unwrap().volume_sigma;
+        assert!(limb(&c) > 2.0 * limb(&plain), "{} {}", limb(&c), limb(&plain));
+        assert!(c.trusted_sigma > plain.trusted_sigma);
+        assert_eq!(c.trusted_change, plain.trusted_change);
+        // Zeros change nothing; the wrong length and a negative value are refused.
+        let zeros = vec![0.0; a.len()];
+        assert_eq!(compare_qsms_with(&a, &b, None, None, &p, Some(&zeros), None).unwrap(), plain);
+        assert!(compare_qsms_with(&a, &b, None, None, &p, Some(&zeros[1..]), None).is_err());
+        assert!(compare_qsms_with(&a, &b, None, None, &p, None, Some(&vec![-0.001; b.len()])).is_err());
     }
 
     #[test]

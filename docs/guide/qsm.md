@@ -344,6 +344,106 @@ The crown volume is low for the same reason the wood volume is. The
 QSMs recover only about a third of the length of twigs under 1 cm, and
 those twigs mark the crown's outer edge.
 
+## Precision from the beam
+
+`measured_volume_fraction` says how much of a model was fitted to points.
+It does not say how well the fitted part is pinned down. That depends on
+the points: a return is uncertain across the beam by the width of the
+footprint and along it by the ranging noise plus the footprint's reach
+along a tilted surface ([Verhoeven et al. 2026](../references.md)):
+
+```text
+sigma_radial = (beam_diameter + range * tan(beam_divergence)) / 2
+sigma_range  = range_sigma + sigma_radial * tan(incidence)
+```
+
+Three functions use this. All need the scanner position of every point:
+one position for a single scan, a position per point, or a position per
+scan with a `scan_id` attribute on the cloud (`registration.merge_scans`
+adds one).
+
+```python
+s = qsm.beam_sigma(tree, scanners, model)           # per point: radial, range, incidence, normal, mean
+r = qsm.radius_sigma(tree, scanners, model)         # per cylinder: radius uncertainty (m)
+
+u = qsm.uncertainty(tree, scanners, n=25, registration_sigma=0.005)
+u.sd["total_volume"], u.relative_sd["dbh"]          # spread over 25 refits
+u.shift["total_volume"]                             # mean of the refits less the model
+u.radius_sd                                         # per cylinder: spread of its radius over the refits
+u.found                                             # per cylinder: share of the refits that have it
+```
+
+- `beam_sigma` reads each point's incidence angle from the cylinder it
+  lies on. Angles past `max_incidence` (80 degrees), and points off the
+  model, take `max_incidence`. Set `beam_diameter`, `beam_divergence` and
+  `range_sigma` for the instrument; the defaults are near a RIEGL VZ-400i.
+  The beam settings are the width that holds one standard deviation either
+  side of the axis, which is half of a width quoted at 1/e2.
+- `radius_sigma` carries the point uncertainties to a circle fitted to
+  each cylinder's points. Points all round give about `sigma / sqrt(n)`.
+  Points on one side give more, because a wider circle further back fits
+  a partial arc nearly as well. A radius that came from a prior is NaN.
+  Use it to rank cylinders, not as an error bar (see below).
+- `uncertainty` moves every point by a draw from its own uncertainty,
+  builds the model again, and repeats. The spread of a metric over the
+  refits is its precision. `registration_sigma` also shifts each scan as a
+  whole by a draw of that size, which is usually the larger term in a
+  cloud merged from several positions. A cylinder that few of the refits
+  have (`found` well under 1) is not a stable part of the model, even
+  where its radius was fitted to points.
+
+On a synthetic stem with two limbs, seen from three positions at 6 m with
+3 mm ranging noise, the radius uncertainty from `radius_sigma` on the stem
+was 0.16 mm (median) and the spread of the same radii over 25 refits
+0.17 mm; from one position, 0.35 mm and 0.34 mm. The beam alone moved the
+total volume by 0.1 % and the branch volume by 1.6 %. Adding 5 mm of
+registration error moved them by 4.7 % and 13 %.
+
+**Checked against known trees.** Synthetic trees with known cylinders
+(`synthetic.tree_model`, 15 m, 0.30 m DBH, wood only) were scanned with the
+VZ-400i beam model from 8 m, 16 times each with new ranging noise and the
+scanner positions moved by about 5 cm, and `uncertainty` was run on the
+first scan alone. Six setups: a broadleaf from one, three and six
+positions, a eucalypt and a conifer from three, and the broadleaf from
+three with 5 mm of real registration error.
+
+- *The spread of the volumes is the repeatability, a little low.* The
+  predicted spread of total, stem and branch volume was 0.60 to 0.90 of the
+  spread over the rescans in 16 of 18 cases, over a range from 0.2 % to
+  21 %. With the registration error, total volume spread by 8.3 % over the
+  rescans and 5.8 % was predicted. The spread of DBH and of height is not
+  reliable (0.3 to 7 times the real one).
+- *The spread is not an error bar against the tree.* The eucalypt's volume
+  was 3.1 % low with a predicted spread of 0.18 %, and total length was 19
+  to 39 % short everywhere with a spread near 0.3 %.
+- *`found` tells which cylinders to believe.* Cylinders fitted to points
+  and found in at least 90 % of the refits (77 to 95 % of the volume) had a
+  true cylinder in their place in 98 to 100 % of cases and a median radius
+  error of 1 to 2 %. Fitted cylinders found less often had a median error
+  of 8 to 24 %. Of the prior-filled cylinders, 14 to 16 % of those found
+  in at least 90 % of the refits had no true cylinder in their place, and
+  48 to 61 % of those found in under half.
+- *`radius_sigma` and `radius_sd` rank cylinders; they are not error
+  bars.* The true radius was within two `radius_sigma` for 4 to 65 % of
+  the fitted cylinders and within two `radius_sd` for 32 to 89 %, where an
+  error bar would give 95 %. The radii carry a bias the point noise does
+  not explain (stem radii 0.3 to 0.4 mm small from three or six positions,
+  against a `radius_sigma` near 0.1 mm). Both do order the cylinders by
+  their error: rank correlation +0.42 to +0.66 for `radius_sigma` and
+  +0.34 to +0.63 for `radius_sd`. So read a large value as a cylinder to
+  doubt, and do not read a small one as an accuracy.
+
+One tree of each kind, 16 rescans and 25 refits, without leaves, neighbours
+or wind: each spread is itself known to 15 to 20 %.
+
+These are measures of precision under the beam model, not of accuracy: a
+model can be repeatable and wrong, and the benchmarks, not these numbers,
+say how close the volumes are to felled trees. The redrawn clouds add noise
+to points that already carry it, so the spread is somewhat wide. Bark
+roughness, wind and occlusion are left out, and points are moved
+independently. The cost is `n` model fits. Use wood points only for a tree
+in leaf.
+
 ## A whole plot
 
 `build_plot` is the loop around `build_qsm`: it takes a segmented cloud and
