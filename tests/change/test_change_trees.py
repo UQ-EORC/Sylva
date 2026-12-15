@@ -440,6 +440,18 @@ def test_bark_heights_in_the_inventory_and_the_match(run):
     assert np.isclose(m.distance[k], base.distance[0])
     inc = change.tree_increments(m, run.ca, run.cb, run.la, run.lb)
     assert len(inc) == len(m.pairs)
+    # Bark hidden in the whole of one survey: every pair comes from the second
+    # pass, and its status is written out in full.
+    sa, sb = copy.deepcopy(run.sa), copy.deepcopy(run.sb)
+    for t in sa:
+        t.extra["bark_height"] = 12.0
+    for t in sb:
+        t.extra["bark_height"] = 2.0
+    hidden = change.match_trees(sa, sb, transform=run.al, min_bark_height=6.0)
+    assert len(hidden.pairs) > 0 and set(hidden.status_a) <= {"survivor", "dead"}
+    assert set(hidden.status_b) <= {"survivor", "not_trunk"}
+    assert all(hidden.status_a[a] == "survivor" and hidden.status_b[b] == "survivor" for a, b in hidden.pairs)
+    assert hidden.counts()["survivors"] == int((hidden.status_a == "survivor").sum())
     # Trees without a measured bark height are kept; a table column works too.
     plain = change.match_trees(copy.deepcopy(run.ep.trees[0]), copy.deepcopy(run.ep.trees[1]),
                                transform=run.ep.transform, min_bark_height=6.0)

@@ -182,6 +182,10 @@ pub fn align_on_stable_weighted(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], 
     // below while too few stems match.
     let mut free: [bool; 6] = [use_ground, use_ground, use_stems, use_stems, use_stems, use_ground];
     let mut stems_held = false;
+    // Whether the stems hold or free the horizontal is settled once: on the
+    // first pass, or on a later one that loses too many pairs, which starts
+    // again from the initial transform with the horizontal held.
+    let mut settled = false;
     let centre = {
         let src: Vec<Point> = if use_stems { ref_stems.iter().map(|s| [s[0], s[1], s[2]]).collect() } else { ground_new.iter().map(|q| initial.apply(q)).collect() };
         let n = src.len() as f64;
@@ -222,9 +226,21 @@ pub fn align_on_stable_weighted(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], 
             }
             let mut comps: Vec<f64> = stem_res.iter().flat_map(|r| [r[0], r[1]]).collect();
             s_sigma = mad_sigma(&mut comps).max(p.stem_floor).max(1e-6);
-            stems_held = stem_pairs.len() < p.min_stem_pairs;
-            if stems_held && !use_ground {
+            let few = stem_pairs.len() < p.min_stem_pairs;
+            if few && !use_ground {
                 return Err(Error::invalid(format!("only {} stems matched (at least {} are needed); the stems alone cannot align the epochs", stem_pairs.len(), p.min_stem_pairs)));
+            }
+            if !settled {
+                stems_held = few;
+                settled = true;
+            } else if few && !stems_held {
+                // Steps taken on stems that no longer match are not kept.
+                stems_held = true;
+                free[2] = false;
+                free[3] = false;
+                free[4] = false;
+                t = *initial;
+                continue;
             }
             free[2] = !stems_held;
             free[3] = !stems_held;
@@ -432,6 +448,20 @@ mod tests {
         let p = AlignParams { min_stem_pairs: 1, ..Default::default() };
         let b = align_on_stable(&refs, &news, Some(&g), &samples, &Transform::identity(), &[], &p).unwrap();
         assert!(!b.stems_held && b.transform.0[(0, 3)].abs() > 0.01);
+    }
+
+    #[test]
+    fn stems_lost_on_the_way_put_the_horizontal_back() {
+        // Three stems in a line match at the start, the middle one at the
+        // edge of the tolerance and against the other two. The first step
+        // follows the two and pushes the third out, which leaves too few.
+        let (g, samples) = model(&Transform::identity());
+        let at = |x: f64, y: f64, dx: f64| ([x, y, terrain(x, y) + 1.3, 0.3], [x + dx, y, terrain(x, y) + 1.3, 0.3]);
+        let (refs, news): (Vec<[f64; 4]>, Vec<[f64; 4]>) = [at(5.0, 15.0, 0.2), at(25.0, 15.0, 0.2), at(15.0, 15.0, -0.29)].into_iter().unzip();
+        let a = align_on_stable(&refs, &news, Some(&g), &samples, &Transform::identity(), &[], &AlignParams::default()).unwrap();
+        assert!(a.stems_held && a.sigma_horizontal.is_nan());
+        let m = a.transform.0;
+        assert!(m[(0, 3)].abs() < 1e-9 && m[(1, 3)].abs() < 1e-9 && m[(1, 0)].abs() < 1e-12, "{m}");
     }
 
     #[test]

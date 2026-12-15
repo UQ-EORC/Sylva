@@ -372,7 +372,8 @@ def match_trees(trees_a, trees_b, max_distance: float = 1.0, transform=None, dbh
         rel = np.asarray(related, dtype=np.int64)
         if len(other):
             r[own] = np.where(rel >= 0, other[np.clip(rel, 0, len(other) - 1)], -1)
-        return s.astype(str), r
+        # Wide enough for any status: the second pass below writes into these.
+        return s.astype("<U16"), r
 
     status_a, related_a = whole(d["status_a"], d["related_a"], ia, ib, len(ta))
     status_b, related_b = whole(d["status_b"], d["related_b"], ib, ia, len(tb))
