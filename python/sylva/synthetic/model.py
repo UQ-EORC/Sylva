@@ -16,6 +16,7 @@ the leaves as blades, DBH, height, crown and per-point labels.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -218,11 +219,11 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
                crown_base: float | None = None, max_order: int = 3, lean: float | None = None,
                sweep: float | None = None, butt_swell: float | None = None, buttresses: int = 0,
                buttress_height: float = 1.0, buttress_extent: float = 0.5, ellipticity: float = 0.0,
-               bark_depth: float = 0.0, flutes: int = 0, flute_depth: float = 0.25,
+               fissure_depth: float = 0.0, flutes: int = 0, flute_depth: float = 0.25,
                flute_height: float = 5.0, leaf_area: float | None = None, leaf_size=None, lad=None,
                epicormic: float = 0.0, point_density: float = 2000.0, pipe_exponent: float = 2.0,
                min_radius: float = 0.0015, breast_height: float = 1.3,
-               seed: int = 0) -> SyntheticTree:
+               seed: int = 0, bark_depth: float | None = None) -> SyntheticTree:
     """A tree with a realistic architecture and its truth.
 
     The stem leans and curves smoothly, tapers, and swells at the butt; it
@@ -292,8 +293,9 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
     ellipticity
         ``a / r - 1`` of the stem section; the area stays that of the
         round section.
-    bark_depth
-        Depth of bark fissures (m); the area stays that of the round section.
+    fissure_depth
+        Depth of surface fissures (m); the area stays that of the round section.
+        ``bark_depth`` is its deprecated name, as it was up to version 3.0.
     flutes
         Number of flutes (lobes) round the stem (0 for none); three give
         the triangular trunk of many tropical species.
@@ -346,6 +348,9 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
     >>> t.dbh, t.height, t.wood_volume, t.leaf_area
     >>> t.volume_by_order(), t.leaf_angles().mean_deg
     """
+    if bark_depth is not None:
+        warnings.warn("bark_depth is now fissure_depth", DeprecationWarning, stacklevel=2)
+        fissure_depth = bark_depth
     name, params = _lad(lad)
     if leaf_size is not None:
         leaf_size = (float(leaf_size[0]), float(leaf_size[1]))
@@ -353,7 +358,7 @@ def tree_model(archetype: str = "broadleaf", x: float = 0.0, y: float = 0.0, z0:
     d = _core.synthetic_tree_model(
         str(archetype), float(x), float(y), float(z0), float(dbh), float(height), opt(crown_radius),
         opt(crown_base), int(max_order), opt(lean), opt(sweep), opt(butt_swell), int(buttresses),
-        float(buttress_height), float(buttress_extent), float(ellipticity), float(bark_depth),
+        float(buttress_height), float(buttress_extent), float(ellipticity), float(fissure_depth),
         int(flutes), float(flute_depth), float(flute_height), opt(leaf_area), leaf_size, name, params, float(epicormic), float(point_density),
         float(pipe_exponent), float(min_radius), float(breast_height), int(seed))
     return SyntheticTree(

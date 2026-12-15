@@ -332,16 +332,16 @@ mod tests {
     #[test]
     fn low_weight_clutter_does_not_pull_the_circle() {
         let mut rng = Generator::new(3);
-        // A small arc of bark in a dense cloud of foliage: by count the
-        // foliage wins, by weight the bark.
+        // A small arc of stem surface in a dense cloud of foliage: by count the
+        // foliage wins, by weight the wood.
         let mut xy = circle(&mut rng, 0.1, -0.05, 0.12, 120, 0.004);
-        let n_bark = xy.len();
+        let n_stem = xy.len();
         xy.extend(clutter(&mut rng, 0.6, 1500));
-        let w: Vec<f64> = (0..xy.len()).map(|i| if i < n_bark { 1.0 } else { 0.05 }).collect();
+        let w: Vec<f64> = (0..xy.len()).map(|i| if i < n_stem { 1.0 } else { 0.05 }).collect();
         let p = StemParams { min_radius: 0.01, max_radius: 1.0, ransac_iterations: 120, ransac_tolerance: 0.01, ..Default::default() };
         let (cx, cy, r, mask) = ransac_circle_weighted(&xy, &w, &p, &mut Rng::new(1)).unwrap();
         assert!((cx - 0.1).abs() < 0.01 && (cy + 0.05).abs() < 0.01 && (r - 0.12).abs() < 0.005, "{cx} {cy} {r}");
-        assert!(mask[..n_bark].iter().filter(|&&m| m).count() > 100);
+        assert!(mask[..n_stem].iter().filter(|&&m| m).count() > 100);
         // The refit on the same points ignores what carries no weight at all.
         let w0: Vec<f64> = w.iter().map(|&x| if x < 1.0 { 0.0 } else { 1.0 }).collect();
         let (cx, cy, r) = fit_circle_refined_weighted(&xy, &w0).unwrap();

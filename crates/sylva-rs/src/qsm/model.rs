@@ -2354,7 +2354,7 @@ mod tests {
         let placed = build_qsm(&pts, Some([0.3, 0.0]), &p).unwrap();
         assert!(off(&placed) < 0.03, "{}", off(&placed));
         // Without a measurement and without the centring the axis runs along
-        // the bark.
+        // the stem surface.
         let left = build_qsm(&pts, Some([0.3, 0.0]), &QsmParams { min_arc_deg: 180.0, place_axes: false, ..p }).unwrap();
         assert!(off(&left) > 0.2, "{}", off(&left));
     }

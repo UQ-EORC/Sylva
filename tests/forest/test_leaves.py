@@ -134,7 +134,7 @@ def test_classify_leaf_wood(single_tree):
     assert wood.shape == (len(cloud),) and wood.dtype == bool
     assert wood[:n].mean() > 0.9  # the stem and branch
     assert (~wood[n:]).mean() > 0.8  # the foliage
-    # The path filter: over a few centimetres a leaf is as planar as bark, so
+    # The path filter: over a few centimetres a leaf is as planar as a stem surface, so
     # one anisotropy scale lets the wood grow into the foliage and the second
     # scale holds it back.
     narrow = leaves.classify_leaf_wood(cloud, method="paths", scale_radius=0.0)

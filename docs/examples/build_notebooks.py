@@ -200,7 +200,7 @@ print("of the points the statistical filter drops,", f"{np.mean(thinned.z[~sor] 
     md("""## Local geometry
 
 PCA over the `k` nearest neighbours gives normals and the planarity / linearity
-the wood filter uses. On a real stem, bark is locally planar and the trunk
+the wood filter uses. On a real stem, the surface is locally planar and the trunk
 is linear at metre scale, while the grass layer is neither."""),
     """\
 stem = filters.crop_cylinder(cloud, (4.8, 7.5), radius=1.2, zmin=0.5, zmax=8.0)
@@ -808,7 +808,7 @@ x, y = 25.0, 25.0
 shots = synthetic.scan(p.points, origin=(x, y, 1.5 + p.ground_height(x, y)), resolution_deg=0.1,
                        scanner="vz400", range_noise=0.005, seed=0)
 print(shots, f"- {np.mean(shots.echo_count == 0):.0%} of pulses returned nothing")
-print(f"true leaf area index of the trees: {p.trees['leaf_area'].sum() / 50**2:.2f} (plus bark and understorey)")
+print(f"true leaf area index of the trees: {p.trees['leaf_area'].sum() / 50**2:.2f} (plus wood and understorey)")
 echoes = shots.echo_xyz()
 echo_height = echoes[:, 2] - p.ground_height(echoes[:, 0], echoes[:, 1])
 zen, gap = canopy.gap_fraction_zenith(shots, echo_height, min_height=1.0, zenith_edges=np.arange(30, 95, 5.0))
@@ -2640,13 +2640,13 @@ for k, (cloud, title, view) in enumerate([(whole, "The whole tree (a sample of t
     ax.view_init(elev=view, azim=-60)
     ax.set_title(title)""",
     md("""The flanged tree's cloud also holds a sparse scatter of ground returns around
-its foot. They are left in: `detect_buttress` reads only bark-like points and
+its foot. They are left in: `detect_buttress` reads only surface-like points and
 `buttress_mesh` does not close ground into the solid. The slice plots below show
 only the points within 2.5 m of the stem.
 
 ## Is the base buttressed?
 
-`detect_buttress` looks only at bark-like points (locally planar, with a
+`detect_buttress` looks only at surface-like points (locally planar, with a
 near-horizontal normal) and asks two things: how much of the base a circle
 explains compared with the stem higher up, and whether protrusions persist at
 the same angles through the lowest metre. It finds the stem itself when it is
@@ -2656,7 +2656,7 @@ b = trees.detect_buttress(tree)
 r = trees.detect_buttress(round_tree)
 for name, d in (("flanged", b), ("round", r)):
     print(f"{name:8s} buttressed: {str(d['buttressed']):5s} {d['ridges']} ridges; a circle explains "
-          f"{d['base_circle_fit']:.0%} of the bark points below 1 m and {d['stem_circle_fit']:.0%} above 2 m")
+          f"{d['base_circle_fit']:.0%} of the surface points below 1 m and {d['stem_circle_fit']:.0%} above 2 m")
 print(f"the flanges of the first tree end {b['top']:.1f} m up; its round stem has a radius of {b['stem_radius']:.2f} m")""",
     """\
 cx, cy = b["centre"]
@@ -2677,13 +2677,13 @@ base, so `detect_buttress` leaves it to the cylinder model."""),
     md("""## The base as a mesh
 
 `buttress_mesh` rasterises thin slices of the points, closes the gaps that
-occlusion leaves in the bark, and builds the sections from the top down, so
+occlusion leaves in the stem surface, and builds the sections from the top down, so
 that each one contains the one above it. The stacked sections become a
 watertight surface."""),
     """\
 base = qsm.buttress_mesh(tree, b["centre"], top=b["top"])
 print(f"{base.volume:.2f} m3 below {base.top:.1f} m in {len(base.vertices):,} vertices; "
-      f"the outline was open (bark unseen) in {base.open.sum()} of {len(base.open)} slices")""",
+      f"the outline was open (surface unseen) in {base.open.sum()} of {len(base.open)} slices")""",
     """\
 def section(mesh, z):
     \"\"\"The segments where a mesh crosses the plane at height z, as an (n, 2, 2) array of xy.\"\"\"
@@ -2721,7 +2721,7 @@ cross-section area falls from 3.0 m$^2$ at the ground to 1.1 m$^2$ at the top.
 That is still above the 0.6 m$^2$ of the round stem, because the section is not
 yet round there (see the 1.4 m slice above).
 
-The mesh can only follow what was scanned. Where the bark is not seen to the
+The mesh can only follow what was scanned. Where the stem surface is not seen to the
 end of a notch between two flanges, the outline closes it, so it can run a
 little outside the points, as along the lower edge of the 1 m section."""),
     """\
@@ -2768,7 +2768,7 @@ print(f"fused: {fused.volume:.1f} m3 = {fused.buttress_volume:.2f} m3 buttress +
       f"{len(fused.faces):,} faces")
 assert abs(fused.volume - base.total_volume(stem)) < 1e-9
 fused.to_obj(tmp / "tree.obj")        # objects "buttress" and "wood"
-fused.to_ply(tmp / "tree.ply")        # one mesh, the base in bark brown
+fused.to_ply(tmp / "tree.ply")        # one mesh, the base in brown
 print({f.name: f"{f.stat().st_size / 1e6:.0f} MB" for f in sorted(tmp.iterdir())})""",
     """\
 fig = plt.figure(figsize=(10, 7))

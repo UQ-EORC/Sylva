@@ -90,7 +90,7 @@ def test_bare_stem_is_an_analytic_cone():
 def test_stem_shape_options_keep_or_add_area():
     kw = dict(dbh=0.6, height=20.0, point_density=20, seed=2)
     round_ = synthetic.tree_model("broadleaf", **kw)
-    shaped = synthetic.tree_model("broadleaf", ellipticity=0.15, bark_depth=0.01, **kw)
+    shaped = synthetic.tree_model("broadleaf", ellipticity=0.15, fissure_depth=0.01, **kw)
     # Ellipse and fissures are rescaled to the round section's area.
     assert shaped.dbh == pytest.approx(0.6, rel=1e-9)
     assert shaped.qsm.column("radius")[0] == pytest.approx(round_.qsm.column("radius")[0], rel=1e-9)

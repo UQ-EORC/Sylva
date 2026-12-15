@@ -45,7 +45,7 @@ pub struct AlignParams {
     /// errors do not pass for precision.
     pub ground_block: f64,
     /// Smallest error assumed for one stem position (per axis) and one
-    /// terrain sample (m): no bark surface or terrain model is known better,
+    /// terrain sample (m): no stem surface or terrain model is known better,
     /// whatever the residuals of an unusually clean plot suggest.
     pub stem_floor: f64,
     /// Smallest error assumed for one terrain sample (m); the counterpart of `stem_floor`.
@@ -236,15 +236,11 @@ pub fn align_on_stable_weighted(ref_stems: &[[f64; 4]], new_stems: &[[f64; 4]], 
             } else if few && !stems_held {
                 // Steps taken on stems that no longer match are not kept.
                 stems_held = true;
-                free[2] = false;
-                free[3] = false;
-                free[4] = false;
+                free[2..=4].fill(false);
                 t = *initial;
                 continue;
             }
-            free[2] = !stems_held;
-            free[3] = !stems_held;
-            free[4] = !stems_held;
+            free[2..=4].fill(!stems_held);
         }
         // Terrain: height of the new terrain above the reference one.
         ground_res.clear();

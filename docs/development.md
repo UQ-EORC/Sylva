@@ -16,7 +16,7 @@ scripts/            the type-stub generator, a plot pipeline
 ## Build and test
 
 uv manages the Python side; it needs `cargo` and a C compiler on the PATH
-(conda's `rust` and `c-compiler`, or rustup — see the [install guide](install.md)):
+(conda's `rust` and `c-compiler`, or rustup; see the [install guide](install.md)):
 
 ```bash
 uv sync --extra dev              # .venv: Sylva built through maturin, pytest, ruff, scipy / matplotlib
@@ -26,8 +26,8 @@ cargo test -p sylva-rs
 ```
 
 `uv sync` installs Sylva editable, so Python changes are picked up at once;
-Rust changes need a rebuild — `uv run maturin develop --release` for a fast
-release build, or simply re-run `uv sync`.
+Rust changes need a rebuild: `uv run maturin develop --release` for a fast
+release build, or re-run `uv sync`.
 
 The compiled module `sylva._core` carries no type information of its own, so
 `python/sylva/_core.pyi` records every binding's signature for editors and

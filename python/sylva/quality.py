@@ -19,15 +19,15 @@ What each spread contains:
 
 ``sigma_total``
     all points about the shared circle, as the cloud stands: range noise,
-    bark, the stem's departure from a circle and misregistration together.
+    surface roughness, the stem's departure from a circle and misregistration together.
     A whole-stem circle cannot get below a few millimetres here even for a
     perfect scanner (about 7 mm on synthetic stems).
 ``sigma_within``
     one scan's points about their own median in the slice: range noise,
-    bark and stem shape over the arc that scan saw; misregistration removed.
+    surface roughness and stem shape over the arc that scan saw; misregistration removed.
 ``sigma_local``
     what remains after removing a smooth curve along that arc (constant,
-    first and second harmonics of the angle): range noise and bark only, the
+    first and second harmonics of the angle): range noise and surface roughness only, the
     measure closest to the scanner's own noise.
 ``tx, ty``
     the horizontal offset of each scan, from ``sum (r - t . n)^2`` over its

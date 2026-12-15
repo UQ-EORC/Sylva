@@ -247,7 +247,7 @@ def write_annotated(src: str | Path, path: str | Path, attrs: Mapping[str, np.nd
 
 
 def write_concat(paths: list[str | Path], path: str | Path, point_format: int = 6,
-                 scale: float = 0.001, crs: str | None = None) -> None:
+                 scale: float | None = None, crs: str | None = None) -> None:
     """Write one LAS/LAZ file from several, streamed file by file.
 
     For a cloud larger than memory, assembled from its tiles: each input is
@@ -263,9 +263,12 @@ def write_concat(paths: list[str | Path], path: str | Path, point_format: int = 
         LAS point data record format.
     scale
         Coordinate quantisation in the units of the coordinates; the offset
-        is the floor of the union of the inputs' bounds.
+        is the floor of the union of the inputs' bounds. By default 1e-7
+        degrees when the CRS is geographic and 0.001 (1 mm) otherwise, as
+        :func:`write` chooses.
     crs
-        OGC WKT to store, if any.
+        CRS to store (EPSG code, PROJ string or WKT); by default that of
+        the first input, so the file keeps the CRS of its tiles.
 
     Raises
     ------
@@ -274,7 +277,11 @@ def write_concat(paths: list[str | Path], path: str | Path, point_format: int = 
     ValueError
         If ``paths`` is empty or an input's attributes differ from the first's.
     """
-    _core.write_las_concat([str(p) for p in paths], str(path), point_format, scale, crs)
+    paths = [str(p) for p in paths]
+    if crs is None and paths and Path(paths[0]).suffix.lower() in (".las", ".laz"):
+        crs = _core.read_las_crs(paths[0])
+    crs_wkt, scale = _las_crs_and_scale(crs, path, scale)
+    _core.write_las_concat(paths, str(path), point_format, scale, crs_wkt)
 
 
 def read_ascii(path: str | Path, columns: list[str] | None = None) -> PointCloud:

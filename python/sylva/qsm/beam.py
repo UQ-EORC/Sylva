@@ -8,7 +8,7 @@ tree, :func:`radius_sigma` carries them to the radius of each cylinder, and
 uncertainties and reports how far the volumes, lengths and radii move.
 
 These are measures of precision under the beam model. They do not say how
-close a model is to the tree, and they leave out bark roughness, wind,
+close a model is to the tree, and they leave out surface roughness, wind,
 occlusion and anything else the beam model does not hold.
 
 References
@@ -102,11 +102,10 @@ def beam_sigma(cloud, origins, qsm, *, scan_attr: str = "scan_id", beam_diameter
         Attribute naming each point's scan (as
         :func:`sylva.registration.merge_scans` adds).
     beam_diameter, beam_divergence
-        Beam diameter at the exit (m) and full divergence angle (rad), both
-        as the width holding one standard deviation either side of the axis.
-        A specification given at 1/e2 of peak intensity is twice that width,
-        so halve it. The defaults are near a RIEGL VZ-400i (7 mm and
-        0.35 mrad at 1/e2).
+        Beam diameter at the exit (m) and full divergence angle (rad), as
+        the width holding one standard deviation either side of the axis:
+        half the 1/e2 figures on a data sheet. The defaults are those of a
+        RIEGL VZ-400i (7 mm and 0.35 mrad at 1/e2).
     range_sigma
         Ranging noise on a surface square to the beam (m).
     max_incidence
@@ -169,11 +168,9 @@ def radius_sigma(cloud, origins, qsm, **beam) -> np.ndarray:
     The value is the uncertainty of a circle fitted to these points, which
     is not exactly how the model's radius was reached (sections are fitted
     over a length of stem, and radii are smoothed along it). It holds the
-    point noise only and treats the points as independent. On synthetic
-    trees with known cylinders the true radius was within two of these
-    values for 4 to 65 % of the fitted cylinders, not 95 %, while the
-    values did order the cylinders by their error (rank correlation +0.42
-    to +0.66): use it to rank cylinders, not as an error bar. Pass it to
+    point noise only and treats the points as independent. It ranks
+    cylinders by how well their radius is pinned down and is not an error
+    bar on the radius (see the QSM guide). Pass it to
     :func:`sylva.change.compare_qsms` as ``radius_sigma_a`` or
     ``radius_sigma_b``.
     """
@@ -208,9 +205,8 @@ class QSMUncertainty:
         The same metrics over the refits, ``{name: (n,) array}``.
     radius_sd
         Standard deviation of each cylinder's radius over the refits that
-        had a cylinder in its place (m); NaN with fewer than two. It ranks
-        cylinders by how well their radius is pinned down and is not an
-        error bar on the radius.
+        had a cylinder in its place (m); NaN with fewer than two. Ranks
+        cylinders, as :func:`radius_sigma` does; not an error bar.
     found
         Share of the refits that had a cylinder in each cylinder's place.
         A cylinder found in few of them is not a stable part of the model.
@@ -345,10 +341,11 @@ def uncertainty(cloud, origins, *, n: int = 25, qsm: QSM | None = None, scan_att
     Notes
     -----
     This is precision, not accuracy: a model can be repeatable and wrong.
-    The redrawn clouds add noise to points that already carry it, so the
-    spread is somewhat too wide, and their mean is shifted from the model of
-    the points as measured (:attr:`QSMUncertainty.shift`). Points are moved
-    independently of each other. The cost is ``n`` model fits.
+    The redrawn clouds carry the measurement noise twice, so their mean is
+    shifted from the model of the points as measured
+    (:attr:`QSMUncertainty.shift`). Points are moved independently of each
+    other. The cost is ``n`` model fits. The QSM guide sets the spread
+    against repeated scans of synthetic trees.
 
     Examples
     --------

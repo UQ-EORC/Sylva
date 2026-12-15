@@ -50,7 +50,7 @@ from a one-million-point source take a few seconds.
 ## Attributes between clouds
 
 `transfer_attributes` builds a k-d tree on the source and processes every
-target point independently, so the target can be very large. Distances are
+target point independently, so the target can be large. Distances are
 3D. The methods are:
 
 - `"nearest"`: the value of the nearest source point. Works for any dtype,

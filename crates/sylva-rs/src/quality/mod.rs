@@ -11,10 +11,10 @@
 //! against it. Then, per scan position:
 //!
 //! * the residuals' spread about their own median in the slice (`within`):
-//!   range noise, bark and the stem's departure from a circle over the arc the
+//!   range noise, surface roughness and the stem's departure from a circle over the arc the
 //!   scan saw;
 //! * the spread left after removing a smooth curve along the arc (constant,
-//!   first and second harmonics of the angle, `local`): range noise and bark
+//!   first and second harmonics of the angle, `local`): range noise and surface roughness
 //!   roughness only -- the stem's shape and the scan's offset are gone, which
 //!   takes this under the floor that a whole-stem circle cannot get below;
 //! * a horizontal offset `t` minimising `sum (r_p - t . n_p)^2` over every

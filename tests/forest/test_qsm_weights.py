@@ -41,7 +41,7 @@ def test_weights_see_through_foliage_around_the_bole():
     assert free.total_volume > 1.1 * true_volume
     assert weighted.total_volume == pytest.approx(true_volume, rel=0.1)
     assert weighted.dbh == pytest.approx(0.30, abs=0.03)
-    # n_points counts the confident inliers (weight >= 0.5): here bark only.
+    # n_points counts the confident inliers (weight >= 0.5): here stem surface only.
     n = weighted.column("n_points")
     assert n.max() > 0
     # A floor drops the foliage from the graph altogether.
@@ -158,7 +158,7 @@ def test_wood_confidence_scores():
 def test_radiometric_weights_follow_reflectance_and_deviation():
     cloud, is_wood, true_volume = _sheathed_stem()
     rng = np.random.default_rng(1)
-    # Bark near -3 dB, foliage near -11 dB; a tenth of the foliage echoes misshapen.
+    # Stem surface near -3 dB, foliage near -11 dB; a tenth of the foliage echoes misshapen.
     refl = np.where(is_wood, rng.normal(-3.0, 1.0, len(cloud)), rng.normal(-11.0, 1.5, len(cloud)))
     dev = np.where(~is_wood & (rng.uniform(size=len(cloud)) < 0.1), 25.0, 2.0)
     tree = PointCloud(cloud.xyz, {"reflectance": refl.astype(np.float32), "deviation": dev.astype(np.uint16)})

@@ -74,7 +74,7 @@ pub struct StemParams {
     /// Absolute radius tolerance for linking (so 5 cm saplings can still link).
     pub link_radius_abs: f64,
     /// Keep only stem-like band points before slicing: locally planar surface
-    /// patches with a near-horizontal normal (bark), which removes foliage and
+    /// patches with a near-horizontal normal (stem surface), which removes foliage and
     /// horizontal branches that bridge neighbouring stems into one cluster.
     pub prefilter: bool,
     /// Neighbours per point for the prefilter's local PCA (count).
@@ -973,9 +973,9 @@ pub fn detect_stems_full(points: &[Point], heights: &[f64], p: &StemParams) -> V
     out
 }
 
-/// Settings of [`stem_bark_heights`].
+/// Settings of [`stem_surface_heights`].
 #[derive(Debug, Clone)]
-pub struct BarkParams {
+pub struct StemSurfaceParams {
     /// Vertical spacing of the slabs (m), from the reference height upwards.
     pub step: f64,
     /// Thickness of each slab (m).
@@ -1001,9 +1001,9 @@ pub struct BarkParams {
     pub max_drift: f64,
 }
 
-impl Default for BarkParams {
+impl Default for StemSurfaceParams {
     fn default() -> Self {
-        BarkParams { step: 0.5, thickness: 0.3, max_height: 12.0, max_misses: 2, centre_tolerance: 0.15, radius_ratio: (0.5, 1.3), max_interior: 0.3, min_coverage: 0.2, reach: 0.4, max_drift: 0.15 }
+        StemSurfaceParams { step: 0.5, thickness: 0.3, max_height: 12.0, max_misses: 2, centre_tolerance: 0.15, radius_ratio: (0.5, 1.3), max_interior: 0.3, min_coverage: 0.2, reach: 0.4, max_drift: 0.15 }
     }
 }
 
@@ -1023,12 +1023,12 @@ impl Default for BarkParams {
 /// ended.
 ///
 /// A trunk is followed until its crown hides it. A circle that the detector
-/// chained through a shrub, a clump of foliage or low branches finds no bark
+/// chained through a shrub, a clump of foliage or low branches finds no stem surface
 /// above them, and often none in its own slabs: the points there lie all the
 /// way across it. Returns `(height, slabs)` per stem: the top of the highest
 /// slab that showed its surface (m above ground; the reference height when
 /// none did) and how many did.
-pub fn stem_bark_heights(points: &[Point], heights: &[f64], stems: &[[f64; 6]], p: &StemParams, b: &BarkParams) -> Vec<(f64, usize)> {
+pub fn stem_surface_heights(points: &[Point], heights: &[f64], stems: &[[f64; 6]], p: &StemParams, b: &StemSurfaceParams) -> Vec<(f64, usize)> {
     if stems.is_empty() {
         return Vec::new();
     }
@@ -1114,10 +1114,10 @@ pub fn stem_bark_heights(points: &[Point], heights: &[f64], stems: &[[f64; 6]], 
         .collect()
 }
 
-/// Bark-point support of each candidate's stem below the search band.
+/// Surface-point support of each candidate's stem below the search band.
 ///
 /// For every tree and every slab centre in `slab_heights` (m above ground),
-/// counts the prefiltered (bark-like) points within `slab_half` of that
+/// counts the prefiltered (surface-like) points within `slab_half` of that
 /// height and within `max(trunk_scale * radius, trunk_min) + tan(lean) *
 /// (reference_height - h)` of the stem axis. A real stem is supported all the
 /// way down to the ground; a branch or a circle fitted to a clump is not.
@@ -1165,7 +1165,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bark_is_followed_up_a_trunk_and_not_up_a_shrub() {
+    fn the_stem_surface_is_followed_up_a_trunk_and_not_up_a_shrub() {
         let mut rng = Rng::new(3);
         let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
         let mut pts: Vec<Point> = Vec::new();
@@ -1203,15 +1203,15 @@ mod tests {
         }
         let h: Vec<f64> = pts.iter().map(|q| q[2]).collect();
         let stems = [[lean * 1.3, 0.0, 0.143, lean, 0.0, 1.3], [6.0, 0.0, 0.3, 0.0, 0.0, 1.3], [-6.0, 0.0, 0.2, 0.0, 0.0, 1.3], [20.0, 20.0, 0.2, 0.0, 0.0, 1.3]];
-        let out = stem_bark_heights(&pts, &h, &stems, &StemParams::coreg(), &BarkParams::default());
+        let out = stem_surface_heights(&pts, &h, &stems, &StemParams::coreg(), &StemSurfaceParams::default());
         assert!(out[0].0 > 10.0 && out[0].1 >= 18, "the leaning trunk: {:?}", out[0]);
         assert!(out[1].0 < 3.0 && out[1].1 <= 2, "the shrub: {:?}", out[1]);
         assert!(out[2].0 > 8.0, "the trunk in foliage: {:?}", out[2]);
         assert_eq!(out[3], (1.3, 0), "nothing there");
-        assert!(stem_bark_heights(&pts, &h, &[], &StemParams::coreg(), &BarkParams::default()).is_empty());
+        assert!(stem_surface_heights(&pts, &h, &[], &StemParams::coreg(), &StemSurfaceParams::default()).is_empty());
         // The same whatever the number of threads and the order of the stems.
         let swapped = [stems[2], stems[0]];
-        let again = stem_bark_heights(&pts, &h, &swapped, &StemParams::coreg(), &BarkParams::default());
+        let again = stem_surface_heights(&pts, &h, &swapped, &StemParams::coreg(), &StemSurfaceParams::default());
         assert!((again[1].0 - out[0].0).abs() <= 0.5 && (again[0].0 - out[2].0).abs() <= 0.5);
     }
 
@@ -1323,7 +1323,7 @@ mod tests {
 
     #[test]
     fn the_interior_of_a_stem_is_empty_and_of_a_bush_is_not() {
-        // A ring of bark at 15 cm, and the same ring with points all the way across it.
+        // A ring of stem surface at 15 cm, and the same ring with points all the way across it.
         let ring: Vec<[f64; 2]> = (0..360).map(|k| (k as f64).to_radians()).map(|a| [0.15 * a.cos(), 0.15 * a.sin()]).collect();
         let mut rng = Rng::new(3);
         let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;

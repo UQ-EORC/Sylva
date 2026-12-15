@@ -21,7 +21,7 @@ is 0.103. With the clouds thinned to 3 and 5 cm the volume rRMSE is 15.2 %
 and 18.0 %
 ([QSM guide](../guide/qsm.md#how-fine-does-the-cloud-have-to-be)). Version
 2.2.0 scored +0.5 % / 16.8 % / 0.992 on these trees; what moved it is one
-fault found on a tree of this very set, so the difference is not a test of
+fault found on a tree of this set, so the difference is not a test of
 the fix ([below](#sections-that-are-not-circles-and-sections-in-pieces)).
 
 ### Trees that played no part in the rule for unmeasured radii
@@ -144,7 +144,7 @@ trees with fluted trunks (three to six lobes, 12 to 35 % deep, one to four
 scan positions), whose whole volume is read with 11 % rRMSE at 1 cm and
 12 % at 3 cm where circles give 18 and 19 %; that set is a development
 set too. Of the eight, one seen from a single position gets no outline and
-reads 19 % high, and one with bark fissured 1.5 cm deep, seen from two,
+reads 19 % high, and one with its surface fissured 1.5 cm deep, seen from two,
 keeps its circles and reads 24 % low.
 
 On the 72 trees the step moves ten by more than 1 %: −0.2 % bias and 14.4 %

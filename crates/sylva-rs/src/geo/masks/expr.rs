@@ -200,7 +200,21 @@ struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
     i: usize,
+    /// Brackets and signs open around the token being read.
+    nest: usize,
+    /// Those, and the operators chained to its left: a bound on how deep
+    /// the tree is at the node being built.
+    depth: usize,
 }
+
+/// Most brackets, `not`s and signs inside one another. Each costs the parser
+/// several calls on the stack, and it may be running on a thread with a
+/// small one.
+const MAX_NEST: usize = 200;
+/// Deepest tree: brackets and signs, plus the operators chained one after
+/// another (`a | b | c ...` hangs each term under the next). The tree is
+/// walked by recursion when it is checked, compiled and freed.
+const MAX_DEPTH: usize = 500;
 
 fn describe(t: &Tok) -> String {
     match t {
@@ -244,33 +258,71 @@ impl Parser<'_> {
         }
     }
 
+    /// One level further in: a bracket, `not` or sign (`nested`), or one
+    /// more operator in a chain. Refused past the limits, so that an
+    /// expression too deep for the stack is an error and not a crash.
+    fn enter(&mut self, nested: bool) -> Result<()> {
+        self.depth += 1;
+        if nested {
+            self.nest += 1;
+        }
+        if self.nest > MAX_NEST {
+            return Err(self.err(format!("the expression is nested more than {MAX_NEST} deep")));
+        }
+        if self.depth > MAX_DEPTH {
+            return Err(self.err(format!("more than {MAX_DEPTH} operators are chained one after another; for a list of values use 'in (...)'")));
+        }
+        Ok(())
+    }
+
+    /// Back out of `chained` operators of a chain that has ended.
+    fn leave_chain(&mut self, chained: usize) {
+        self.depth -= chained;
+    }
+
+    /// Back out of a bracket, `not` or sign.
+    fn leave_nested(&mut self) {
+        self.depth -= 1;
+        self.nest -= 1;
+    }
+
     fn or(&mut self) -> Result<Node> {
         let mut left = self.and()?;
+        let mut chained = 0;
         while self.is_op(&["|", "||"]).is_some() || self.is_word("or") {
+            self.enter(false)?;
+            chained += 1;
             self.i += 1;
             let right = self.and()?;
             let pos = left.pos;
             left = Node { kind: Kind::Or(Box::new(left), Box::new(right)), pos };
         }
+        self.leave_chain(chained);
         Ok(left)
     }
 
     fn and(&mut self) -> Result<Node> {
         let mut left = self.not()?;
+        let mut chained = 0;
         while self.is_op(&["&", "&&"]).is_some() || self.is_word("and") {
+            self.enter(false)?;
+            chained += 1;
             self.i += 1;
             let right = self.not()?;
             let pos = left.pos;
             left = Node { kind: Kind::And(Box::new(left), Box::new(right)), pos };
         }
+        self.leave_chain(chained);
         Ok(left)
     }
 
     fn not(&mut self) -> Result<Node> {
         if self.is_op(&["!"]).is_some() || self.is_word("not") {
             let pos = self.peek().pos;
+            self.enter(true)?;
             self.i += 1;
             let inner = self.not()?;
+            self.leave_nested();
             return Ok(Node { kind: Kind::Not(Box::new(inner)), pos });
         }
         self.comparison()
@@ -298,7 +350,10 @@ impl Parser<'_> {
         }
         let mut result: Option<Node> = None;
         let mut left = first;
+        let mut chained = 0;
         while let Some(op) = self.cmp_op() {
+            self.enter(false)?;
+            chained += 1;
             self.i += 1;
             let right = self.sum()?;
             let cmp = Node { kind: Kind::Cmp(op, Box::new(left), Box::new(right.clone())), pos };
@@ -308,6 +363,7 @@ impl Parser<'_> {
             });
             left = right;
         }
+        self.leave_chain(chained);
         Ok(result.unwrap_or(left))
     }
 
@@ -346,33 +402,43 @@ impl Parser<'_> {
 
     fn sum(&mut self) -> Result<Node> {
         let mut left = self.product()?;
+        let mut chained = 0;
         while let Some(o) = self.is_op(&["+", "-"]) {
+            self.enter(false)?;
+            chained += 1;
             self.i += 1;
             let right = self.product()?;
             let pos = left.pos;
             let op = if o == "+" { ArOp::Add } else { ArOp::Sub };
             left = Node { kind: Kind::Arith(op, Box::new(left), Box::new(right)), pos };
         }
+        self.leave_chain(chained);
         Ok(left)
     }
 
     fn product(&mut self) -> Result<Node> {
         let mut left = self.sign()?;
+        let mut chained = 0;
         while let Some(o) = self.is_op(&["*", "/"]) {
+            self.enter(false)?;
+            chained += 1;
             self.i += 1;
             let right = self.sign()?;
             let pos = left.pos;
             let op = if o == "*" { ArOp::Mul } else { ArOp::Div };
             left = Node { kind: Kind::Arith(op, Box::new(left), Box::new(right)), pos };
         }
+        self.leave_chain(chained);
         Ok(left)
     }
 
     fn sign(&mut self) -> Result<Node> {
         if let Some(o) = self.is_op(&["-", "+"]) {
             let pos = self.peek().pos;
+            self.enter(true)?;
             self.i += 1;
             let inner = self.sign()?;
+            self.leave_nested();
             return Ok(if o == "-" { Node { kind: Kind::Neg(Box::new(inner)), pos } } else { inner });
         }
         self.atom()
@@ -397,9 +463,11 @@ impl Parser<'_> {
                 }
             },
             Tok::Op("(") => {
+                self.enter(true)?;
                 self.i += 1;
                 let inner = self.or()?;
                 self.expect_op(")", "')'")?;
+                self.leave_nested();
                 Ok(inner)
             }
             t => Err(self.err(format!("expected a value, found {}", describe(&t)))),
@@ -570,7 +638,7 @@ impl Expr {
         if toks.len() == 1 {
             return Err(syntax(src, 0, "the expression is empty"));
         }
-        let mut p = Parser { src, toks, i: 0 };
+        let mut p = Parser { src, toks, i: 0, nest: 0, depth: 0 };
         let root = p.or()?;
         if p.peek().tok != Tok::End {
             let t = describe(&p.peek().tok);
@@ -823,6 +891,35 @@ mod tests {
         assert!(err("z > 1 &").contains("position 7: expected a value"));
         assert!(err("z $ 1").contains("unexpected character '$'"));
         assert!(err("2m > 1").contains("position 1"));
+    }
+
+    #[test]
+    fn an_expression_too_deep_for_the_stack_is_refused() {
+        let brackets = |n: usize| format!("{}z{} > 0", "(".repeat(n), ")".repeat(n));
+        // As deep as is allowed still gives its answer.
+        assert_eq!(eval(&brackets(MAX_NEST)), eval("z > 0"));
+        // An odd number of them, with the bracket making up the limit.
+        assert_eq!(eval(&format!("{}!(z > 0)", "!".repeat(MAX_NEST - 2))), eval("!(z > 0)"));
+        assert_eq!(eval(&format!("{}z < 0", "-".repeat(MAX_NEST - 1))), eval("z > 0"));
+        let terms = |n: usize, joint: &str, term: &str| vec![term; n].join(joint);
+        assert_eq!(eval(&terms(MAX_DEPTH, " | ", "z > 1")), eval("z > 1"));
+        assert_eq!(eval(&format!("{} > 0", terms(MAX_DEPTH - 1, " + ", "z"))), eval("z > 0"));
+        // Chains inside brackets count afresh once the brackets close.
+        let many = format!("({}) & ({})", terms(MAX_DEPTH - 2, " | ", "z > 1"), terms(MAX_DEPTH - 2, " | ", "z > 1"));
+        assert_eq!(eval(&many), eval("z > 1"));
+        // One further, and far further, is an error that says where.
+        for n in [MAX_NEST + 1, 100_000] {
+            let e = err(&brackets(n));
+            assert!(e.contains(&format!("syntax error at position {MAX_NEST}: the expression is nested more than {MAX_NEST} deep")), "{}", &e[..e.len().min(200)]);
+            assert!(err(&format!("{}(z > 0)", "!".repeat(n))).contains("nested more than"));
+            assert!(err(&format!("{}z > 0", "-".repeat(n))).contains("nested more than"));
+        }
+        for (joint, term, tail) in [(" | ", "z > 1", ""), (" & ", "z > 1", ""), (" + ", "z", " > 0"), (" * ", "z", " > 0"), (" < ", "z", "")] {
+            for n in [MAX_DEPTH + 2, 100_000] {
+                let e = err(&format!("{}{tail}", terms(n, joint, term)));
+                assert!(e.contains("chained one after another") && e.contains("in (...)"), "{joint}: {}", &e[..e.len().min(200)]);
+            }
+        }
     }
 
     #[test]

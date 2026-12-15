@@ -66,7 +66,7 @@ def classify_leaf_wood(cloud: PointCloud, voxel_size: float = 0.02, method: str 
     The leaf/wood filter of :func:`sylva.qsm.wood_points` (shortest paths from
     the base plus local anisotropy) runs on the cloud thinned to
     ``voxel_size``, here with a second anisotropy scale of 10 cm
-    (``scale_radius``): a single leaf is as planar as bark over a few
+    (``scale_radius``): a single leaf is as planar as a stem surface over a few
     centimetres, but wider than a leaf foliage is a jumble of orientations.
     Each point takes the label of its nearest thinned neighbour.
     ``wood_params`` are that filter's options (``threshold`` is passed as
@@ -140,7 +140,7 @@ def radiometric_weights(cloud: PointCloud, reflectance: tuple[float, float] | No
     give :func:`sylva.qsm.build_qsm` as ``weights`` (or
     :func:`sylva.qsm.build_plot` as ``wood``), alone or multiplied into the
     scores of :func:`classify_leaf_wood`. At the wavelength of a
-    near-infrared scanner bark returns more than foliage, and an echo from
+    near-infrared scanner wood returns more than foliage, and an echo from
     several small surfaces at once is misshapen where one from a single
     surface is not.
 

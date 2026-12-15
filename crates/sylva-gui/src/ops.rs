@@ -309,7 +309,7 @@ pub fn stem_at(cloud: &PointCloud, point: [f64; 3], search_radius: f64, tree_id:
         None => (fit(&xy_of(&|i| (cloud.xyz[i][2] - point[2]).abs() <= HALF_BAND)), if heights.is_some() { "at the height of the point picked, since no circle fits at breast height".to_string() } else { "at the height of the point picked, since the layer has no heights".to_string() }),
     };
     let Some((x, y, r, n, rmse)) = found else {
-        return Err(format!("no stem could be fitted within {search_radius} m of this point: pick a point on the bark of the stem, or change the search radius"));
+        return Err(format!("no stem could be fitted within {search_radius} m of this point: pick a point on the surface of the stem, or change the search radius"));
     };
     Ok((Tree { tree_id, x, y, dbh: 2.0 * r, height: f64::NAN, n_points: n, inlier_fraction: f64::NAN, n_slices: 1, rmse, lean_deg: f64::NAN, quality: 0.0 }, measured_at))
 }

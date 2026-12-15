@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -14,7 +15,7 @@ from . import _core
 from .pointcloud import PointCloud
 
 __all__ = [
-    "Tree", "fit_circle", "fit_circle_ransac", "detect_stems", "bark_heights", "prune_trees",
+    "Tree", "fit_circle", "fit_circle_ransac", "detect_stems", "stem_surface_heights", "prune_trees",
     "basal_area",
     "dbh_profile",
     "merge_branches", "segment_trees", "merge_touching", "tree_heights", "crown_metrics", "crown_metrics_all",
@@ -48,8 +49,8 @@ class Tree:
         Stem lean from vertical (degrees).
     extra
         Free-form per-tree values, written out by :meth:`as_dict`.
-        :func:`detect_stems` puts ``bark_height`` and ``bark_slabs`` there
-        (:func:`bark_heights`).
+        :func:`detect_stems` puts ``stem_surface_height`` and ``stem_surface_slabs`` there
+        (:func:`stem_surface_heights`).
     """
 
     tree_id: int
@@ -68,10 +69,10 @@ class Tree:
     extra: dict = field(default_factory=dict)
 
     @property
-    def bark_height(self) -> float:
+    def stem_surface_height(self) -> float:
         """Height above ground (m) up to which the stem's own surface was
-        followed (:func:`bark_heights`); NaN if it was not measured."""
-        return float(self.extra.get("bark_height", float("nan")))
+        followed (:func:`stem_surface_heights`); NaN if it was not measured."""
+        return float(self.extra.get("stem_surface_height", float("nan")))
 
     def as_dict(self) -> dict:
         """Flat dict of every field, with ``extra`` merged in; one row of a tree table.
@@ -159,7 +160,7 @@ def fit_circle_ransac(xy: np.ndarray, threshold: float = 0.01, iterations: int =
                                    min_radius, max_radius, seed)
 
 
-def bark_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "height", *,
+def stem_surface_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "height", *,
                  reference_height: float = 1.3, step: float = 0.5, thickness: float = 0.3,
                  max_height: float = 12.0, max_misses: int = 2, centre_tolerance: float = 0.15,
                  radius_ratio: tuple[float, float] = (0.5, 1.3), max_interior: float = 0.3,
@@ -180,7 +181,7 @@ def bark_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "heigh
     A trunk is followed until its crown hides it. A candidate chained
     through a shrub, a clump of foliage or low branches shows no such
     surface above them, and often none where it was found. Also sets
-    ``extra["bark_height"]`` and ``extra["bark_slabs"]`` of every tree.
+    ``extra["stem_surface_height"]`` and ``extra["stem_surface_slabs"]`` of every tree.
 
     Parameters
     ----------
@@ -228,7 +229,7 @@ def bark_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "heigh
     Examples
     --------
     >>> stems = trees.detect_stems(cloud)
-    >>> trunks = [t for t in stems if t.bark_height >= 6.0]
+    >>> trunks = [t for t in stems if t.stem_surface_height >= 6.0]
     """
     trees = list(trees)
     if not trees:
@@ -236,7 +237,7 @@ def bark_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "heigh
     rows = np.array([[t.x, t.y, 0.5 * t.dbh, 0.0, 0.0, reference_height] for t in trees],
                     dtype=np.float64)
     if not np.all(np.isfinite(rows)):
-        raise ValueError("bark_heights needs trees with finite x, y and dbh")
+        raise ValueError("stem_surface_heights needs trees with finite x, y and dbh")
     xyz = np.ascontiguousarray(cloud.xyz, dtype=np.float64)
     h = np.asarray(cloud.heights(height_attr), dtype=np.float64)
     # Only the points that can matter are passed on.
@@ -245,20 +246,20 @@ def bark_heights(cloud: PointCloud, trees: list[Tree], height_attr: str = "heigh
     lo, hi = rows[:, :2].min(axis=0) - widest, rows[:, :2].max(axis=0) + widest
     keep = (np.all((xyz[:, :2] >= lo) & (xyz[:, :2] <= hi), axis=1)
             & (h >= reference_height - thickness) & (h <= max_height + thickness))
-    top, seen = _core.stem_bark_heights(
+    top, seen = _core.stem_surface_heights(
         np.ascontiguousarray(xyz[keep]), np.ascontiguousarray(h[keep]), rows, float(step),
         float(thickness), float(max_height), int(max_misses), float(centre_tolerance),
         (float(radius_ratio[0]), float(radius_ratio[1])), float(max_interior),
         float(min_coverage), float(reach), float(max_drift), int(seed))
     top, seen = np.asarray(top), np.asarray(seen)
     for t, a, n in zip(trees, top, seen, strict=True):
-        t.extra["bark_height"] = float(a)
-        t.extra["bark_slabs"] = int(n)
+        t.extra["stem_surface_height"] = float(a)
+        t.extra["stem_surface_slabs"] = int(n)
     return top, seen
 
 
-def detect_stems(cloud: PointCloud, height_attr: str = "height", *, bark: bool = True,
-                 min_bark_height: float | None = None, **params) -> list[Tree]:
+def detect_stems(cloud: PointCloud, height_attr: str = "height", *, stem_surface: bool = True,
+                 min_stem_surface_height: float | None = None, **params) -> list[Tree]:
     """Detect stems in a height-normalised cloud by linking circles across slices.
 
     The 1-5 m band is cut into 0.3 m layers every 0.25 m; each layer is
@@ -291,7 +292,7 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", *, bark: bool =
     ``max_circle_rmse`` [0.02], ``link_radius`` [0.2],
     ``link_radius_ratio`` [0.45], ``link_radius_abs`` [0.02], ``min_slices`` [3],
     ``max_lean_deg`` [25], ``prefilter`` [True] (keep only locally planar points
-    with a near-horizontal normal, i.e. bark, before slicing; ``prefilter_k``
+    with a near-horizontal normal, i.e. stem surface, before slicing; ``prefilter_k``
     [16], ``prefilter_max_nz`` [0.6], ``prefilter_max_variation`` [0.15]),
     ``seed`` [0], ``cluster_seeds`` [False] (a random stream per cluster
     rather than per layer, each cluster's points in input order, and the
@@ -306,20 +307,18 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", *, bark: bool =
         Merged multi-scan clouds work best; thin to ~1 cm for speed.
     height_attr
         Attribute holding heights; z is used if absent.
-    bark
-        Follow each candidate's surface upwards (:func:`bark_heights`) and
-        record how far it goes in ``Tree.extra["bark_height"]``
-        (:attr:`Tree.bark_height`) and ``extra["bark_slabs"]``. False skips
+    stem_surface
+        Follow each candidate's surface upwards (:func:`stem_surface_heights`) and
+        record how far it goes in ``Tree.extra["stem_surface_height"]``
+        (:attr:`Tree.stem_surface_height`) and ``extra["stem_surface_slabs"]``. False skips
         it.
-    min_bark_height
+    min_stem_surface_height
         Keep only the candidates whose surface is followed at least this
         high above ground (m). None (the default) keeps them all, as
-        detection favours recall. 6 m leaves the trunks: where the
-        understorey is dense most candidates are shrubs, and of about 500
-        candidates on such a plot it kept a handful; on a plot of clean
-        stems it kept just over half, the stems that fork low, are hidden
-        from most positions or are shorter than that going with the rest.
-        Use it to pick trunks to align or match on, not to count trees.
+        detection favours recall. 6 m leaves the trunks, and also drops
+        stems that fork low, are hidden from most positions or are shorter
+        than that: use it to pick trunks to align or match on, not to count
+        trees.
     **params
         The keyword parameters above.
 
@@ -337,17 +336,17 @@ def detect_stems(cloud: PointCloud, height_attr: str = "height", *, bark: bool =
     which removes candidates without a canopy above them. Benchmarked on
     manually segmented plots in *Benchmarks > Tree detection*.
     """
-    if min_bark_height is not None and not bark:
-        raise ValueError("min_bark_height needs bark=True")
+    if min_stem_surface_height is not None and not stem_surface:
+        raise ValueError("min_stem_surface_height needs stem_surface=True")
     h = np.ascontiguousarray(cloud.heights(height_attr))
     found = _core.detect_stems(cloud.xyz, h, **params)
     stems = [Tree._from_core(t) for t in found]
-    if bark and stems:
-        top, _ = bark_heights(cloud, stems, height_attr,
+    if stem_surface and stems:
+        top, _ = stem_surface_heights(cloud, stems, height_attr,
                               reference_height=float(params.get("reference_height", 1.3)),
                               seed=int(params.get("seed", 0)))
-        if min_bark_height is not None:
-            stems = [t for t, a in zip(stems, top, strict=True) if a >= min_bark_height]
+        if min_stem_surface_height is not None:
+            stems = [t for t, a in zip(stems, top, strict=True) if a >= min_stem_surface_height]
             for k, t in enumerate(stems):
                 t.tree_id = k + 1
     return stems
@@ -643,11 +642,11 @@ def segment_trees(cloud: PointCloud, trees: list[Tree], height_attr: str = "heig
     voxel_size
         Graph resolution (m); 0 uses every point (slow on plots).
     seed_height, seed_radius
-        Graph nodes within ``seed_radius`` of a stem's bark shell (with
+        Graph nodes within ``seed_radius`` of a stem's surface shell (with
         ``seed_ring``) or of its axis, from the ground cut to half a metre
         above ``seed_height``, start that tree's search.
     seed_ring
-        Seed along the bark shell (a ring of half-width ``seed_radius`` about
+        Seed along the surface shell (a ring of half-width ``seed_radius`` about
         the fitted radius) rather than a disc about the axis, so a trunk is
         labelled to within a hand of the ground.
     power
@@ -937,7 +936,8 @@ def _count_ridges(persistence: np.ndarray, level: float = 0.6, dip: float = 0.2)
 def detect_buttress(cloud: PointCloud, base_xy=None, height_attr: str = "height",
                     max_radius: float = 4.0, slice_height: float = 0.1, max_height: float = 6.0,
                     low: float = 1.0, bins: int = 36, max_circle_fit: float = 0.55,
-                    min_ridges: int = 2, bark_only: bool = True, voxel: float = 0.02) -> dict:
+                    min_ridges: int = 2, surface_only: bool = True, voxel: float = 0.02,
+                    bark_only: bool | None = None) -> dict:
     """Does a stem have buttresses, and how high do they reach?
 
     Flanges are thin walls radiating from the stem, continuous from the
@@ -945,7 +945,7 @@ def detect_buttress(cloud: PointCloud, base_xy=None, height_attr: str = "height"
 
     - **A circle stops explaining the base.** A RANSAC circle is fitted to
       every ``slice_height`` slice; on a round stem it explains most of the
-      bark points at every height, on a buttressed one only a small share
+      surface points at every height, on a buttressed one only a small share
       near the ground.
     - **Protrusions persist at the same angle.** Around the stem centre,
       angular bins holding points well outside the stem radius
@@ -953,19 +953,19 @@ def detect_buttress(cloud: PointCloud, base_xy=None, height_attr: str = "height"
       ridges; neighbouring ridges are split where persistence dips. Clutter
       (grass, shrubs, litter) does not line up from slice to slice.
 
-    With ``bark_only`` (the default), only bark-like points take part: locally
+    With ``surface_only`` (the default), only surface-like points take part: locally
     planar (planarity >= 0.4 over 20 neighbours) with a normal within 60
-    degrees of horizontal. Flanges and round bark are both vertical surfaces;
+    degrees of horizontal. Flanges and round stems are both vertical surfaces;
     grass, shrubs and resprouts clumped around a stem in plot data are not,
     and without this filter they read as flanges.
 
     The top is the lowest height, from ``low`` up, from which a circle
-    explains the stem again for three slices running, with next to no bark
+    explains the stem again for three slices running, with next to no stem surface
     left beyond it (under 2 % of a slice's points further than
     ``1.4 r + 0.1 m`` from the circle's centre): thin flanges leave most of
     a slice on the circle while they still stand out from it. A trunk that is fluted
     or flanged as far up as ``max_height`` has no round stem to compare with;
-    its top is then the lowest height from which the bark reaches no further
+    its top is then the lowest height from which the stem surface reaches no further
     from the centre than it does over the highest metre (within an eighth),
     for half a metre running: where the base stops narrowing.
 
@@ -997,17 +997,19 @@ def detect_buttress(cloud: PointCloud, base_xy=None, height_attr: str = "height"
         Angular bins for the ridges.
     max_circle_fit, min_ridges
         Decision thresholds.
-    bark_only
+    surface_only
         Use only locally planar, near-vertical surface points.
     voxel
         The points are thinned to this spacing first (m), so the result does
         not depend on the density they come at; 0 keeps every point.
+    bark_only
+        Deprecated name of ``surface_only``, as it was up to version 3.0.
 
     Returns
     -------
     dict
         ``buttressed`` (bool); ``base_circle_fit`` and ``stem_circle_fit``
-        (median share of bark points a circle explains below ``low`` and
+        (median share of surface points a circle explains below ``low`` and
         above 2 m); ``stem_radius`` (m, from the round slices above 2 m);
         ``ridges`` and ``ridge_share`` (share of the angle with persistent
         protrusions); ``spread`` (95th percentile distance of the base points
@@ -1018,11 +1020,14 @@ def detect_buttress(cloud: PointCloud, base_xy=None, height_attr: str = "height"
     --------
     sylva.qsm.buttress_mesh : rebuild the base once it is known to be buttressed.
     """
+    if bark_only is not None:
+        warnings.warn("bark_only is now surface_only", DeprecationWarning, stacklevel=2)
+        surface_only = bark_only
     h = np.ascontiguousarray(cloud.heights(height_attr), dtype=float)
     base = None if base_xy is None else tuple(float(v) for v in np.asarray(base_xy, dtype=float)[:2])
     return _core.detect_buttress(np.ascontiguousarray(cloud.xyz, dtype=float), h, base, float(max_radius),
                                  float(slice_height), float(max_height), float(low), int(bins),
-                                 float(max_circle_fit), int(min_ridges), bool(bark_only), float(voxel))
+                                 float(max_circle_fit), int(min_ridges), bool(surface_only), float(voxel))
 
 
 def convex_hull_area(xy: np.ndarray) -> float:

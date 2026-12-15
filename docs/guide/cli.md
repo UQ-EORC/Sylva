@@ -125,7 +125,9 @@ those read ESRI ASCII grids only.
 
 Runs detection, segmentation, merging of touching trees, heights, pruning and crown metrics on a
 height-normalised cloud and writes one CSV row per tree: `tree_id`, `x`,
-`y`, `dbh`, `height`, quality columns and the crown metrics. Without `-o` the
+`y`, `dbh`, `height`, quality columns, the crown metrics, and `stem_surface_height`
+and `stem_surface_slabs` (how far up the stem's own surface is followed; see
+[Trees](trees.md)). Without `-o` the
 CSV is written beside the input as `<input>_trees.csv`; `-o -` prints it to
 stdout. The header is written even when no tree is found. `--segment`
 writes the cloud with a `tree_id` attribute and every attribute of the input. `--voxel` is the thinning of the segmentation graph: 0.05 m halves the
@@ -134,7 +136,7 @@ needs to fit in memory. `--understorey-height 5` lets the low vegetation
 away from every stem keep its own points: it competes for points as a plant
 5 m tall would, and what it wins is left without a tree, instead of the
 grass, shrubs and saplings around a stem joining that tree. It is the
-`understorey_height` of [`segment_trees`](trees.md#3-segmentation), off at 0,
+`understorey_height` of [`segment_trees`](trees.md#3-segmentation-and-pruning), off at 0,
 and can cost a few small trees. `--merge-touching` is the
 share of a tree's points that must lie within 10 cm of a larger neighbour
 for the two to be merged after segmentation: a stem that is really part of

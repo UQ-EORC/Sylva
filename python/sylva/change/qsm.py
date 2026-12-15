@@ -484,7 +484,9 @@ def compare_plot_qsms(qsms_a, qsms_b, pairs: Iterable | TreeMatch, deaths: Itera
         Optional ray-traced grids of the whole plot in each epoch, as for
         :func:`compare_qsms`.
     **settings
-        Keyword settings of :func:`compare_qsms`.
+        Keyword settings of :func:`compare_qsms`, other than
+        ``radius_sigma_a`` and ``radius_sigma_b``, which belong to one pair
+        of models.
 
     Returns
     -------

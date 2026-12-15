@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from sylva import PointCloud, Shots, io
+from sylva.geo import coords
 
 
 @pytest.fixture
@@ -210,6 +211,36 @@ def test_unwritable_las_coordinates_raise(tmp_path):
         io.write(far, tmp_path / "far.las")
     with pytest.raises(ValueError):
         io.write(far, tmp_path / "zero.las", scale=0.0)
+
+
+def test_concat_keeps_the_crs_and_precision_of_its_tiles(tmp_path):
+    rng = np.random.default_rng(7)
+    # Two tiles in degrees: a millimetre scale would put every point on one of a few values.
+    lonlat = np.c_[153.0 + rng.random(500) * 1e-3, -27.5 + rng.random(500) * 1e-3, rng.random(500) * 30]
+    tiles = []
+    for k, part in enumerate((lonlat[:250], lonlat[250:])):
+        c = PointCloud(part.copy())
+        c.crs = "EPSG:4326"
+        tiles.append(tmp_path / f"tile{k}.laz")
+        io.write(c, tiles[-1])
+    io.write_concat(tiles, tmp_path / "all.laz")
+    back = io.read(tmp_path / "all.laz")
+    assert back.crs is not None and coords.same_crs(back.crs, "EPSG:4326")
+    np.testing.assert_allclose(back.xyz[:, :2], lonlat[:, :2], atol=1.5e-7)
+    np.testing.assert_allclose(back.xyz[:, 2], lonlat[:, 2], atol=1.5e-7)
+    # A scale or a CRS that is given is the one used.
+    io.write_concat(tiles, tmp_path / "coarse.laz", scale=1e-4, crs="EPSG:4283")
+    coarse = io.read(tmp_path / "coarse.laz")
+    assert coords.same_crs(coarse.crs, "EPSG:4283")
+    assert 2e-5 < np.abs(coarse.xyz[:, :2] - lonlat[:, :2]).max() <= 5.1e-5
+    # Tiles in metres keep the millimetre, and tiles without a CRS give a file without one.
+    metres = PointCloud(lonlat * [1e6, 1e6, 1.0])
+    io.write(metres, tmp_path / "m.laz")
+    io.write_concat([tmp_path / "m.laz", tmp_path / "m.laz"], tmp_path / "mm.laz")
+    mm = io.read(tmp_path / "mm.laz")
+    assert mm.crs is None and len(mm) == 1000
+    np.testing.assert_allclose(mm.xyz[:500], metres.xyz, atol=5.1e-4)
+    assert np.abs(mm.xyz[:500] - metres.xyz).max() > 1e-5
 
 
 def test_text_precision_follows_the_crs(tmp_path):

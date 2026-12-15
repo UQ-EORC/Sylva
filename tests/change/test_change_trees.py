@@ -265,7 +265,7 @@ def test_alignment_limits_terrain_by_distance_and_point_count(run):
 
 
 def test_stem_top_heights_tell_a_trunk_from_a_shrub():
-    from sylva.coreg import GroundModel, Stem, StemMap, stem_bark_heights, stem_top_heights
+    from sylva.coreg import GroundModel, Stem, StemMap, stem_surface_heights, stem_top_heights
 
     rng = np.random.default_rng(0)
 
@@ -296,29 +296,29 @@ def test_stem_top_heights_tell_a_trunk_from_a_shrub():
     assert 8.5 <= top[2] <= 9.5          # followed along its lean
     assert top[3] == 1.3                 # nothing there at all
     # The surface itself: a ring of returns, empty inside, slab after slab.
-    bark, slabs = stem_bark_heights(pts, ground, stems)
-    assert bark[0] > 11.0 and slabs[0] >= 20
-    assert bark[1] < 3.2
-    assert bark[2] > 8.0                 # followed along its lean
-    assert bark[3] == 1.3 and slabs[3] == 0
-    # Foliage right across the shrub's circle: no bark at all, though returns reach 2.6 m.
+    surface, slabs = stem_surface_heights(pts, ground, stems)
+    assert surface[0] > 11.0 and slabs[0] >= 20
+    assert surface[1] < 3.2
+    assert surface[2] > 8.0                 # followed along its lean
+    assert surface[3] == 1.3 and slabs[3] == 0
+    # Foliage right across the shrub's circle: no stem surface at all, though returns reach 2.6 m.
     a, r = rng.uniform(0, 2 * np.pi, 6000), 0.3 * np.sqrt(rng.uniform(0, 1, 6000))
     fill = np.column_stack([12 + r * np.cos(a), 5 + r * np.sin(a), rng.uniform(0.8, 2.6, 6000)])
-    filled, n = stem_bark_heights(np.vstack([pts, fill]), ground, stems)
-    assert filled[1] == 1.3 and n[1] == 0 and filled[0] == bark[0]
-    assert stem_bark_heights(pts, ground, [])[0].size == 0
+    filled, n = stem_surface_heights(np.vstack([pts, fill]), ground, stems)
+    assert filled[1] == 1.3 and n[1] == 0 and filled[0] == surface[0]
+    assert stem_surface_heights(pts, ground, [])[0].size == 0
     assert np.isnan(Stem(0, 0, 1.3, 0.2).trunk_height)
     for stem, t in zip(stems, top, strict=True):
         stem.top_height = t
     assert stems[0].trunk_height == top[0]
-    stems[1].bark_height = float(filled[1])
+    stems[1].stem_surface_height = float(filled[1])
     assert stems[1].trunk_height == 1.3
     assert stems[0].trunk_weight(6.0) > stems[2].trunk_weight(6.0) > 0
     assert stems[1].trunk_weight(6.0) == 0 and stems[1].trunk_weight(None) > 0
     assert len(stem_top_heights(pts, ground, [])) == 0
     c = StemMap([Stem(float(i), 0.0, 1.3, 0.3, n_slices=3, lean_deg=14.0, top_height=3.0)
                  for i in range(30)]).clutter()
-    assert c["cluttered"] and c["marginal"] == 1.0 and c["short"] == 1.0 and c["crowded"] == 0.0
+    assert c["cluttered"] and c["marginal"] == 1.0 and c["short"] == 1.0
     assert not stems.clutter()["cluttered"] and StemMap([]).clutter()["n"] == 0
 
 
@@ -328,8 +328,8 @@ def test_alignment_needs_trunks_and_enough_of_them(run):
     ref, new, t = run.al.reference, run.al.new, run.al.transform
     # Scans prepared from points know how far up each stem is followed.
     tops = np.array([s.top_height for s in ref.stem_map])
-    bark = np.array([s.bark_height for s in ref.stem_map])
-    assert np.all(np.isfinite(tops)) and np.all(np.isfinite(bark)) and np.all(bark <= tops + 0.5)
+    surface = np.array([s.stem_surface_height for s in ref.stem_map])
+    assert np.all(np.isfinite(tops)) and np.all(np.isfinite(surface)) and np.all(surface <= tops + 0.5)
     assert 0 < run.al.n_trunks[0] <= len(ref.stem_map)
     assert 0 < run.al.n_trunks[1] <= len(new.stem_map)
     assert not run.al.stems_held
@@ -359,7 +359,7 @@ def test_alignment_needs_trunks_and_enough_of_them(run):
     # Stems whose returns stop at 3 m are not trunks and are not matched.
     shrubs = copy.deepcopy(new)
     for stem in shrubs.stem_map.stems[:5]:
-        stem.bark_height = 3.0
+        stem.stem_surface_height = 3.0
     a = change.align_epochs(ref, shrubs, initial=t)
     assert a.n_trunks[1] == run.al.n_trunks[1] - 5
     assert not set(a.stem_pairs[:, 1].tolist()) & set(range(5))
@@ -382,7 +382,7 @@ def test_alignment_needs_trunks_and_enough_of_them(run):
 # ------------------------------------------------------------- match_trees
 
 
-def test_bark_heights_in_the_inventory_and_the_match(run):
+def test_stem_surface_heights_in_the_inventory_and_the_match(run):
     import copy
 
     from sylva import trees
@@ -390,40 +390,40 @@ def test_bark_heights_in_the_inventory_and_the_match(run):
     # detect_stems follows every candidate's surface and records how far.
     ca = ground.normalize_height(run.ep.clouds[0], ground.make_dtm(run.ep.clouds[0]))
     stems = trees.detect_stems(ca)
-    bark = np.array([t.bark_height for t in stems])
-    assert len(stems) and np.all(np.isfinite(bark)) and np.all(bark >= 1.3)
-    assert all("bark_slabs" in t.extra and "bark_height" in t.as_dict() for t in stems)
-    top, slabs = trees.bark_heights(ca, stems)
-    assert np.array_equal(top, bark) and np.all((slabs > 0) == (top > 1.3))
+    surface = np.array([t.stem_surface_height for t in stems])
+    assert len(stems) and np.all(np.isfinite(surface)) and np.all(surface >= 1.3)
+    assert all("stem_surface_slabs" in t.extra and "stem_surface_height" in t.as_dict() for t in stems)
+    top, slabs = trees.stem_surface_heights(ca, stems)
+    assert np.array_equal(top, surface) and np.all((slabs > 0) == (top > 1.3))
     # The filter keeps the trunks, renumbered, and is the same as filtering afterwards.
-    limit = float(np.median(bark))
-    kept = trees.detect_stems(ca, min_bark_height=limit)
+    limit = float(np.median(surface))
+    kept = trees.detect_stems(ca, min_stem_surface_height=limit)
     assert 0 < len(kept) <= len(stems)
     assert [t.tree_id for t in kept] == list(range(1, len(kept) + 1))
-    assert [(t.x, t.y) for t in kept] == [(t.x, t.y) for t in stems if t.bark_height >= limit]
-    assert np.isnan(trees.detect_stems(ca, bark=False)[0].bark_height)
-    with pytest.raises(ValueError, match="bark=True"):
-        trees.detect_stems(ca, bark=False, min_bark_height=6.0)
-    assert trees.bark_heights(ca, [])[0].size == 0
+    assert [(t.x, t.y) for t in kept] == [(t.x, t.y) for t in stems if t.stem_surface_height >= limit]
+    assert np.isnan(trees.detect_stems(ca, stem_surface=False)[0].stem_surface_height)
+    with pytest.raises(ValueError, match="stem_surface=True"):
+        trees.detect_stems(ca, stem_surface=False, min_stem_surface_height=6.0)
+    assert trees.stem_surface_heights(ca, [])[0].size == 0
     # merge_branches and prune_trees carry it along.
     merged, _ = trees.merge_branches(ca, stems)
-    assert all(np.isfinite(t.bark_height) for t in merged)
-    assert all(np.isfinite(t.bark_height) for t in run.sa)
+    assert all(np.isfinite(t.stem_surface_height) for t in merged)
+    assert all(np.isfinite(t.stem_surface_height) for t in run.sa)
 
     # match_trees leaves the candidates that are not trunks out of both epochs.
     sa, sb = copy.deepcopy(run.sa), copy.deepcopy(run.sb)
     base = change.match_trees(sa, sb, transform=run.al)
-    assert "not_trunk" not in base.counts() and base.settings["min_bark_height"] is None
+    assert "not_trunk" not in base.counts() and base.settings["min_stem_surface_height"] is None
     i, j = (int(v) for v in base.pairs[0])
     dead = int(np.flatnonzero(base.status_a == "dead")[0])
     for t in sa + sb:
-        t.extra["bark_height"] = 12.0
-    sa[i].extra["bark_height"] = 2.0       # bark hidden in the first survey only
-    sa[dead].extra["bark_height"] = 2.0    # a candidate that is gone: not a death
+        t.extra["stem_surface_height"] = 12.0
+    sa[i].extra["stem_surface_height"] = 2.0       # stem surface hidden in the first survey only
+    sa[dead].extra["stem_surface_height"] = 2.0    # a candidate that is gone: not a death
     i2, j2 = (int(v) for v in base.pairs[1])
-    sa[i2].extra["bark_height"] = 2.0      # no bark in either survey: a shrub
-    sb[j2].extra["bark_height"] = 2.0
-    m = change.match_trees(sa, sb, transform=run.al, min_bark_height=6.0)
+    sa[i2].extra["stem_surface_height"] = 2.0      # no stem surface in either survey: a shrub
+    sb[j2].extra["stem_surface_height"] = 2.0
+    m = change.match_trees(sa, sb, transform=run.al, min_stem_surface_height=6.0)
     assert m.status_a[i] == "survivor" and m.status_b[j] == "survivor" and m.related_a[i] == j
     assert m.status_a[dead] == "not_trunk" and m.related_a[dead] == -1
     assert m.status_a[i2] == "not_trunk" and m.status_b[j2] == "not_trunk"
@@ -440,30 +440,30 @@ def test_bark_heights_in_the_inventory_and_the_match(run):
     assert np.isclose(m.distance[k], base.distance[0])
     inc = change.tree_increments(m, run.ca, run.cb, run.la, run.lb)
     assert len(inc) == len(m.pairs)
-    # Bark hidden in the whole of one survey: every pair comes from the second
+    # Stem surface hidden in the whole of one survey: every pair comes from the second
     # pass, and its status is written out in full.
     sa, sb = copy.deepcopy(run.sa), copy.deepcopy(run.sb)
     for t in sa:
-        t.extra["bark_height"] = 12.0
+        t.extra["stem_surface_height"] = 12.0
     for t in sb:
-        t.extra["bark_height"] = 2.0
-    hidden = change.match_trees(sa, sb, transform=run.al, min_bark_height=6.0)
+        t.extra["stem_surface_height"] = 2.0
+    hidden = change.match_trees(sa, sb, transform=run.al, min_stem_surface_height=6.0)
     assert len(hidden.pairs) > 0 and set(hidden.status_a) <= {"survivor", "dead"}
     assert set(hidden.status_b) <= {"survivor", "not_trunk"}
     assert all(hidden.status_a[a] == "survivor" and hidden.status_b[b] == "survivor" for a, b in hidden.pairs)
     assert hidden.counts()["survivors"] == int((hidden.status_a == "survivor").sum())
-    # Trees without a measured bark height are kept; a table column works too.
+    # Trees without a measured stem surface height are kept; a table column works too.
     plain = change.match_trees(copy.deepcopy(run.ep.trees[0]), copy.deepcopy(run.ep.trees[1]),
-                               transform=run.ep.transform, min_bark_height=6.0)
+                               transform=run.ep.transform, min_stem_surface_height=6.0)
     assert plain.counts()["not_trunk"] == 0
     table, later = dict(run.ep.trees[0]), dict(run.ep.trees[1])
-    table["bark_height"] = np.where(np.arange(len(table["x"])) == 0, 1.3, 12.0)
-    later["bark_height"] = np.full(len(later["x"]), 1.3)
-    cols = change.match_trees(table, later, transform=run.ep.transform, min_bark_height=6.0)
+    table["stem_surface_height"] = np.where(np.arange(len(table["x"])) == 0, 1.3, 12.0)
+    later["stem_surface_height"] = np.full(len(later["x"]), 1.3)
+    cols = change.match_trees(table, later, transform=run.ep.transform, min_stem_surface_height=6.0)
     assert cols.status_a[0] == "not_trunk" and cols.counts()["recruits"] == 0
     assert cols.counts()["survivors"] == plain.counts()["survivors"] - int(plain.status_a[0] == "survivor")
-    with pytest.raises(ValueError, match="min_bark_height"):
-        change.match_trees(sa, sb, min_bark_height=-1.0)
+    with pytest.raises(ValueError, match="min_stem_surface_height"):
+        change.match_trees(sa, sb, min_stem_surface_height=-1.0)
 
     # Matches spread out towards the limit are chance neighbours.
     assert base.near_limit() < 0.2

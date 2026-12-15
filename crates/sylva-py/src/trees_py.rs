@@ -70,11 +70,11 @@ fn count_ridges(persistence: PyReadonlyArray1<f64>, level: f64, dip: f64) -> PyR
 }
 
 #[pyfunction]
-#[pyo3(signature = (xyz, heights, base_xy=None, max_radius=4.0, slice_height=0.1, max_height=6.0, low=1.0, bins=36, max_circle_fit=0.55, min_ridges=2, bark_only=true, voxel=0.02))]
-fn detect_buttress<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReadonlyArray1<f64>, base_xy: Option<(f64, f64)>, max_radius: f64, slice_height: f64, max_height: f64, low: f64, bins: usize, max_circle_fit: f64, min_ridges: usize, bark_only: bool, voxel: f64) -> PyResult<Bound<'py, PyDict>> {
+#[pyo3(signature = (xyz, heights, base_xy=None, max_radius=4.0, slice_height=0.1, max_height=6.0, low=1.0, bins=36, max_circle_fit=0.55, min_ridges=2, surface_only=true, voxel=0.02))]
+fn detect_buttress<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReadonlyArray1<f64>, base_xy: Option<(f64, f64)>, max_radius: f64, slice_height: f64, max_height: f64, low: f64, bins: usize, max_circle_fit: f64, min_ridges: usize, surface_only: bool, voxel: f64) -> PyResult<Bound<'py, PyDict>> {
     let p = xyz_from_py(xyz)?;
     let h = heights.as_array().to_vec();
-    let params = bd::ButtressParams { max_radius, slice_height, max_height, low, bins, max_circle_fit, min_ridges, bark_only, voxel };
+    let params = bd::ButtressParams { max_radius, slice_height, max_height, low, bins, max_circle_fit, min_ridges, surface_only, voxel };
     let b = py.detach(|| bd::detect_buttress(&p, &h, base_xy.map(|(x, y)| [x, y]), &params)).map_err(err)?;
     let d = PyDict::new(py);
     d.set_item("buttressed", b.buttressed)?;

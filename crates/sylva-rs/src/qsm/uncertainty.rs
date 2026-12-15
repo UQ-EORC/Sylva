@@ -23,7 +23,7 @@
 //! radii over repeated fits is taken.
 //!
 //! These describe precision under the beam model alone. Registration error,
-//! bark roughness, wind and occlusion are not in them.
+//! surface roughness, wind and occlusion are not in them.
 
 use rayon::prelude::*;
 

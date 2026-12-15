@@ -671,7 +671,8 @@ def detect_stems(catalog: Catalog, height_attr: str = "height", buffer: float = 
     points around it: with a buffer wider than the clusters and circles of
     the stems at a tile edge (``max_cluster_extent``, 2 m, is enough), the
     stems are those ``trees.detect_stems(cat.read(), cluster_seeds=True,
-    **params)`` finds, with the same ids.
+    stem_surface=False, **params)`` finds, with the same ids (stem surface heights are not
+    recorded over tiles).
 
     Parameters
     ----------

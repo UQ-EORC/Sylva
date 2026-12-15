@@ -432,6 +432,9 @@ def expression(cloud: PointCloud, expr: str) -> np.ndarray:
         ``&`` and ``|`` bind more loosely than comparisons, so no
         parentheses are needed around them (unlike NumPy). The expression is
         parsed and evaluated by the Rust core; it is never run as Python.
+        Parentheses, ``not`` and signs may be nested 200 deep, and 500
+        operators may be chained one after another; for a long list of
+        values use ``in (...)``, which has no such limit.
 
     Returns
     -------

@@ -56,7 +56,19 @@ stems[0]                                   # Tree(tree_id=1, x=..., y=..., dbh=.
 5. DBH is read from a linear taper at 1.3 m.
 
 Detection favours recall. The candidates include low branches, shrubs and
-duplicates, and the next steps remove them. Settings that matter:
+duplicates, and the next steps remove them.
+
+Each candidate also gets a stem surface height: `trees.stem_surface_heights` climbs from
+1.3 m in 0.5 m slabs and looks in each for a circle of about the stem's
+radius, empty inside, where the stem is expected. A trunk is followed to
+the crown; a circle fitted through a shrub is not followed at all. The
+result is `Tree.stem_surface_height` (m above the ground; with `stem_surface_slabs` in
+`Tree.extra`). `detect_stems(cloud, min_stem_surface_height=6.0)` keeps only the
+candidates followed that far, and `stem_surface=False` skips the step.
+`change.match_trees` takes the same limit, so that candidates which are not
+trunks count as neither deaths nor recruits.
+
+Settings that matter:
 
 | Setting | Default | Change when |
 |---|---|---|
@@ -148,7 +160,7 @@ the edges carry.
   (`bend_power=2, bend_floor=0.3`: a turn costs at most 11 times) divides
   crowns better; on simulated plots scanned from five positions it costs a
   little. Numbers in *Benchmarks > Tree detection*.
-- **Seeds.** Each stem is seeded along its whole bark shell, from the
+- **Seeds.** Each stem is seeded along its whole surface shell, from the
   ground to half a metre above `seed_height`, so the trunk belongs to its
   tree at no cost instead of being grown into from breast height against
   the bend cost.
