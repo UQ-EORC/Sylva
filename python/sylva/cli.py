@@ -191,7 +191,8 @@ def _cmd_trees(args):
     # The header does not depend on the trees found: a plot with none still
     # gets its columns, and a first tree without crown metrics does not
     # drop them for the rest.
-    fields = list(trees.Tree(0, 0.0, 0.0).as_dict()) + list(_CROWN_COLUMNS)
+    fields = (list(trees.Tree(0, 0.0, 0.0).as_dict()) + ["bark_height", "bark_slabs"]
+              + list(_CROWN_COLUMNS))
     for r in rows:
         fields += [k for k in r if k not in fields]
     to_file = args.output != "-"

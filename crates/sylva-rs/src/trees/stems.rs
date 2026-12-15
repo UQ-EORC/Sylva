@@ -973,6 +973,147 @@ pub fn detect_stems_full(points: &[Point], heights: &[f64], p: &StemParams) -> V
     out
 }
 
+/// Settings of [`stem_bark_heights`].
+#[derive(Debug, Clone)]
+pub struct BarkParams {
+    /// Vertical spacing of the slabs (m), from the reference height upwards.
+    pub step: f64,
+    /// Thickness of each slab (m).
+    pub thickness: f64,
+    /// Height above ground (m) at which following stops.
+    pub max_height: f64,
+    /// Slabs in a row that may show no stem surface (a branch whorl, an
+    /// occluded stretch) before the stem is taken to have ended.
+    pub max_misses: usize,
+    /// Farthest a slab's circle may lie from where the stem is expected (m).
+    pub centre_tolerance: f64,
+    /// Smallest and largest radius of a slab's circle, as shares of the
+    /// radius last seen: a stem tapers, and does not double.
+    pub radius_ratio: (f64, f64),
+    /// Largest share of the points at a slab's circle that may lie inside it
+    /// ([`CircleFit::interior`]): a laser does not see into a stem.
+    pub max_interior: f64,
+    /// Least share of the circumference a slab's circle must show.
+    pub min_coverage: f64,
+    /// Points farther than this from the expected stem surface are not looked at (m).
+    pub reach: f64,
+    /// Lateral drift (m per m of height) allowed for when the points near a stem are gathered.
+    pub max_drift: f64,
+}
+
+impl Default for BarkParams {
+    fn default() -> Self {
+        BarkParams { step: 0.5, thickness: 0.3, max_height: 12.0, max_misses: 2, centre_tolerance: 0.15, radius_ratio: (0.5, 1.3), max_interior: 0.3, min_coverage: 0.2, reach: 0.4, max_drift: 0.15 }
+    }
+}
+
+/// How far up each stem its surface is followed.
+///
+/// A stem is a `[x, y, radius, slope_x, slope_y, reference_height]`: its
+/// axis at the reference height (m above ground), its radius there and the
+/// lateral run of its axis per metre of height. From the reference height
+/// upwards, every `step`, the points of a slab around the expected axis are
+/// clustered and fitted with circles exactly as a layer of
+/// [`detect_stems_full`] is; the slab shows the stem's surface when one of
+/// them lies within `centre_tolerance` of the expected centre, has a radius
+/// within `radius_ratio` of the last one seen, is seen over `min_coverage`
+/// of its circumference and is empty inside (`max_interior`). The stem is
+/// then expected where that circle is, moving on as the last two circles
+/// lean. After more than `max_misses` slabs in a row without one, it has
+/// ended.
+///
+/// A trunk is followed until its crown hides it. A circle that the detector
+/// chained through a shrub, a clump of foliage or low branches finds no bark
+/// above them, and often none in its own slabs: the points there lie all the
+/// way across it. Returns `(height, slabs)` per stem: the top of the highest
+/// slab that showed its surface (m above ground; the reference height when
+/// none did) and how many did.
+pub fn stem_bark_heights(points: &[Point], heights: &[f64], stems: &[[f64; 6]], p: &StemParams, b: &BarkParams) -> Vec<(f64, usize)> {
+    if stems.is_empty() {
+        return Vec::new();
+    }
+    let half = 0.5 * b.thickness;
+    let lowest = stems.iter().map(|s| s[5]).fold(f64::INFINITY, f64::min) - half;
+    let gather = |s: &[f64; 6]| s[2] * b.radius_ratio.1 + b.reach + b.centre_tolerance + b.max_drift * (b.max_height - s[5]).max(0.0);
+    // Only the points near some stem are indexed: stems on a 2-D grid of
+    // cells as wide as the widest reach, each point tested against the cells around it.
+    let widest = stems.iter().map(&gather).fold(0.0_f64, f64::max).max(0.5);
+    let cell = |v: f64| (v / widest).floor() as i64;
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (k, s) in stems.iter().enumerate() {
+        grid.entry((cell(s[0]), cell(s[1]))).or_default().push(k);
+    }
+    let reach2: Vec<f64> = stems.iter().map(|s| gather(s).powi(2)).collect();
+    let near: Vec<usize> = (0..points.len())
+        .into_par_iter()
+        .filter(|&i| {
+            let (h, q) = (heights[i], &points[i]);
+            if !(h >= lowest && h <= b.max_height + half) {
+                return false;
+            }
+            let (ci, cj) = (cell(q[0]), cell(q[1]));
+            (ci - 1..=ci + 1).any(|a| (cj - 1..=cj + 1).any(|c| grid.get(&(a, c)).is_some_and(|ks| ks.iter().any(|&k| (q[0] - stems[k][0]).powi(2) + (q[1] - stems[k][1]).powi(2) <= reach2[k]))))
+        })
+        .collect();
+    let flat: Vec<Point> = near.iter().map(|&i| [points[i][0], points[i][1], 0.0]).collect();
+    let near_h: Vec<f64> = near.iter().map(|&i| heights[i]).collect();
+    if flat.is_empty() {
+        return stems.iter().map(|s| (s[5], 0)).collect();
+    }
+    let kd = crate::util::spatial::KdTree::new(&flat);
+    // Each slab is fitted as a layer of the detector is, the interior of its circles counted.
+    let layer = StemParams { max_interior: b.max_interior.min(0.999), cluster_seeds: false, ..p.clone() };
+    stems
+        .par_iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let own: Vec<usize> = kd.within(&[s[0], s[1], 0.0], gather(s)).into_iter().map(|(i, _)| i).collect();
+            let mut rng = Rng::new(splitmix(p.seed ^ k as u64));
+            let clamp = |v: f64| v.clamp(-b.max_drift, b.max_drift);
+            let (mut cx, mut cy, mut radius, mut at) = (s[0], s[1], s[2], s[5]);
+            let (mut sx, mut sy) = (clamp(s[3]), clamp(s[4]));
+            let (mut top, mut seen, mut misses) = (s[5], 0usize, 0usize);
+            let mut h = s[5];
+            while h <= b.max_height + 1e-9 {
+                let (ex, ey) = (cx + sx * (h - at), cy + sy * (h - at));
+                let limit = radius * b.radius_ratio.1 + b.reach;
+                let xy: Vec<[f64; 2]> = own
+                    .iter()
+                    .filter(|&&i| (near_h[i] - h).abs() <= half && (flat[i][0] - ex).hypot(flat[i][1] - ey) <= limit)
+                    .map(|&i| [flat[i][0], flat[i][1]])
+                    .collect();
+                let all = LayerGrid::new(xy.iter().copied());
+                let tolerance = b.centre_tolerance * (1.0 + misses as f64);
+                let found = fit_layer(&xy, Some(&all), h, &layer, &mut rng)
+                    .into_iter()
+                    .filter(|c| c.radius >= radius * b.radius_ratio.0 && c.radius <= radius * b.radius_ratio.1 && c.coverage >= b.min_coverage && c.interior <= b.max_interior)
+                    .map(|c| ((c.x - ex).hypot(c.y - ey), c))
+                    .filter(|(d, _)| *d <= tolerance)
+                    .min_by(|a, c| a.0.total_cmp(&c.0));
+                match found {
+                    Some((_, c)) => {
+                        if seen > 0 && h > at {
+                            (sx, sy) = (clamp((c.x - cx) / (h - at)), clamp((c.y - cy) / (h - at)));
+                        }
+                        (cx, cy, at) = (c.x, c.y, h);
+                        // The radius last seen, never more than the stem had to begin with.
+                        radius = c.radius.min(s[2] * b.radius_ratio.1);
+                        (top, seen, misses) = (h + half, seen + 1, 0);
+                    }
+                    None => {
+                        misses += 1;
+                        if misses > b.max_misses {
+                            break;
+                        }
+                    }
+                }
+                h += b.step;
+            }
+            (top, seen)
+        })
+        .collect()
+}
+
 /// Bark-point support of each candidate's stem below the search band.
 ///
 /// For every tree and every slab centre in `slab_heights` (m above ground),
@@ -1022,6 +1163,57 @@ pub fn stem_root_support(points: &[Point], heights: &[f64], trees: &[Tree], p: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bark_is_followed_up_a_trunk_and_not_up_a_shrub() {
+        let mut rng = Rng::new(3);
+        let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        let mut pts: Vec<Point> = Vec::new();
+        // A trunk leaning 5 degrees, tapering from 15 to 9 cm radius over 11 m, seen all round.
+        let lean = 5.0_f64.to_radians().tan();
+        let mut z = 0.0;
+        while z < 11.0 {
+            let r = 0.15 - 0.06 * z / 11.0;
+            for k in 0..60 {
+                let a = std::f64::consts::TAU * (k as f64 + unit()) / 60.0;
+                pts.push([lean * z + r * a.cos() + 0.002 * (unit() - 0.5), r * a.sin(), z]);
+            }
+            z += 0.02;
+        }
+        // A shrub: a ball of scattered returns from 0.8 to 2.6 m, and a canopy far above it.
+        for _ in 0..12000 {
+            let (a, r) = (std::f64::consts::TAU * unit(), 0.35 * unit().sqrt());
+            pts.push([6.0 + r * a.cos(), r * a.sin(), 0.8 + 1.8 * unit()]);
+        }
+        for _ in 0..8000 {
+            pts.push([6.0 + 3.0 * (unit() - 0.5), 3.0 * (unit() - 0.5), 9.0 + 2.0 * unit()]);
+        }
+        // A trunk whose lower 3 m carry a sleeve of foliage as well.
+        let mut z = 0.0;
+        while z < 9.0 {
+            for k in 0..60 {
+                let a = std::f64::consts::TAU * (k as f64 + unit()) / 60.0;
+                pts.push([-6.0 + 0.2 * a.cos(), 0.2 * a.sin(), z]);
+            }
+            z += 0.02;
+        }
+        for _ in 0..3000 {
+            let (a, r) = (std::f64::consts::TAU * unit(), 0.25 + 0.5 * unit());
+            pts.push([-6.0 + r * a.cos(), r * a.sin(), 3.0 * unit()]);
+        }
+        let h: Vec<f64> = pts.iter().map(|q| q[2]).collect();
+        let stems = [[lean * 1.3, 0.0, 0.143, lean, 0.0, 1.3], [6.0, 0.0, 0.3, 0.0, 0.0, 1.3], [-6.0, 0.0, 0.2, 0.0, 0.0, 1.3], [20.0, 20.0, 0.2, 0.0, 0.0, 1.3]];
+        let out = stem_bark_heights(&pts, &h, &stems, &StemParams::coreg(), &BarkParams::default());
+        assert!(out[0].0 > 10.0 && out[0].1 >= 18, "the leaning trunk: {:?}", out[0]);
+        assert!(out[1].0 < 3.0 && out[1].1 <= 2, "the shrub: {:?}", out[1]);
+        assert!(out[2].0 > 8.0, "the trunk in foliage: {:?}", out[2]);
+        assert_eq!(out[3], (1.3, 0), "nothing there");
+        assert!(stem_bark_heights(&pts, &h, &[], &StemParams::coreg(), &BarkParams::default()).is_empty());
+        // The same whatever the number of threads and the order of the stems.
+        let swapped = [stems[2], stems[0]];
+        let again = stem_bark_heights(&pts, &h, &swapped, &StemParams::coreg(), &BarkParams::default());
+        assert!((again[1].0 - out[0].0).abs() <= 0.5 && (again[0].0 - out[2].0).abs() <= 0.5);
+    }
 
     /// Half-visible vertical cylinders, as one scan sees them, plus scattered clutter.
     fn plot() -> (Vec<Point>, Vec<f64>, Vec<(f64, f64, f64)>) {

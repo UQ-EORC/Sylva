@@ -56,7 +56,14 @@ from .als import (
     surface_change,
     tree_change,
 )
-from .epochs import EpochAlignment, Provenance, ProvenanceWarning, align_epochs, provenance
+from .epochs import (
+    EpochAlignment,
+    Provenance,
+    ProvenanceWarning,
+    StemMapWarning,
+    align_epochs,
+    provenance,
+)
 from .points import DoD, PointDistances, distances, dod
 from .qsm import PlotQSMChange, QSMChange, compare_plot_qsms, compare_qsms
 from .summary import Estimate, PlotSummary, plot_summary
@@ -65,7 +72,8 @@ from .voxels import OCCUPANCY_CLASSES, Occupancy, occupancy
 
 __all__ = [
     # epochs, trees and plot summary
-    "EpochAlignment", "align_epochs", "Provenance", "ProvenanceWarning", "provenance",
+    "EpochAlignment", "align_epochs", "StemMapWarning",
+    "Provenance", "ProvenanceWarning", "provenance",
     "TreeMatch", "match_trees", "TreeIncrements", "tree_increments",
     "Estimate", "PlotSummary", "plot_summary",
     # points, surfaces and voxels

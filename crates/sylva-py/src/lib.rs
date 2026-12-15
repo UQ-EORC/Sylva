@@ -1584,6 +1584,25 @@ fn stem_root_support<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: 
 }
 
 #[pyfunction]
+#[pyo3(signature = (xyz, heights, stems, step=0.5, thickness=0.3, max_height=12.0, max_misses=2, centre_tolerance=0.15, radius_ratio=(0.5, 1.3), max_interior=0.3, min_coverage=0.2, reach=0.4, max_drift=0.15, seed=0))]
+#[allow(clippy::too_many_arguments)]
+fn stem_bark_heights<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReadonlyArray1<f64>, stems: PyReadonlyArray2<f64>, step: f64, thickness: f64, max_height: f64, max_misses: usize, centre_tolerance: f64, radius_ratio: (f64, f64), max_interior: f64, min_coverage: f64, reach: f64, max_drift: f64, seed: u64) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
+    let p = xyz_from_py(xyz)?;
+    let h = heights.as_array().to_vec();
+    same_len("heights", h.len(), p.len())?;
+    let s = rows_from_py::<6>(&stems, "stems")?;
+    if !(step > 0.0 && thickness > 0.0 && reach > 0.0 && centre_tolerance > 0.0 && max_drift >= 0.0) || !(radius_ratio.0 > 0.0 && radius_ratio.1 >= radius_ratio.0) {
+        return Err(PyValueError::new_err("step, thickness, reach and centre_tolerance must be positive, max_drift >= 0 and radius_ratio an increasing pair of positive numbers"));
+    }
+    let params = sylva_rs::trees::stems::StemParams { seed, ..sylva_rs::trees::stems::StemParams::coreg() };
+    let b = sylva_rs::trees::stems::BarkParams { step, thickness, max_height, max_misses, centre_tolerance, radius_ratio, max_interior, min_coverage, reach, max_drift };
+    let out = py.detach(|| sylva_rs::trees::stems::stem_bark_heights(&p, &h, &s, &params, &b));
+    let top: Vec<f64> = out.iter().map(|v| v.0).collect();
+    let seen: Vec<i64> = out.iter().map(|v| v.1 as i64).collect();
+    Ok((PyArray1::from_vec(py, top), PyArray1::from_vec(py, seen)))
+}
+
+#[pyfunction]
 #[pyo3(signature = (xyz, heights, cx, cy, at_heights, slice_thickness=0.1, search_radius=0.75))]
 #[allow(clippy::too_many_arguments)]
 fn dbh_profile<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, heights: PyReadonlyArray1<f64>, cx: f64, cy: f64, at_heights: PyReadonlyArray1<f64>, slice_thickness: f64, search_radius: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
@@ -2188,6 +2207,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(segment_trees, m)?,
         wrap_pyfunction!(merge_branches, m)?,
         wrap_pyfunction!(stem_root_support, m)?,
+        wrap_pyfunction!(stem_bark_heights, m)?,
         wrap_pyfunction!(tree_heights, m)?,
         wrap_pyfunction!(crown_metrics, m)?,
         wrap_pyfunction!(crown_metrics_all, m)?,
