@@ -595,7 +595,9 @@ layer, and dragging then turns the head. *Export* writes the list as a CSV
 file. The positions are listed under the layer, where they are hidden or
 removed, and are saved with the project. If positions lie more than 100 m
 outside the points the message says so, since the two are then likely in
-different coordinates. Of a moving scanner 2000 evenly chosen positions are
+different coordinates. Origins of pulses within 2 cm are one position, and pulses of
+no length, which some ray clouds hold for points whose ray was lost, give
+none. Of a moving scanner 2000 evenly chosen positions are
 shown, without names above 200. A layer made from another by cropping or
 thinning does not carry its positions over.
 
