@@ -91,11 +91,21 @@ Files can also be opened from the File menu or dropped on the window.
   *Top*, from the south, east, north and west, an oblique *3D* view) and
   for orthographic projection; a scale bar, which in perspective holds at
   the pivot; and the name of the step that is running.
-- **Unsaved work**: a layer whose results are in no file (attributes
-  computed, labels edited, a coregistration) carries a `*` after its name.
-  Removing such a layer, or closing the window while one is open, asks
-  first. *File > Save layer as* (`Ctrl+S`) clears the mark, and so does
-  saving the [project](#projects), which holds every layer.
+- **Unsaved work**: a layer that holds anything in no file carries a `*`
+  after its name, and the pointer resting on the name lists what that is:
+  attributes computed or labels edited, the terrain model, the tree table
+  with its crown metrics, structure models, leaves, tree change, a
+  coregistration, charts and images. Removing such a layer, or closing the
+  window while one is open, asks first. Saving the [project](#projects)
+  writes all of it and clears the mark. *File > Save layer as* (`Ctrl+S`)
+  writes the points and their attributes only; each of the others is
+  written by its own export (for structure models the cylinders, not the
+  table or the meshes; for the tree table all of its rows, not those left
+  by a threshold; where a layer has several charts or images, the project
+  alone).
+- **The selected layer** stays selected when a step ends on another layer,
+  and so do the results shown. A new layer is selected when it is made,
+  unless another was chosen in the meantime.
 - **A running step** is named in the status bar and over the view, with
   the share done where the computation counts it. *Cancel* ends it at once
   as far as the interface goes: the step is reported cancelled and the steps
@@ -226,10 +236,11 @@ not carried over.
 |---|---|
 | Ground and heights | `classification` (2 for ground) and `height` attributes; a terrain model, which can be exported |
 | Detect stems | stems with their diameters, drawn in the view and listed in the table. A stem must be found in five slices (*Fewest slices*), where `trees.detect_stems` asks for three: shrubs and foliage seldom give that many, and a tree whose stem is occluded or cut by the edge of the cloud may not either, so lower it where trees are missed |
-| Stems by hand | a stem the detection missed is added from a point clicked on its surface with the *Point* tool (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh |
+| Stems by hand | a stem the detection missed is added from a point clicked on its surface with the *Point* tool (*Add a stem here*, under the point's attributes): a circle is fitted to the points within the distance given, at breast height where the layer has heights, else at the height of the point. A stem that is not a tree is deleted from the tree table (*Delete tree*): its points belong to no tree and its structure model goes. Segment the trees again after adding stems. *Undo* and *Redo* beside the table (`Ctrl+Z`, `Ctrl+Shift+Z`) take back and repeat these edits and the deletion of a single structure model, a deleted tree returning with its points and its model; detecting, segmenting or pruning the trees again starts the list afresh. Where one of these steps, or *Run all steps*, would discard stems or labels edited by hand, trees marked done, structure models, leaves or tree change, it lists them and asks first; a batch does not ask |
 | Segment trees | a `tree_id` attribute (0 for no tree) and the tree heights. *Understorey height* is 10 m here, where `trees.segment_trees` has it off: low vegetation away from every stem then keeps its own points instead of flowing into the nearest tree, which matters for the structure models; it can cost a small tree its crown, so set it to 0 where the tree list matters more |
 | Prune trees | the trees that are too low (3 m), too squat (a stem over 0.2 m across that is under ten diameters tall) or duplicates are removed by `trees.prune_trees`, which has the squat rule off unless `min_slenderness` is set (10 here); the rest are renumbered from 1 by decreasing diameter, and `tree_id` follows. Models and crown metrics made before are dropped, since the numbers change |
-| Run all steps | the four above, one after another |
+| Trees made anew | detecting or segmenting again clears the structure models, leaves, crown metrics, tree change and done marks of the trees before, as pruning does, and the message says which. Detecting leaves the `tree_id` of the points as it was, naming the trees before, until they are segmented again |
+| Run all steps | the ground, stem, segmentation and pruning steps, one after another |
 | Structure models (QSM) | a cylinder model of every segmented tree, or of the whole layer where it has no tree labels; drawn as meshes and listed with their volumes. Trees lower than *Lowest tree modelled* (4 m) are left out, since stems found in shrubs fit as short, very wide cylinders, and no cylinder is wider in radius than *Widest cylinder* (0.6) times the stem diameter |
 | Separate leaves and wood | a `wood` attribute (1 for wood), tree by tree |
 | Leaf angle distribution | a chart of leaf inclination with its mean, beta parameters and nearest de Wit type |

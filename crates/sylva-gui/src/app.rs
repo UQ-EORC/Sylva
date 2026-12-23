@@ -302,6 +302,8 @@ pub struct App {
     /// The last frame was drawn while moving.
     paced: bool,
     selected: Option<u64>,
+    /// The selection as it stood when the running steps were asked for: if it differs, the user moved on.
+    selected_before: Option<u64>,
     pick: Option<Pick>,
     /// The tools of the view: the one in hand and what it has under way.
     tools: tools::State,
@@ -430,6 +432,7 @@ impl App {
             moved: None,
             paced: false,
             selected: None,
+            selected_before: None,
             pick: None,
             tools: Default::default(),
             filters: Default::default(),
@@ -585,6 +588,11 @@ impl App {
 
     /// Add a stem by hand at a point picked on it.
     fn add_stem(&mut self, id: u64, point: [f64; 3]) {
+        if self.jobs.busy() {
+            // The step would put its own result over the stem.
+            self.note(false, "Wait for the running step to finish before adding a stem".into());
+            return;
+        }
         let Some(layer) = self.viewer.layer(id) else { return };
         match ops::stem_at(&layer.cloud, point, self.params.stem_search, layer.next_tree_id()) {
             Ok((tree, measured_at)) => {
@@ -766,6 +774,30 @@ impl App {
         self.selected.and_then(|id| self.viewer.layer(id))
     }
 
+    /// Run steps asked for in the panels, one after another. Steps that make
+    /// the trees anew ask first where that would discard work by hand or
+    /// results that take long to make.
+    fn request_steps(&mut self, id: u64, steps: Vec<Next>) {
+        let Some(layer) = self.viewer.layer(id) else { return };
+        let (stems, labels) = (steps.contains(&Next::Stems), steps.contains(&Next::Segment));
+        let lost = if stems || labels || steps.contains(&Next::Prune) { layer.lost_with_trees(stems, labels) } else { Vec::new() };
+        if lost.is_empty() {
+            self.run_steps(id, steps);
+        } else {
+            self.confirm = Some(ux::Confirm::ReplaceTrees { layer: id, steps, lost });
+        }
+    }
+
+    fn run_steps(&mut self, id: u64, steps: Vec<Next>) {
+        let mut steps: std::collections::VecDeque<Next> = steps.into();
+        let Some(first) = steps.pop_front() else { return };
+        self.workflow.retain(|(l, _)| *l != id);
+        if !steps.is_empty() {
+            self.workflow.push((id, steps));
+        }
+        self.queue_step(id, first);
+    }
+
     /// Queue the workflow step `next` for a layer.
     fn queue_step(&mut self, id: u64, next: Next) {
         let Some(layer) = self.viewer.layer(id) else { return };
@@ -854,6 +886,10 @@ impl App {
         for line in lines {
             self.note(false, format!("  {line}"));
         }
+        // The layer selected when the steps under way were asked for.
+        if self.jobs.current().is_none() {
+            self.selected_before = self.selected;
+        }
         let wake = ctx.clone();
         while let Some(done) = self.jobs.poll({
             let wake = wake.clone();
@@ -894,11 +930,21 @@ impl App {
                     if let Outcome::ProjectSaved { path, .. } = &outcome {
                         self.project_saved(path);
                     }
+                    let known: Vec<u64> = self.viewer.layers.iter().map(|l| l.id).collect();
                     let (id, note) = self.viewer.apply(outcome);
+                    // A new layer is selected, unless another was chosen while it was being made.
+                    // A result for a layer that was there leaves the selection alone.
+                    if let Some(id) = id {
+                        let moved_on = self.selected.is_some() && self.selected != self.selected_before;
+                        if self.selected.is_none() || (!known.contains(&id) && !moved_on) {
+                            self.selected = Some(id);
+                            self.selected_before = self.selected;
+                        }
+                    }
                     if let Some(path) = id.filter(|_| from_file).and_then(|id| self.viewer.layer(id)).and_then(|l| l.path.clone()) {
                         crate::saved::remember(&mut self.recent, &path);
                     }
-                    if let (Some(tab), Some(id)) = (tab, id) {
+                    if let (Some(tab), Some(id)) = (tab, id.filter(|id| self.selected == Some(*id))) {
                         self.tab = self.pinned_tab.unwrap_or(tab);
                         self.chart = self.viewer.layer(id).map_or(0, |l| l.charts.len().saturating_sub(1));
                     }
@@ -906,7 +952,6 @@ impl App {
                     self.batch_job_done(&done.name, Ok(&note));
                     self.record_step(&done.name, secs, true, false, note);
                     if let Some(id) = id {
-                        self.selected = Some(id);
                         if new_layer {
                             if let Some((lo, hi)) = self.viewer.layer(id).and_then(|l| l.bounds) {
                                 self.params.crop_centre = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
@@ -1151,9 +1196,9 @@ impl App {
         for layer in &mut self.viewer.layers {
             ui.horizontal(|ui| {
                 touched |= ui.checkbox(&mut layer.visible, "").changed();
-                let label = format!("{}{}  ({})", layer.name, if layer.unsaved { " *" } else { "" }, count(layer.cloud.len()));
+                let label = format!("{}{}  ({})", layer.name, if layer.holds_unsaved() { " *" } else { "" }, count(layer.cloud.len()));
                 let saved = layer.path.as_ref().map_or("not saved".to_string(), |p| p.display().to_string());
-                let tip = format!("{saved}{}\nDouble-click to fit the view to this layer", if layer.unsaved { "\n* holds results that were not saved (Ctrl+S)" } else { "" });
+                let tip = format!("{saved}{}\nDouble-click to fit the view to this layer", if layer.holds_unsaved() { format!("\n* in no file yet, unless the project is saved:\n{}", layer.unsaved_work().iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")) } else { String::new() });
                 let r = ui.selectable_label(self.selected == Some(layer.id), label).on_hover_text(tip);
                 if r.clicked() {
                     self.selected = Some(layer.id);
@@ -1411,7 +1456,8 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.add_enabled(idle && has_dtm, egui::Button::new("Export terrain model…")).clicked() {
                     if let (Some(dtm), Some(path)) = (self.viewer.layer(id).and_then(|l| l.dtm.clone()), raster_dialog("dtm.tif")) {
-                        jobs.push("Exporting terrain model", move || ops::export_dtm(&dtm, &path));
+                        let mark = self.viewer.layer(id).and_then(|l| l.marked(Product::Terrain));
+                        jobs.push("Exporting terrain model", move || ops::exported(ops::export_dtm(&dtm, &path), id, Product::Terrain, mark));
                     }
                 }
                 if ui.add_enabled(idle && has_height, egui::Button::new("Export canopy height…")).clicked() {
@@ -1546,11 +1592,9 @@ impl App {
         });
 
         if whole {
-            self.workflow.retain(|(l, _)| *l != id);
-            self.workflow.push((id, [Next::Stems, Next::Segment, Next::Prune].into()));
-            self.queue_step(id, Next::Ground);
+            self.request_steps(id, vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune]);
         } else if let Some(next) = step {
-            self.queue_step(id, next);
+            self.request_steps(id, vec![next]);
         }
         if crop_now {
             self.apply_crop();
@@ -1761,7 +1805,9 @@ impl App {
                 // In the order of the layer, whatever the table is sorted by.
                 let (mut trees, crowns) = self.viewer.layer(id).map(|l| (l.trees.clone(), l.crowns.clone())).unwrap_or_default();
                 trees.retain(|t| filter.keeps(&tree_values(t, crowns.get(&t.tree_id))));
-                self.jobs.push("Exporting trees", move || ops::export_trees(&trees, &crowns, &path));
+                // A table of some of the trees does not hold them all.
+                let mark = self.viewer.layer(id).and_then(|l| l.marked(Product::Stems)).filter(|_| !filter.is_set());
+                self.jobs.push("Exporting trees", move || ops::exported(ops::export_trees(&trees, &crowns, &path), id, Product::Stems, mark));
             }
         }
     }
@@ -2458,7 +2504,10 @@ mod tests {
             }
         }
         assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
-        let layer = app.selected_layer().expect("the plot is selected");
+        // The pulses were opened last, and the steps that ended on the plot since did not take the selection back.
+        assert!(app.selected_layer().is_some_and(|l| l.name != "synthetic plot"));
+        app.selected = app.viewer.layers.iter().find(|l| l.name == "synthetic plot").map(|l| l.id);
+        let layer = app.selected_layer().expect("the plot is there");
         let measured = layer.trees.iter().filter(|t| t.height.is_finite() && t.height > 8.0).count();
         assert!(measured >= 12, "{measured} of {} trees have a height", layer.trees.len());
         assert_eq!(layer.style.source, Source::Attr("wood".into()), "coloured by the last attribute written");
@@ -2709,9 +2758,15 @@ mod tests {
         app.delete_tree(id, gone.tree_id);
         assert_eq!(app.viewer.layer(id).unwrap().stem_edits(), (true, false));
         app.add_stem(id, on_surface);
-        let trees = app.viewer.layer(id).unwrap().trees.clone();
-        app.viewer.apply(Outcome::Update { layer: id, attrs: Vec::new(), colour_by: None, trees: Some(trees), dtm: None, note: String::new() });
-        assert_eq!(app.viewer.layer(id).unwrap().stem_edits(), (false, false));
+        let l = app.viewer.layer(id).unwrap();
+        let (trees, qsm, leaves, crowns, epochs) = (l.trees.clone(), l.qsm.clone(), l.leaves.clone(), l.crowns.clone(), l.epochs.clone());
+        let (_, said) = app.viewer.apply(Outcome::Update { layer: id, attrs: Vec::new(), colour_by: None, trees: Some(trees), dtm: None, note: String::new() });
+        let l = app.viewer.layer_mut(id).unwrap();
+        assert_eq!(l.stem_edits(), (false, false));
+        // What was computed for the old trees goes with them; the checks below take it up again.
+        assert!(l.qsm.is_none() && l.leaves.is_none() && l.crowns.is_empty() && l.epochs.is_none(), "{said}");
+        assert!(["structure models", "leaves", "crown metrics", "tree change"].iter().all(|w| said.contains(w)), "{said}");
+        (l.qsm, l.leaves, l.crowns, l.epochs, l.qsm_stale, l.leaves_stale) = (qsm, leaves, crowns, epochs, true, true);
         // Where there is no stem, none is added.
         let (lo, hi) = app.viewer.layer(id).unwrap().bounds.unwrap();
         app.add_stem(id, [lo[0] - 50.0, lo[1] - 50.0, hi[2]]);
@@ -2885,7 +2940,17 @@ mod tests {
         let cloud = app.viewer.layer(id).unwrap().cloud.clone();
         app.viewer.apply(ops::save(id, &cloud, &path).unwrap());
         std::fs::remove_file(&path).unwrap();
-        assert!(!app.unsaved_layers().contains(&"synthetic plot".to_string()) && app.viewer.layer(id).unwrap().path.as_deref() == Some(path.as_path()));
+        // The points are in the file now, the tree table and the rest are not.
+        let l = app.viewer.layer(id).unwrap();
+        assert!(!l.unsaved && l.holds_unsaved() && l.path.as_deref() == Some(path.as_path()));
+        assert!(l.unsaved_work().iter().any(|w| w.contains("tree table")) && !l.unsaved_work().iter().any(|w| w.contains("attributes")));
+        app.ask_remove_layer(id);
+        assert_eq!(app.confirm.take(), Some(ux::Confirm::RemoveLayer(id)));
+        // A project holds all of it.
+        let l = app.viewer.layer_mut(id).unwrap();
+        l.begin_save();
+        l.end_save();
+        assert!(!app.unsaved_layers().contains(&"synthetic plot".to_string()));
         app.ask_remove_layer(id);
         assert!(app.viewer.layer(id).is_none() && app.confirm.is_none(), "a saved layer goes without a question");
         // What the next run takes up: the display settings and the files opened.
@@ -2921,6 +2986,168 @@ mod tests {
         app.alert = None;
         app.log.pop();
         assert!(app.editing.is_none());
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+    }
+
+    /// The synthetic plot with its trees detected and segmented.
+    fn segmented_plot() -> Option<(App, egui::Context, u64)> {
+        let (mut app, ctx) = headless_app()?;
+        app.jobs.push("Synthetic plot", ops::synthetic_plot);
+        settle(&mut app, &ctx);
+        let id = app.selected.expect("the plot is selected");
+        app.run_steps(id, vec![Next::Ground, Next::Stems, Next::Segment]);
+        settle(&mut app, &ctx);
+        Some((app, ctx, id))
+    }
+
+    #[test]
+    fn finding_the_trees_anew_clears_what_was_computed_for_the_old_ones() {
+        let Some((mut app, ctx, id)) = segmented_plot() else { return };
+        for (again, clears) in [(Next::Stems, true), (Next::Segment, true), (Next::Ground, false)] {
+            app.run_steps(id, vec![Next::Segment, Next::Crowns]);
+            settle(&mut app, &ctx);
+            let l = app.viewer.layer_mut(id).unwrap();
+            assert!(!l.crowns.is_empty());
+            l.reviewed.insert(l.trees[0].tree_id as i32);
+            app.run_steps(id, vec![again]);
+            settle(&mut app, &ctx);
+            let l = app.viewer.layer(id).unwrap();
+            assert_eq!((l.crowns.is_empty(), l.reviewed.is_empty()), (clears, clears), "after {again:?}");
+            let said = &app.log.last().unwrap().1;
+            assert_eq!(said.contains("Cleared") && said.contains("crown metrics") && said.contains("review marks"), clears, "{said}");
+            // Stems found anew leave the labels of the points as they were, and say so.
+            assert_eq!(said.contains("still name the trees before"), again == Next::Stems, "{said}");
+        }
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+    }
+
+    #[test]
+    fn products_are_unsaved_work_until_a_file_holds_them() {
+        let Some((mut app, ctx, id)) = segmented_plot() else { return };
+        let saved = |app: &mut App| {
+            let l = app.viewer.layer_mut(id).unwrap();
+            l.unsaved = false;
+            l.begin_save();
+            l.end_save();
+            assert!(!l.holds_unsaved(), "{:?}", l.unsaved_work());
+        };
+        // Crown metrics touch no attribute of the points, and are work all the same.
+        saved(&mut app);
+        app.run_steps(id, vec![Next::Crowns]);
+        settle(&mut app, &ctx);
+        let l = app.viewer.layer(id).unwrap();
+        assert!(!l.unsaved && l.unsaved_work() == ["the tree table (Export CSV)"], "{:?}", l.unsaved_work());
+        app.ask_remove_layer(id);
+        assert_eq!(app.confirm.take(), Some(ux::Confirm::RemoveLayer(id)));
+
+        // Saving the points does not save them; a file of them does, unless they changed while it was written.
+        let dir = std::env::temp_dir().join(format!("sylva_gui_marks_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cloud, trees, crowns, mark) = {
+            let l = app.viewer.layer(id).unwrap();
+            (l.cloud.clone(), l.trees.clone(), l.crowns.clone(), l.marked(Product::Stems))
+        };
+        app.viewer.apply(ops::save(id, &cloud, &dir.join("plot.laz")).unwrap());
+        assert!(app.viewer.layer(id).unwrap().holds_unsaved());
+        let export = || ops::exported(ops::export_trees(&trees, &crowns, &dir.join("trees.csv")), id, Product::Stems, mark).unwrap();
+        let first = trees[0].tree_id;
+        app.delete_tree(id, first);
+        app.viewer.apply(export());
+        assert!(app.viewer.layer(id).unwrap().unsaved_work().iter().any(|w| w.contains("tree table")), "the table written still had the tree");
+        saved(&mut app);
+        app.viewer.layer_mut(id).unwrap().mark(Product::Stems);
+        let mark = app.viewer.layer(id).unwrap().marked(Product::Stems);
+        app.viewer.apply(ops::exported(ops::export_trees(&trees, &crowns, &dir.join("trees.csv")), id, Product::Stems, mark).unwrap());
+        assert!(!app.viewer.layer(id).unwrap().holds_unsaved());
+
+        // The points changed while they were being written: the file is behind them.
+        let written = ops::save(id, &cloud, &dir.join("plot.laz")).unwrap();
+        app.viewer.layer_mut(id).unwrap().labels_mut()[0] = 0;
+        app.viewer.layer_mut(id).unwrap().unsaved = true;
+        app.viewer.apply(written);
+        assert!(app.viewer.layer(id).unwrap().unsaved);
+
+        // A product removed while a project is saved is not in it, and is unsaved once it is put back.
+        saved(&mut app);
+        app.viewer.layer_mut(id).unwrap().mark(Product::Terrain);
+        app.viewer.layer_mut(id).unwrap().remove_product(Product::Terrain).expect("the plot has a terrain model");
+        saved(&mut app);
+        app.viewer.layer_mut(id).unwrap().undo_stem();
+        assert!(app.viewer.layer(id).unwrap().holds_unsaved());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn steps_that_replace_work_by_hand_ask_first() {
+        let Some((mut app, ctx, id)) = segmented_plot() else { return };
+        // Nothing by hand: no question.
+        app.request_steps(id, vec![Next::Stems, Next::Segment]);
+        assert!(app.confirm.is_none() && app.busy());
+        settle(&mut app, &ctx);
+        let n = app.viewer.layer(id).unwrap().trees.len();
+        let first = app.viewer.layer(id).unwrap().trees[0].tree_id;
+        app.delete_tree(id, first);
+        // Steps that leave the trees alone run as they did.
+        app.request_steps(id, vec![Next::Crowns]);
+        assert!(app.confirm.is_none());
+        settle(&mut app, &ctx);
+        app.request_steps(id, vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune]);
+        assert!(!app.busy(), "nothing runs until the question is answered");
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui));
+        assert_eq!(app.viewer.layer(id).unwrap().trees.len(), n - 1);
+        let Some(ux::Confirm::ReplaceTrees { layer, steps, lost }) = app.confirm.take() else { panic!("no question was asked") };
+        assert!(lost.iter().any(|l| l.contains("stems added and deleted by hand")), "{lost:?}");
+        // The question is still asked after the edits can no longer be undone singly, and of a project opened again.
+        app.viewer.layer_mut(id).unwrap().forget_stem_edits();
+        let state = crate::project::LayerState::of(app.viewer.layer(id).unwrap());
+        assert!(state.stems_by_hand && !state.labels_by_hand);
+        app.request_steps(id, vec![Next::Stems]);
+        assert!(app.confirm.take().is_some());
+        // Answered with yes, the steps run, and there is nothing by hand left to ask about.
+        app.run_steps(layer, steps[..2].to_vec());
+        settle(&mut app, &ctx);
+        let l = app.viewer.layer(id).unwrap();
+        assert!(l.trees.len() == n && !l.stems_made_by_hand());
+
+        // Labels corrected in the editor are asked about before they are made anew.
+        app.run_steps(id, vec![Next::Segment]);
+        settle(&mut app, &ctx);
+        app.start_editing(id);
+        app.noise_selection();
+        app.finish_editing();
+        assert!(app.viewer.layer(id).unwrap().labels_by_hand);
+        app.request_steps(id, vec![Next::Segment]);
+        assert!(matches!(app.confirm.take(), Some(ux::Confirm::ReplaceTrees { lost, .. }) if lost.iter().any(|l| l.contains("labels corrected by hand"))));
+        app.run_steps(id, vec![Next::Segment]);
+        settle(&mut app, &ctx);
+        assert!(!app.viewer.layer(id).unwrap().labels_by_hand);
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+    }
+
+    #[test]
+    fn a_finished_step_leaves_the_selection_alone() {
+        let Some((mut app, ctx, first)) = segmented_plot() else { return };
+        app.jobs.push("Synthetic plot", ops::synthetic_plot);
+        settle(&mut app, &ctx);
+        let second = app.selected.unwrap();
+        assert_ne!(first, second, "a new layer is selected");
+        // A step on the first layer, the second selected: neither the selection nor the results shown move.
+        app.tab = Tab::Trees;
+        app.run_steps(first, vec![Next::Pad]);
+        settle(&mut app, &ctx);
+        assert!(!app.viewer.layer(first).unwrap().charts.is_empty());
+        assert!(app.selected == Some(second) && app.tab == Tab::Trees);
+        // On the layer that is selected the result is shown.
+        app.selected = Some(first);
+        app.run_steps(first, vec![Next::Pad]);
+        settle(&mut app, &ctx);
+        assert!(app.selected == Some(first) && app.tab == Tab::Charts);
+        // Another layer chosen while a new one is being made stays chosen.
+        app.jobs.push("Synthetic plot", ops::synthetic_plot);
+        app.poll_jobs(&ctx);
+        app.selected = Some(second);
+        settle(&mut app, &ctx);
+        assert!(app.viewer.layers.len() == 3 && app.selected == Some(second));
         assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
     }
 }

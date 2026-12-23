@@ -123,22 +123,9 @@ impl App {
         layer.trees = segedit::refresh_trees(&layer.cloud.xyz, heights.as_deref(), &labels, &layer.trees);
         layer.selected_tree = None;
         layer.overlay_stale = true;
-        let mut cleared = Vec::new();
-        if layer.qsm.take().is_some() {
-            layer.qsm_gpu.clear();
-            cleared.push("structure models");
-        }
-        if layer.leaves.take().is_some() {
-            layer.leaves_gpu.clear();
-            cleared.push("leaves");
-        }
-        if !layer.crowns.is_empty() {
-            layer.crowns.clear();
-            cleared.push("crown metrics");
-        }
-        if layer.epochs.take().is_some() {
-            cleared.push("tree change");
-        }
+        layer.labels_by_hand = true;
+        layer.mark(crate::layer::Product::Stems);
+        let cleared = layer.clear_tree_results();
         let stale = if layer.cloud.attr("wood").is_some() { " The 'wood' attribute was separated tree by tree and should be computed again." } else { "" };
         let noise = labels.iter().filter(|l| **l == NOISE).count();
         let noise = if noise > 0 { format!(" {noise} points are marked as noise (tree_id -1).") } else { String::new() };
