@@ -751,8 +751,9 @@ pub struct LayerState {
     pub voxels: Option<Arc<sylva_rs::voxel::RayVoxels>>,
     pub labels_by_hand: bool,
     pub stems_by_hand: bool,
+    pub labels_outdated: bool,
 }
-pack_fields!(LayerState { name, path, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels } new { labels_by_hand = false, stems_by_hand = false });
+pack_fields!(LayerState { name, path, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels } new { labels_by_hand = false, stems_by_hand = false, labels_outdated = false });
 
 impl LayerState {
     pub fn of(l: &Layer) -> LayerState {
@@ -781,12 +782,13 @@ impl LayerState {
             voxels: l.voxels.clone(),
             labels_by_hand: l.labels_by_hand,
             stems_by_hand: l.stems_made_by_hand(),
+            labels_outdated: l.labels_outdated,
         }
     }
 
     /// Give a layer made of this state's points the rest of what it held.
     pub fn restore(self, l: &mut Layer) {
-        let LayerState { name: _, path: _, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud: _, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels, labels_by_hand, stems_by_hand } = self;
+        let LayerState { name: _, path: _, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud: _, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels, labels_by_hand, stems_by_hand, labels_outdated } = self;
         l.visible = visible;
         l.style = style;
         l.check_source();
@@ -810,6 +812,7 @@ impl LayerState {
         l.voxels = voxels;
         l.labels_by_hand = labels_by_hand;
         l.stems_by_hand = stems_by_hand;
+        l.labels_outdated = labels_outdated;
         l.colours_stale = true;
         l.overlay_stale = true;
         // What the project holds is in a file.

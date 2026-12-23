@@ -201,6 +201,9 @@ pub enum StemEdit {
     Reremove(Product),
 }
 
+/// Why the steps that work tree by tree do not run on outdated labels.
+pub const OUTDATED_LABELS: &str = "the stems were detected again since the points were labelled, so that tree_id names other trees: segment the trees again first";
+
 impl StemEdit {
     /// A stem added or deleted, rather than a product removed.
     fn is_stem(&self) -> bool {
@@ -283,6 +286,9 @@ pub struct Layer {
     pub labels_by_hand: bool,
     /// Stems were added or deleted by hand, in edits that can no longer be undone singly.
     pub stems_by_hand: bool,
+    /// The stems were detected again after the points were labelled: `tree_id`
+    /// names the trees before, and says nothing of the trees in the list.
+    pub labels_outdated: bool,
     /// The spread of the values the layer is coloured by, with what it was
     /// taken from; dropped when the values change.
     histogram: Option<(Source, Option<Histogram>)>,
@@ -357,6 +363,7 @@ impl Layer {
             saving: Default::default(),
             labels_by_hand: false,
             stems_by_hand: false,
+            labels_outdated: false,
             histogram: None,
         };
         layer.style.source = layer.default_source();
@@ -849,7 +856,8 @@ impl Layer {
             self.selected_tree = None;
         }
         let mut points = Vec::new();
-        if self.cloud.attr("tree_id").is_some() {
+        // Outdated labels of this number belong to another tree.
+        if !self.labels_outdated && self.cloud.attr("tree_id").is_some() {
             for (i, label) in self.labels_mut().iter_mut().enumerate().filter(|(_, l)| **l as i64 == tree_id) {
                 *label = crate::segedit::UNASSIGNED;
                 points.push(i as u32);

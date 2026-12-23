@@ -198,10 +198,12 @@ impl Viewer {
                     }
                     if labelled {
                         l.labels_by_hand = false;
+                        l.labels_outdated = false;
                     } else {
                         l.stems_by_hand = false;
-                        if l.cloud.attr("tree_id").is_some() {
-                            note.push_str(". The labels of the points (tree_id) still name the trees before: segment the trees again");
+                        l.labels_outdated = l.cloud.attr("tree_id").is_some();
+                        if l.labels_outdated {
+                            note.push_str(". The labels of the points (tree_id) still name the trees before: segment the trees again before the steps that work tree by tree");
                         }
                     }
                     l.trees = trees;

@@ -256,6 +256,21 @@ enum Next {
     Understorey,
 }
 
+impl Next {
+    /// The name of a step that takes the trees one by one, joining the
+    /// labels of the points to the list of trees; None for the others.
+    fn by_tree(self) -> Option<&'static str> {
+        match self {
+            Next::Prune => Some("Pruning trees"),
+            Next::Crowns => Some("Crown metrics"),
+            Next::Qsm => Some("Building structure models"),
+            Next::LeafWood => Some("Separating leaves and wood"),
+            Next::Leaves => Some("Placing leaves"),
+            _ => None,
+        }
+    }
+}
+
 /// What the lower panel shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -802,6 +817,11 @@ impl App {
     fn queue_step(&mut self, id: u64, next: Next) {
         let Some(layer) = self.viewer.layer(id) else { return };
         let cloud = layer.cloud.clone();
+        if let Some(name) = next.by_tree().filter(|_| layer.labels_outdated) {
+            // As a step that fails, so that the workflow or the batch waiting on it ends.
+            self.jobs.push(name, || Err(crate::layer::OUTDATED_LABELS.into()));
+            return;
+        }
         match next {
             Next::Ground => {
                 let method = if self.params.use_pmf { GroundMethod::Pmf(self.params.pmf.clone()) } else { GroundMethod::Csf(self.params.csf.clone()) };
@@ -1391,7 +1411,7 @@ impl App {
 
     fn tools_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tools");
-        let Some((id, name, cloud, has_height, has_trees, has_dtm, n_trees, segmented)) = self.selected_layer().map(|l| (l.id, l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.dtm.is_some(), l.trees.len(), l.cloud.attr("tree_id").is_some())) else {
+        let Some((id, name, cloud, has_height, has_trees, has_dtm, n_trees, segmented, outdated)) = self.selected_layer().map(|l| (l.id, l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.dtm.is_some(), l.trees.len(), l.cloud.attr("tree_id").is_some() && !l.labels_outdated, l.labels_outdated)) else {
             ui.weak("Open a point cloud and select its layer to process it.");
             return;
         };
@@ -1412,7 +1432,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let (done, todo) = (Color32::from_rgb(120, 200, 130), ui.visuals().weak_text_color());
                 for (k, (name, state)) in [("Ground and heights", has_height.then(|| "done".to_string())), ("Stems", has_trees.then(|| format!("{n_trees} found"))), ("Trees", segmented.then(|| "segmented".to_string()))].into_iter().enumerate() {
-                    let text = format!("{}. {name}: {}", k + 1, state.as_deref().unwrap_or("not yet"));
+                    let waiting = if outdated && k == 2 { "to be segmented again" } else { "not yet" };
+                    let text = format!("{}. {name}: {}", k + 1, state.as_deref().unwrap_or(waiting));
                     ui.label(egui::RichText::new(text).small().color(if state.is_some() { done } else { todo }));
                 }
             });
@@ -1528,7 +1549,7 @@ impl App {
                 p.prune = Params::default().prune;
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(idle && has_trees && segmented, egui::Button::new("Prune trees")).on_disabled_hover_text("Needs segmented trees: run Segment trees first").on_hover_text("Removes what is not a tree and renumbers the rest by diameter; models and crown metrics are to be made again").clicked() {
+                if ui.add_enabled(idle && has_trees && segmented, egui::Button::new("Prune trees")).on_disabled_hover_text(if outdated { "The stems were detected again: run Segment trees again first" } else { "Needs segmented trees: run Segment trees first" }).on_hover_text("Removes what is not a tree and renumbers the rest by diameter; models and crown metrics are to be made again").clicked() {
                     step = Some(Next::Prune);
                 }
                 command_button(ui, &mut self.copy_command, commands::Tool::Trees);
@@ -1837,7 +1858,7 @@ impl App {
             Some(Target::Point(p)) => {
                 self.selected = Some(p.layer);
                 self.product = Some((p.layer, Product::Points));
-                let tree = self.viewer.layer(p.layer).and_then(|l| l.cloud.attr("tree_id").map(|a| a.get_f64(p.index) as i64)).filter(|t| *t > 0);
+                let tree = self.viewer.layer(p.layer).and_then(|l| l.cloud.attr("tree_id").filter(|_| !l.labels_outdated).map(|a| a.get_f64(p.index) as i64)).filter(|t| *t > 0);
                 if let Some(tree_id) = tree {
                     self.select_tree(p.layer, tree_id, false);
                 } else if let Some(tree_id) = self.viewer.layer(p.layer).and_then(|l| l.stem_at_point(p.point)) {
@@ -2767,6 +2788,8 @@ mod tests {
         assert!(l.qsm.is_none() && l.leaves.is_none() && l.crowns.is_empty() && l.epochs.is_none(), "{said}");
         assert!(["structure models", "leaves", "crown metrics", "tree change"].iter().all(|w| said.contains(w)), "{said}");
         (l.qsm, l.leaves, l.crowns, l.epochs, l.qsm_stale, l.leaves_stale) = (qsm, leaves, crowns, epochs, true, true);
+        // These are the very trees the points are labelled with.
+        assert!(std::mem::take(&mut l.labels_outdated));
         // Where there is no stem, none is added.
         let (lo, hi) = app.viewer.layer(id).unwrap().bounds.unwrap();
         app.add_stem(id, [lo[0] - 50.0, lo[1] - 50.0, hi[2]]);
@@ -3122,6 +3145,45 @@ mod tests {
         settle(&mut app, &ctx);
         assert!(!app.viewer.layer(id).unwrap().labels_by_hand);
         assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+    }
+
+    #[test]
+    fn steps_by_tree_wait_for_the_trees_to_be_segmented_again() {
+        let Some((mut app, ctx, id)) = segmented_plot() else { return };
+        app.run_steps(id, vec![Next::Stems]);
+        settle(&mut app, &ctx);
+        let labels = app.viewer.layer(id).unwrap().cloud.attr_f64("tree_id").unwrap();
+        for next in [Next::Prune, Next::Crowns, Next::Qsm, Next::LeafWood, Next::Leaves] {
+            app.log.clear();
+            // What was queued behind it does not run either.
+            app.run_steps(id, vec![next, Next::Pad]);
+            settle(&mut app, &ctx);
+            assert!(app.log.iter().any(|(error, m)| *error && m.contains("segment the trees again first")), "{next:?}: {:?}", app.log);
+            let l = app.viewer.layer(id).unwrap();
+            assert!(l.qsm.is_none() && l.crowns.is_empty() && l.charts.is_empty() && l.cloud.attr("wood").is_none(), "{next:?}");
+        }
+        app.start_editing(id);
+        assert!(app.editing.is_none(), "the editor would join the trees to the labels of others");
+        // Deleting a tree leaves the points that carry its number, which are another tree's.
+        let last = app.viewer.layer(id).unwrap().trees.last().unwrap().tree_id;
+        assert!(labels.contains(&(last as f64)));
+        app.delete_tree(id, last);
+        assert_eq!(app.viewer.layer(id).unwrap().cloud.attr_f64("tree_id").unwrap(), labels);
+        app.selected = Some(id);
+        app.stem_history(true);
+        // A project remembers that the labels are outdated.
+        assert!(crate::project::LayerState::of(app.viewer.layer(id).unwrap()).labels_outdated);
+
+        // Segmented again, everything runs.
+        app.log.clear();
+        app.alert = None;
+        app.run_steps(id, vec![Next::Segment, Next::Crowns]);
+        settle(&mut app, &ctx);
+        let l = app.viewer.layer(id).unwrap();
+        assert!(!l.labels_outdated && !l.crowns.is_empty());
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+        app.start_editing(id);
+        assert!(app.editing == Some(id));
     }
 
     #[test]
