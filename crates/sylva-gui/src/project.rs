@@ -650,6 +650,7 @@ pack_fields!(Chart { title, x_label, y_label, series, summary, scatter, centred 
 pack_fields!(crate::pulses::Picture { title, size, rgba, summary });
 pack_fields!(QsmSet { models, table, volume });
 pack_fields!(crate::survey::Survey { label, scans, result, report, json, scanners, links });
+pack_fields!(crate::scanners::Scanner { name, at });
 pack_fields!(crate::survey::Link { i, j, accepted, fitness, rmse, reason });
 pack_fields!(crate::epochs::EpochChange { other, rows, summary, models, model_totals });
 pack_fields!(crate::epochs::Row { status, id_a, id_b, dbh_a, dbh_b, height_a, height_b, d_dbh, d_dbh_se, d_height, d_height_se, dbh_change, height_change });
@@ -700,6 +701,7 @@ impl Pack for Product {
             Product::Models => json!("models"),
             Product::Leaves => json!("leaves"),
             Product::Survey => json!("survey"),
+            Product::Scanners => json!("scanners"),
             Product::Change => json!("change"),
             Product::Chart(k) => json!({ "chart": k }),
             Product::Picture(k) => json!({ "picture": k }),
@@ -715,6 +717,7 @@ impl Pack for Product {
             Some("models") => Ok(Product::Models),
             Some("leaves") => Ok(Product::Leaves),
             Some("survey") => Ok(Product::Survey),
+            Some("scanners") => Ok(Product::Scanners),
             Some("change") => Ok(Product::Change),
             _ => place("chart").map(Product::Chart).or_else(|| place("picture").map(Product::Picture)).ok_or_else(|| format!("{v} is not a product of a layer")),
         }
@@ -752,8 +755,9 @@ pub struct LayerState {
     pub labels_by_hand: bool,
     pub stems_by_hand: bool,
     pub labels_outdated: bool,
+    pub scanners: Vec<crate::scanners::Scanner>,
 }
-pack_fields!(LayerState { name, path, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels } new { labels_by_hand = false, stems_by_hand = false, labels_outdated = false });
+pack_fields!(LayerState { name, path, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels } new { labels_by_hand = false, stems_by_hand = false, labels_outdated = false, scanners = Vec::new() });
 
 impl LayerState {
     pub fn of(l: &Layer) -> LayerState {
@@ -783,12 +787,13 @@ impl LayerState {
             labels_by_hand: l.labels_by_hand,
             stems_by_hand: l.stems_made_by_hand(),
             labels_outdated: l.labels_outdated,
+            scanners: l.scanners.clone(),
         }
     }
 
     /// Give a layer made of this state's points the rest of what it held.
     pub fn restore(self, l: &mut Layer) {
-        let LayerState { name: _, path: _, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud: _, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels, labels_by_hand, stems_by_hand, labels_outdated } = self;
+        let LayerState { name: _, path: _, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud: _, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels, labels_by_hand, stems_by_hand, labels_outdated, scanners } = self;
         l.visible = visible;
         l.style = style;
         l.check_source();
@@ -813,6 +818,7 @@ impl LayerState {
         l.labels_by_hand = labels_by_hand;
         l.stems_by_hand = stems_by_hand;
         l.labels_outdated = labels_outdated;
+        l.scanners = scanners;
         l.colours_stale = true;
         l.overlay_stale = true;
         // What the project holds is in a file.
@@ -1143,7 +1149,7 @@ mod tests {
         let has = |f: &dyn Fn(&LayerState) -> bool| project.layers.iter().any(f);
         assert!(has(&|l| !l.trees.is_empty() && !l.crowns.is_empty()) && has(&|l| l.dtm.is_some()) && has(&|l| l.qsm.is_some()) && has(&|l| l.leaves.is_some()));
         assert!(has(&|l| l.charts.len() >= 3) && has(&|l| !l.pictures.is_empty()) && has(&|l| l.survey.is_some()) && has(&|l| l.epochs.is_some()));
-        assert!(has(&|l| l.shots.is_some()) && has(&|l| l.voxels.is_some()));
+        assert!(has(&|l| l.shots.is_some() && l.scanners.len() == 1) && has(&|l| l.voxels.is_some()));
         assert!(has(&|l| l.cloud.attr("wood").is_some() && l.cloud.attr("tree_id").is_some() && l.cloud.attr("height").is_some()));
 
         let dir = scratch("session");

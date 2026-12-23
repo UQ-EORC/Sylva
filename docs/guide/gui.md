@@ -334,10 +334,20 @@ debug bundle carry their command too.
 *File > Batch jobs* runs the same steps on many files, one after another.
 
 1. **Files.** Add files, or every LAS, LAZ and PLY file of a folder.
-2. **Steps.** Tick the steps to run: ground and heights, stems,
-   segmentation, pruning, crown metrics, understorey, leaf and wood
-   separation, structure models. They run in that order, each with the
-   settings of its tool as they stand in the panel on the right.
+2. **Steps.** Tick the steps to run: crop, filter, removal of outliers,
+   voxel downsample, random subsample, ground and heights, a filter after
+   the heights, stems, segmentation, pruning, crown metrics, understorey,
+   leaf and wood separation, structure models. They run in that order, each
+   with the settings of its tool as they stand in the panel on the right;
+   the settings of cropping, filtering and thinning are also in the window.
+   - *Crop* keeps a circle about the middle of each file or about one place
+     for all, with limits of z if wanted, or the box or polygon placed with
+     the crop tool (*the shape drawn in the view*). A box or a polygon cuts
+     the same place from every file, so the files must share coordinates.
+   - *Filter points* runs before the ground is found, on what the file
+     holds. *Filter after heights* runs after *Ground and heights*, so that
+     its expression can use `height`; the terrain model is kept. Both take
+     the one expression.
 3. **Outputs.** Choose what to write: the cloud with the attributes the
    steps gave it (`plot_processed.laz`, or LAS or PLY), the tree table
    (`plot_trees.csv`), the terrain model (`plot_dtm.tif`) and the structure
@@ -348,7 +358,8 @@ debug bundle carry their command too.
 writes its results, closes it and goes on to the next, so that memory holds
 one cloud at a time (unless *Keep every file open* is ticked). The window
 shows the file in hand and, for each file done, what was written or why it
-failed. A file that fails (it cannot be read, no stems are found) is noted
+failed. A file that fails (it cannot be read, a crop leaves no
+points, no stems are found) is noted
 and the batch goes on; *Stop* ends the batch after the step that is running.
 
 *Save batch* writes the files, steps and outputs with the settings of every
@@ -563,6 +574,30 @@ between them (green where accepted, red where rejected). The
 writes `transforms.json`, `report.txt` and one matrix per scan. *Save HTML
 report* writes a single HTML file with a map of the survey, the scans, and
 the pairs from worst to best, which needs no other file to read.
+
+## Scanner positions
+
+The *Scanner positions* tool shows where the scanner stood. A coregistered
+layer and a layer of pulses know their positions; for another layer they are
+read:
+
+- **From a folder**: a RiSCAN PRO project or scanner `.PROJ` folder whose
+  scans are registered (the translation of each SOP, in the coordinates of
+  the project; the POP is not applied), or the folder a coregistration was
+  saved to.
+- **From a file**: a table of x, y and z with or without names (separated by
+  commas, semicolons, tabs or spaces), a `transforms.json`, or a 4x4 matrix.
+
+Each position is marked in the view with a tripod, a dot that shows from any
+distance, and its name. *Go to* brings the view to a position; *Look from*
+stands where the scanner stood, looking level towards the middle of the
+layer, and dragging then turns the head. *Export* writes the list as a CSV
+file. The positions are listed under the layer, where they are hidden or
+removed, and are saved with the project. If positions lie more than 100 m
+outside the points the message says so, since the two are then likely in
+different coordinates. Of a moving scanner 2000 evenly chosen positions are
+shown, without names above 200. A layer made from another by cropping or
+thinning does not carry its positions over.
 
 ## Images without a window
 

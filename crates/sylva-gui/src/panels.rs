@@ -285,6 +285,58 @@ impl App {
             });
         });
 
+        super::tool_rule(ui, "Scanner positions");
+
+        super::tool_section("Scanner positions").show(ui, |ui| {
+            let positions = self.viewer.layer(id).map(crate::layer::Layer::scanner_positions).unwrap_or_default();
+            ui.label("Where the scanner stood. A coregistered layer and a layer of pulses know their own; for another, read them:");
+            ui.horizontal_wrapped(|ui| {
+                let mut from = None;
+                if ui.add_enabled(idle, egui::Button::new("From a folder…")).on_hover_text("A RiSCAN PRO project or a scanner .PROJ folder with registered scans, or the folder a coregistration was saved to").clicked() {
+                    from = rfd::FileDialog::new().pick_folder();
+                }
+                if ui.add_enabled(idle, egui::Button::new("From a file…")).on_hover_text("A table of x, y and z with or without names, a transforms.json, or a 4x4 matrix (.dat)").clicked() {
+                    from = rfd::FileDialog::new().add_filter("Positions", &["csv", "txt", "xyz", "json", "dat"]).pick_file();
+                }
+                if let Some(path) = from {
+                    self.jobs.push("Reading scanner positions", move || crate::scanners::load(id, &path));
+                }
+                if ui.add_enabled(idle && !positions.is_empty(), egui::Button::new("Export…")).on_hover_text("Name, x, y and z as a CSV file").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("scanner_positions.csv").add_filter("CSV", &["csv"]).save_file() {
+                        let text = crate::scanners::csv(&positions);
+                        self.jobs.push("Exporting scanner positions", move || ops::write_text(&path, &text, "the scanner positions"));
+                    }
+                }
+            });
+            if positions.is_empty() {
+                return;
+            }
+            let (mut fly, mut stand) = (None, None);
+            egui::ScrollArea::vertical().id_salt("scanner positions").max_height(180.0).show_rows(ui, 20.0, positions.len(), |ui, rows| {
+                for s in &positions[rows] {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Go to").on_hover_text("Bring the view to this position").clicked() {
+                            fly = Some(s.at);
+                        }
+                        if ui.small_button("Look from").on_hover_text("Stand where the scanner stood and look towards the middle of the layer").clicked() {
+                            stand = Some(s.at);
+                        }
+                        ui.label(&s.name).on_hover_text(format!("{:.3}, {:.3}, {:.3}", s.at[0], s.at[1], s.at[2]));
+                        ui.weak(format!("{:.2}, {:.2}, {:.2}", s.at[0], s.at[1], s.at[2]));
+                    });
+                }
+            });
+            if let Some(at) = fly {
+                self.viewer.camera.target = self.viewer.local(at);
+                self.viewer.camera.distance = 12.0;
+            }
+            if let Some(at) = stand {
+                let middle = self.viewer.layer(id).and_then(|l| l.bounds).map_or(at, |(lo, hi)| [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), at[2]]);
+                let (at, middle) = (self.viewer.local(at), self.viewer.local(middle));
+                self.viewer.camera.stand_at(at, middle);
+            }
+        });
+
         super::tool_rule(ui, "Change");
 
         super::tool_section("Change").show(ui, |ui| {

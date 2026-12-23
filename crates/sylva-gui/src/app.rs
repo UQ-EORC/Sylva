@@ -212,6 +212,7 @@ fn tool_colour(title: &str) -> Color32 {
         "Understorey" => [200, 195, 100],
         "Register and merge" => [245, 140, 190],
         "Change" => [245, 120, 110],
+        "Scanner positions" => [70, 170, 255],
         "Scan quality" => [240, 215, 90],
         _ => [220, 220, 220],
     };
@@ -239,7 +240,15 @@ fn tool_part(ui: &mut egui::Ui, tool: &str, title: &str) {
 /// A processing step on one layer, with the settings of the panels.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Next {
+    // What a batch does to the points of a file before the rest.
+    Crop,
+    Filter,
+    Outliers,
+    Voxel,
+    Random,
     Ground,
+    /// The filter again, once the points have heights.
+    FilterHeights,
     Stems,
     Segment,
     Prune,
@@ -594,7 +603,7 @@ impl App {
                 self.picture = k;
                 Some(Tab::Pictures)
             }
-            Product::Points | Product::Terrain | Product::Leaves => None,
+            Product::Points | Product::Terrain | Product::Leaves | Product::Scanners => None,
         };
         if let Some(tab) = tab {
             self.tab = tab;
@@ -823,6 +832,22 @@ impl App {
             return;
         }
         match next {
+            Next::Crop | Next::Filter | Next::Outliers | Next::Voxel | Next::Random | Next::FilterHeights => {
+                let (p, name) = (&self.params, layer.name.clone());
+                let (cut, expression) = (self.batch.as_ref().map(|run| run.plan.crop.clone()).unwrap_or_default(), p.expression.clone());
+                let (size, centroid, n, seed, k, ratio) = (p.voxel_size, p.clean.centroid, p.random_points, p.clean.seed, p.outlier_k, p.outlier_ratio);
+                let (title, work): (&str, Box<dyn FnOnce() -> ops::OpResult + Send>) = match next {
+                    Next::Crop => ("Cropping", Box::new(move || cut.apply(&name, &cloud))),
+                    Next::Outliers => ("Removing outliers", Box::new(move || ops::outlier_removal(&name, &cloud, k, ratio))),
+                    Next::Voxel => ("Voxel downsample", Box::new(move || ops::voxel_downsample(&name, &cloud, size, centroid))),
+                    Next::Random => ("Random subsample", Box::new(move || ops::random_subsample(&name, &cloud, n, seed))),
+                    _ => ("Filtering", Box::new(move || ops::filter_expression(&name, &cloud, &expression))),
+                };
+                self.jobs.push(title, move || match work()? {
+                    Outcome::Layer { cloud, note, .. } if cloud.is_empty() => Err(format!("no points are left ({note})")),
+                    kept => Ok(kept),
+                });
+            }
             Next::Ground => {
                 let method = if self.params.use_pmf { GroundMethod::Pmf(self.params.pmf.clone()) } else { GroundMethod::Csf(self.params.csf.clone()) };
                 let resolution = self.params.dtm_resolution;
@@ -971,6 +996,7 @@ impl App {
                     self.note(false, format!("{note} ({secs:.1} s)"));
                     self.batch_job_done(&done.name, Ok(&note));
                     self.record_step(&done.name, secs, true, false, note);
+                    let id = id.map(|id| if new_layer { self.batch_thinned(id) } else { id });
                     if let Some(id) = id {
                         if new_layer {
                             if let Some((lo, hi)) = self.viewer.layer(id).and_then(|l| l.bounds) {
@@ -1253,6 +1279,7 @@ impl App {
                             Product::Models => "The structure models; click for their table",
                             Product::Leaves => "The leaves placed on the structure models",
                             Product::Survey => "The scan positions and pairs of the coregistration; click for its report",
+                            Product::Scanners => "Where the scanner stood; listed in the Scanner positions tool",
                             Product::Change => "The change of the trees to a later epoch; click for its table",
                             Product::Chart(_) => "A chart; click to show it",
                             Product::Picture(_) => "An image; click to show it",
@@ -2090,13 +2117,21 @@ impl App {
             }
         }
 
-        // Scan positions of a coregistered survey.
+        // Scanner positions: a dot that shows from any distance, and the names while there are few enough to read.
         if self.viewer.settings.show_stems {
             for layer in self.viewer.layers.iter().filter(|l| l.visible) {
-                let Some(survey) = &layer.survey else { continue };
-                for (scan, at) in survey.scans.iter().zip(&survey.scanners) {
-                    if let Some(pos) = at.and_then(&screen).filter(|p| rect.contains(*p)) {
-                        text(pos + egui::vec2(7.0, -7.0), egui::Align2::LEFT_BOTTOM, scan.name.clone(), Color32::WHITE);
+                let survey = layer.survey.iter().filter(|_| layer.shown(Product::Survey)).flat_map(|s| s.scans.iter().zip(&s.scanners)).filter_map(|(scan, at)| at.map(|at| (&scan.name, at)));
+                let own = layer.scanners.iter().filter(|_| layer.shown(Product::Scanners)).map(|s| (&s.name, s.at));
+                let named = layer.scanners.len() <= 200;
+                for (name, at) in survey.chain(own) {
+                    if self.viewer.section.is_some_and(|s| !s.holds(at)) {
+                        continue;
+                    }
+                    if let Some(pos) = screen(at).filter(|p| rect.contains(*p)) {
+                        painter.circle(pos, if named { 5.0 } else { 2.0 }, Color32::from_rgb(70, 170, 255), Stroke::new(1.0, Color32::WHITE));
+                        if named {
+                            text(pos + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, name.clone(), Color32::WHITE);
+                        }
                     }
                 }
             }
@@ -2293,7 +2328,7 @@ mod tests {
         for name in ["one.ply", "two.ply"] {
             sylva_rs::io::write(&cloud, dir.join(name)).unwrap();
         }
-        let plan = batch::Plan { inputs: vec![dir.join("one.ply"), dir.join("missing.ply"), dir.join("two.ply")], steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune, Next::Crowns], out_dir: Some(out.clone()), cloud: true, cloud_format: "ply".into(), trees: true, terrain: true, models: true, keep_layers: false };
+        let plan = batch::Plan { inputs: vec![dir.join("one.ply"), dir.join("missing.ply"), dir.join("two.ply")], steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune, Next::Crowns], crop: Default::default(), out_dir: Some(out.clone()), cloud: true, cloud_format: "ply".into(), trees: true, terrain: true, models: true, keep_layers: false };
         // Saved and read back, the batch is the same and brings its settings.
         app.params.dtm_resolution = 0.75;
         let file = dir.join("batch.json");
@@ -2324,6 +2359,97 @@ mod tests {
         // The steps that ran carry the command that does the same.
         assert!(app.history.iter().any(|s| s.name == "Ground and heights" && s.command.as_deref().is_some_and(|c| c.contains("sylva ground"))));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The points of each file are cropped, cleaned, thinned and filtered in
+    /// turn, one layer standing for the file throughout.
+    #[test]
+    fn a_batch_crops_cleans_and_filters() {
+        let Some((mut app, ctx)) = headless_app() else { return };
+        let dir = std::env::temp_dir().join(format!("sylva-gui-batch-clean-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let Outcome::Layer { cloud, .. } = ops::synthetic_plot().unwrap() else { panic!("a plot") };
+        for name in ["one.ply", "two.ply"] {
+            sylva_rs::io::write(&cloud, dir.join(name)).unwrap();
+        }
+        app.params.expression = "height > 1".into();
+        (app.params.voxel_size, app.params.random_points) = (0.05, 60_000);
+        let every = vec![Next::Crop, Next::Outliers, Next::Voxel, Next::Random, Next::Ground, Next::FilterHeights, Next::Stems, Next::Segment];
+        let crop = batch::Cut::Circle { centre: None, radius: 12.0, zmin: None, zmax: None };
+        let plan = batch::Plan { inputs: vec![dir.join("one.ply"), dir.join("two.ply")], steps: every, crop, cloud_format: "ply".into(), terrain: true, ..Default::default() };
+        app.start_batch(plan.clone());
+        settle(&mut app, &ctx);
+        let (_, done) = app.batch_report.clone().expect("the batch reports what it did");
+        assert!(done.iter().all(Result::is_ok), "{done:?}");
+        assert!(app.viewer.layers.is_empty() && app.workflow.is_empty(), "every layer was let go");
+        let (lo, hi) = cloud.bounds().unwrap();
+        for stem in ["one", "two"] {
+            let written = sylva_rs::io::read(dir.join(format!("{stem}_processed.ply"))).unwrap();
+            assert!(written.len() > 5_000 && written.len() < 60_000, "{}", written.len());
+            assert!(written.xyz.iter().all(|p| (p[0] - 0.5 * (lo[0] + hi[0])).hypot(p[1] - 0.5 * (lo[1] + hi[1])) <= 12.01));
+            assert!(written.attr_f64("height").unwrap().iter().all(|h| *h > 0.999) && written.attr("tree_id").is_some());
+            assert!(dir.join(format!("{stem}_dtm.tif")).is_file(), "the terrain model outlives the filter");
+        }
+        for name in ["Cropping", "Removing outliers", "Voxel downsample", "Random subsample", "Filtering", "Segmenting trees"] {
+            assert_eq!(app.history.iter().filter(|s| s.name == name && s.ok).count(), 2, "{name}");
+        }
+
+        // A crop that leaves nothing fails the file, and the batch goes on; what is kept open bears the file's name.
+        let nowhere = batch::Cut::Box { min: [-900.0; 3], max: [-800.0; 3], outside: false };
+        app.start_batch(batch::Plan { crop: nowhere, steps: vec![Next::Crop], ..plan.clone() });
+        settle(&mut app, &ctx);
+        let (_, done) = app.batch_report.clone().unwrap();
+        assert!(done.len() == 2 && done.iter().all(|d| d.as_ref().is_err_and(|e| e.contains("no points are left"))), "{done:?}");
+        app.start_batch(batch::Plan { inputs: vec![dir.join("one.ply")], steps: vec![Next::Voxel], keep_layers: true, ..plan });
+        settle(&mut app, &ctx);
+        assert_eq!(app.viewer.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["one.ply"]);
+        app.show_batch = true;
+        app.batch_plan.steps = batch::STEPS.map(|(s, ..)| s).to_vec();
+        settle(&mut app, &ctx);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn scanner_positions_are_shown_and_can_be_stood_at() {
+        let Some((mut app, ctx, id)) = segmented_plot() else { return };
+        let dir = std::env::temp_dir().join(format!("sylva-gui-scanners-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("positions.csv");
+        std::fs::write(&file, "name,x,y,z\nNorth,15,25,1.6\nSouth,15,5,1.6\n").unwrap();
+        app.viewer.sync();
+        let lines = |app: &App| app.viewer.layer(id).unwrap().overlay.as_ref().map_or(0, |o| o.len());
+        let before = lines(&app);
+        app.jobs.push("Reading scanner positions", move || crate::scanners::load(id, &file));
+        settle(&mut app, &ctx);
+        app.viewer.sync();
+        let l = app.viewer.layer(id).unwrap();
+        assert_eq!(l.scanner_positions().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["North", "South"]);
+        assert!(lines(&app) > before && l.products().iter().any(|(p, _)| *p == Product::Scanners));
+        // A click on a position takes it, and it is removed and put back as any product.
+        let at = l.scanners[1].at;
+        let size = [800.0, 600.0];
+        app.viewer.camera.stand_at(app.viewer.local([15.0, 5.0, 40.0]), app.viewer.local(at));
+        app.viewer.camera.top();
+        app.viewer.camera.target = app.viewer.local(at);
+        app.viewer.camera.distance = 10.0;
+        let (px, _) = app.viewer.camera.to_screen(app.viewer.local(at), size).unwrap();
+        assert_eq!(app.viewer.pick_any(px, size, 8.0), Some(crate::viewer::Target::Product { layer: id, product: Product::Scanners }));
+        app.remove_product(id, Product::Scanners);
+        assert!(app.viewer.layer(id).unwrap().scanners.is_empty());
+        app.stem_history(true);
+        assert_eq!(app.viewer.layer(id).unwrap().scanners.len(), 2);
+        // Standing at a position, the eye is there and looks level towards the other.
+        let (here, there) = (app.viewer.local(at), app.viewer.local([15.0, 25.0, 1.6]));
+        app.viewer.camera.stand_at(here, there);
+        let eye = app.viewer.camera.eye();
+        assert!((0..3).all(|k| (eye[k] - here[k]).abs() < 1e-3), "{eye:?} is not at {here:?}");
+        let (px, _) = app.viewer.camera.to_screen(there, size).expect("the other position is before the eye");
+        assert!((px[0] - 400.0).abs() < 1.0 && (px[1] - 300.0).abs() < 1.0, "{px:?}");
+        // Positions in other coordinates are remarked on.
+        let far = vec![crate::scanners::Scanner { name: "1".into(), at: [500_000.0, 6_900_000.0, 1.0] }];
+        assert!(app.viewer.apply(Outcome::Scanners { layer: id, scanners: far, note: String::new() }).1.contains("same coordinates"));
+        assert!(app.log.iter().all(|(error, _)| !error), "{:?}", app.log);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Frames with the pointer and keys doing `events`, one event a frame.

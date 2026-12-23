@@ -270,7 +270,9 @@ impl Viewer {
             }
             Outcome::Pulses { name, shots, note } => {
                 let id = self.add_layer(name, None, shots.to_pointcloud());
-                self.layer_mut(id).expect("the layer was just added").shots = Some(Arc::new(*shots));
+                let l = self.layer_mut(id).expect("the layer was just added");
+                l.scanners = crate::scanners::from_shots(&shots);
+                l.shots = Some(Arc::new(*shots));
                 (Some(id), note)
             }
             Outcome::Picture { layer, picture, note } => {
@@ -332,6 +334,21 @@ impl Viewer {
                 (None, note)
             }
             Outcome::Note(note) => (None, note),
+            Outcome::Scanners { layer, scanners, mut note } => {
+                let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                // A position far from every point is likely in other coordinates than the cloud.
+                if let Some((lo, hi)) = l.bounds {
+                    let far = scanners.iter().filter(|s| (0..2).any(|k| s.at[k] < lo[k] - 100.0 || s.at[k] > hi[k] + 100.0)).count();
+                    if far > 0 {
+                        note.push_str(&format!(". {far} of them lie more than 100 m outside the points: check that both are in the same coordinates"));
+                    }
+                }
+                l.forget_removed(Product::Scanners);
+                l.scanners = scanners;
+                l.set_shown(Product::Scanners, true);
+                l.overlay_stale = true;
+                (Some(layer), note)
+            }
             Outcome::Exported { layer, product, mark, note } => {
                 if let Some(l) = self.layer_mut(layer) {
                     l.written(product, mark);
@@ -454,16 +471,13 @@ impl Viewer {
                 out.push(LineVertex { pos: self.local(b), color });
             }
         }
-        for p in survey.scanners.iter().flatten() {
-            for axis in 0..3 {
-                let (mut a, mut b) = (*p, *p);
-                a[axis] -= 0.4;
-                b[axis] += 0.4;
-                out.push(LineVertex { pos: self.local(a), color: [255, 255, 255, 255] });
-                out.push(LineVertex { pos: self.local(b), color: [255, 255, 255, 255] });
-            }
-        }
+        out.extend(survey.scanners.iter().flatten().flat_map(|p| self.scanner_lines(*p)));
         out
+    }
+
+    /// The mark of a scanner position, as line segments.
+    fn scanner_lines(&self, p: sylva_rs::Point) -> Vec<LineVertex> {
+        crate::scanners::mark(p).into_iter().flat_map(|(a, b)| [a, b]).map(|v| LineVertex { pos: self.local(v), color: [255, 255, 255, 255] }).collect()
     }
 
     /// The structure models of a layer as shaded triangles, one list per tree.
@@ -639,6 +653,9 @@ impl Viewer {
                 }
                 if layer.shown(Product::Survey) {
                     lines.extend(self.survey_lines(layer));
+                }
+                if layer.shown(Product::Scanners) {
+                    lines.extend(layer.scanners.iter().flat_map(|s| self.scanner_lines(s.at)));
                 }
                 self.layers[i].overlay = renderer.upload_lines(&lines);
                 self.layers[i].overlay_stale = false;
@@ -832,6 +849,13 @@ impl Viewer {
                 for p in survey.scanners.iter().flatten() {
                     if let Some((_, depth)) = to_point(*p).filter(|(d, _)| *d <= radius.max(pixels(*p, 0.4))) {
                         offer(depth - 1e-3 * depth.abs(), Target::Product { layer: id, product: Product::Survey });
+                    }
+                }
+            }
+            if s.show_stems && layer.shown(Product::Scanners) {
+                for scanner in &layer.scanners {
+                    if let Some((_, depth)) = to_point(scanner.at).filter(|(d, _)| *d <= radius.max(pixels(scanner.at, 0.25))) {
+                        offer(depth - 1e-3 * depth.abs(), Target::Product { layer: id, product: Product::Scanners });
                     }
                 }
             }

@@ -17,6 +17,7 @@ mod project;
 mod pulses;
 mod render;
 mod saved;
+mod scanners;
 mod segedit;
 mod settings;
 mod shapes;
