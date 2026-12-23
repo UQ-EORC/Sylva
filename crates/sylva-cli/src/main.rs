@@ -178,6 +178,15 @@ fn heights(cloud: &PointCloud, path: &Path) -> Vec<f64> {
     cloud.heights("height")
 }
 
+/// The pulses of a ray cloud, saying how many of its rays have no length and were left out.
+fn read_rays(input: &std::path::Path) -> sylva_rs::Result<Shots> {
+    let (shots, lost) = Shots::from_ray_cloud_counted(&io::read(input)?)?;
+    if lost > 0 {
+        eprintln!("# {lost} rays have no length and were left out");
+    }
+    Ok(shots)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -277,7 +286,7 @@ fn main() -> Result<()> {
             eprintln!("# PAI = {:.3}", pad.iter().sum::<f64>() * voxel);
         }
         Command::Shots { input, output, double } => {
-            let shots = Shots::from_ray_cloud(&io::read(&input)?)?;
+            let shots = read_rays(&input)?;
             io::shots::write_shots(&shots, &output, &io::shots::ShotsWriteOptions { double, ..Default::default() })?;
             println!("{} pulses, {} echoes -> {}", shots.n_shots(), shots.n_echoes(), output.display());
         }
@@ -310,7 +319,7 @@ fn main() -> Result<()> {
                 let file = io::shots::ShotsFile::open(&input)?;
                 (voxel::voxelize_file(&file, &params, &labels, dtm.as_ref())?, file.n_shots)
             } else {
-                let shots = Shots::from_ray_cloud(&io::read(&input)?)?;
+                let shots = read_rays(&input)?;
                 let notes = labels.annotate(&shots, dtm.as_ref())?;
                 (voxel::voxelize(&notes.inputs(&shots, dtm.as_ref()), &params)?, shots.n_shots())
             };

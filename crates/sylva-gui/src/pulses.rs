@@ -48,13 +48,16 @@ pub fn load_with(path: &Path, rxp: &RxpSettings) -> OpResult {
     if has_extension(path, "rxp") {
         return load_rxp(path, rxp);
     }
-    let shots = if has_extension(path, "parquet") {
-        sylva_rs::io::shots::read_shots(path)
+    let (shots, lost) = if has_extension(path, "parquet") {
+        sylva_rs::io::shots::read_shots(path).map(|shots| (shots, 0))
     } else {
-        sylva_rs::io::read(path).and_then(|cloud| Shots::from_ray_cloud(&cloud))
+        sylva_rs::io::read(path).and_then(|cloud| Shots::from_ray_cloud_counted(&cloud))
     }
     .map_err(|e| format!("{}: {e}", path.display()))?;
-    let note = format!("Read {} from {}", describe(&shots), path.display());
+    let mut note = format!("Read {} from {}", describe(&shots), path.display());
+    if lost > 0 {
+        note.push_str(&format!("; {lost} points were left out, as their rays have no length: open the file as points to see them"));
+    }
     Ok(Outcome::Pulses { name: file_name(path), shots: Box::new(shots), note })
 }
 

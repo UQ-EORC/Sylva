@@ -131,7 +131,7 @@ output tables and filter on them:
 | QSM | `metrics()["measured_volume_fraction"]` | low: most of the volume came from priors |
 | PAI (gap profile) | `report()["saturated"]` | True: PAI is a lower bound set by the pulse count |
 | Voxels | `occlusion_profile()["total"]` | large `unobserved` or `occluded` shares |
-| Ray clouds | `UserWarning` from `Shots.from_ray_cloud` | no sensor positions: ray-traced products are invalid |
+| Ray clouds | `UserWarning` from `Shots.from_ray_cloud` | no sensor positions: ray-traced products are invalid; or rays of no length were left out |
 
 ## What has been validated
 

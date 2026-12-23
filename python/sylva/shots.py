@@ -715,7 +715,10 @@ class Shots:
         (LAS/LAZ) point from each end point back to the sensor; ``bound == 0``
         (else ``alpha == 0``) marks unbounded rays, which become echo-less
         shots. Returns sharing a ``beam_id`` / ``gps_time`` are joined into one
-        multi-echo shot when ``number_of_returns`` is present.
+        multi-echo shot when ``number_of_returns`` is present. Rays of no
+        length (under 1 mm) are left out: some ray clouds hold them for
+        points whose ray was lost, and they give neither the position of the
+        scanner nor the direction of the pulse.
 
         Parameters
         ----------
@@ -730,18 +733,24 @@ class Shots:
         Raises
         ------
         ValueError
-            If the cloud has no sensor-vector attributes.
+            If the cloud has no sensor-vector attributes, or all its rays
+            have no length.
 
         Warns
         -----
         UserWarning
             If every ray starts at (0, 0, 0): the file was written without
-            sensor positions, and ray-traced products would be wrong.
+            sensor positions, and ray-traced products would be wrong. Also if
+            rays of no length were left out, with their number.
         """
-        shots = cls._from_core(_core.shots_from_ray_cloud(cloud.xyz, cloud.attrs))
-        if shots.n_shots and np.all(np.abs(shots.origin[:: max(1, shots.n_shots // 10000)]) < 1e-6):
-            import warnings
+        import warnings
 
+        core, lost = _core.shots_from_ray_cloud(cloud.xyz, cloud.attrs)
+        shots = cls._from_core(core)
+        if lost:
+            warnings.warn(f"{lost} of the {len(cloud.xyz)} rays of this ray cloud have no length and were left "
+                          "out: they do not say where the scanner stood or where the pulse went", stacklevel=2)
+        if shots.n_shots and np.all(np.abs(shots.origin[:: max(1, shots.n_shots // 10000)]) < 1e-6):
             warnings.warn("every ray of this ray cloud starts at (0, 0, 0): it was written without sensor "
                           "positions, so ray-traced products (voxels, occlusion, sampling) will describe "
                           "pulses from the origin, not the scan", stacklevel=2)
