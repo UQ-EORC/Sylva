@@ -749,8 +749,10 @@ pub struct LayerState {
     pub survey: Option<Box<crate::survey::Survey>>,
     pub epochs: Option<Box<crate::epochs::EpochChange>>,
     pub voxels: Option<Arc<sylva_rs::voxel::RayVoxels>>,
+    pub labels_by_hand: bool,
+    pub stems_by_hand: bool,
 }
-pack_fields!(LayerState { name, path, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels });
+pack_fields!(LayerState { name, path, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels } new { labels_by_hand = false, stems_by_hand = false });
 
 impl LayerState {
     pub fn of(l: &Layer) -> LayerState {
@@ -777,12 +779,14 @@ impl LayerState {
             survey: l.survey.clone(),
             epochs: l.epochs.clone(),
             voxels: l.voxels.clone(),
+            labels_by_hand: l.labels_by_hand,
+            stems_by_hand: l.stems_made_by_hand(),
         }
     }
 
     /// Give a layer made of this state's points the rest of what it held.
     pub fn restore(self, l: &mut Layer) {
-        let LayerState { name: _, path: _, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud: _, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels } = self;
+        let LayerState { name: _, path: _, visible, style, show_points, hidden, selected_tree, reviewed, labels_edited, cloud: _, shots, trees, crowns, dtm, qsm, leaves, charts, pictures, survey, epochs, voxels, labels_by_hand, stems_by_hand } = self;
         l.visible = visible;
         l.style = style;
         l.check_source();
@@ -804,6 +808,8 @@ impl LayerState {
         l.survey = survey;
         l.epochs = epochs;
         l.voxels = voxels;
+        l.labels_by_hand = labels_by_hand;
+        l.stems_by_hand = stems_by_hand;
         l.colours_stale = true;
         l.overlay_stale = true;
         // What the project holds is in a file.

@@ -73,7 +73,7 @@ impl LayerSnapshot {
         LayerSnapshot {
             name: l.name.clone(),
             path: l.path.clone(),
-            unsaved: l.unsaved,
+            unsaved: l.holds_unsaved(),
             cloud: l.cloud.clone(),
             trees: l.trees.clone(),
             crowns: l.crowns.clone(),

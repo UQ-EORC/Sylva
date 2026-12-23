@@ -201,6 +201,13 @@ pub enum StemEdit {
     Reremove(Product),
 }
 
+impl StemEdit {
+    /// A stem added or deleted, rather than a product removed.
+    fn is_stem(&self) -> bool {
+        matches!(self, StemEdit::Added(_) | StemEdit::Deleted(_))
+    }
+}
+
 pub struct Layer {
     pub id: u64,
     pub name: String,
@@ -264,8 +271,18 @@ pub struct Layer {
     pub history: crate::segedit::History,
     /// The labels were edited since the tree records were last brought up to date.
     pub labels_edited: bool,
-    /// The layer holds results that are in no file: attributes computed or labels edited since it was read or saved.
+    /// The points hold work that is in no file: attributes computed or labels edited since they were read or saved.
     pub unsaved: bool,
+    /// The products made or changed since they were last written to a file,
+    /// each with a number that tells one making of it from the next.
+    marks: std::collections::BTreeMap<Product, u64>,
+    next_mark: u64,
+    /// The marks as they stood when the project being saved was gathered.
+    saving: std::collections::BTreeMap<Product, u64>,
+    /// The tree labels were corrected by hand, in the segmentation editor.
+    pub labels_by_hand: bool,
+    /// Stems were added or deleted by hand, in edits that can no longer be undone singly.
+    pub stems_by_hand: bool,
     /// The spread of the values the layer is coloured by, with what it was
     /// taken from; dropped when the values change.
     histogram: Option<(Source, Option<Histogram>)>,
@@ -335,6 +352,11 @@ impl Layer {
             history: Default::default(),
             labels_edited: false,
             unsaved: false,
+            marks: Default::default(),
+            next_mark: 0,
+            saving: Default::default(),
+            labels_by_hand: false,
+            stems_by_hand: false,
             histogram: None,
         };
         layer.style.source = layer.default_source();
@@ -582,6 +604,7 @@ impl Layer {
     pub fn set_chart(&mut self, chart: crate::analysis::Chart) {
         self.charts.retain(|c| c.title != chart.title);
         self.charts.push(chart);
+        self.mark(Product::Chart(0));
     }
 }
 
@@ -599,6 +622,123 @@ pub fn finite_bounds(cloud: &PointCloud) -> Option<([f64; 3], [f64; 3])> {
 }
 
 impl Layer {
+    /// A product was made or changed: until it is written to a file it is work that can be lost.
+    pub fn mark(&mut self, product: Product) {
+        self.next_mark += 1;
+        self.marks.insert(product, self.next_mark);
+    }
+
+    /// The mark of a product that is in no file, to be given back to [`Self::written`] once it is.
+    pub fn marked(&self, product: Product) -> Option<u64> {
+        self.marks.get(&product).copied()
+    }
+
+    /// A product was written to a file as it stood under `mark`. One that has changed since keeps its mark.
+    pub fn written(&mut self, product: Product, mark: Option<u64>) {
+        if mark.is_some() && self.marked(product) == mark {
+            self.marks.remove(&product);
+        }
+    }
+
+    /// The layer is being gathered into a project.
+    pub fn begin_save(&mut self) {
+        // A product that was removed is not in the project, and may be put back.
+        let held: std::collections::BTreeSet<Product> = self.products().into_iter().map(|(p, _)| p).collect();
+        self.saving = self.marks.iter().filter(|(p, _)| held.contains(p)).map(|(p, m)| (*p, *m)).collect();
+    }
+
+    /// The project that was gathered is in its file.
+    pub fn end_save(&mut self) {
+        for (product, mark) in std::mem::take(&mut self.saving) {
+            self.written(product, Some(mark));
+        }
+    }
+
+    /// What the layer holds that is in no file, each with what writes it. A
+    /// project holds all of it. The charts share one mark, as do the images.
+    pub fn unsaved_work(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.unsaved {
+            out.push("attributes of the points (Save layer as)");
+        }
+        for (product, held, what) in [
+            (Product::Terrain, self.dtm.is_some(), "the terrain model (Export terrain model)"),
+            (Product::Stems, !self.trees.is_empty(), "the tree table (Export CSV)"),
+            (Product::Models, self.qsm.is_some(), "structure models (Export cylinders)"),
+            (Product::Leaves, self.leaves.is_some(), "leaves (Export leaves)"),
+            (Product::Change, self.epochs.is_some(), "the tree change (Export)"),
+            (Product::Survey, self.survey.is_some(), "the coregistration (Save transforms)"),
+            (Product::Chart(0), !self.charts.is_empty(), "charts"),
+            (Product::Picture(0), !self.pictures.is_empty(), "images"),
+        ] {
+            if held && self.marks.contains_key(&product) {
+                out.push(what);
+            }
+        }
+        out
+    }
+
+    /// Whether removing the layer would lose work.
+    pub fn holds_unsaved(&self) -> bool {
+        !self.unsaved_work().is_empty()
+    }
+
+    /// The trees were found, labelled or numbered anew: what was computed
+    /// for them as they were goes. The names of what went, for the log.
+    pub fn clear_tree_results(&mut self) -> Vec<&'static str> {
+        let mut cleared = Vec::new();
+        if self.qsm.take().is_some() {
+            self.qsm_gpu.clear();
+            cleared.push("structure models");
+        }
+        if self.leaves.take().is_some() {
+            self.leaves_gpu.clear();
+            cleared.push("leaves");
+        }
+        if !self.crowns.is_empty() {
+            self.crowns.clear();
+            cleared.push("crown metrics");
+        }
+        if self.epochs.take().is_some() {
+            cleared.push("tree change");
+        }
+        cleared
+    }
+
+    /// Whether stems were added or deleted by hand since they were last detected.
+    pub fn stems_made_by_hand(&self) -> bool {
+        self.stems_by_hand || self.stem_undo.iter().any(StemEdit::is_stem)
+    }
+
+    /// What would be lost, and is not quickly made again, if the stems
+    /// (`stems`) or the tree labels (`labels`) were made anew, or, with
+    /// neither, the trees renumbered.
+    pub fn lost_with_trees(&self, stems: bool, labels: bool) -> Vec<String> {
+        let mut lost = Vec::new();
+        if stems && self.stems_made_by_hand() {
+            lost.push("the stems added and deleted by hand".to_string());
+        }
+        if labels && self.labels_by_hand {
+            lost.push("the tree labels corrected by hand".to_string());
+        }
+        if !self.reviewed.is_empty() {
+            lost.push(format!("the marks of {} trees reviewed", self.reviewed.len()));
+        }
+        if let Some(set) = &self.qsm {
+            lost.push(format!("{} structure models", set.models.models.len()));
+        }
+        if self.leaves.is_some() {
+            lost.push("the leaves placed on the models".to_string());
+        }
+        if self.epochs.is_some() {
+            lost.push("the tree change".to_string());
+        }
+        if !lost.is_empty() && !self.crowns.is_empty() {
+            lost.push("the crown metrics".to_string());
+        }
+        lost
+    }
+
     /// The products the layer holds, each with the name it is listed under.
     pub fn products(&self) -> Vec<(Product, String)> {
         let mut out = vec![(Product::Points, "Points".to_string())];
@@ -674,6 +814,7 @@ impl Layer {
     }
 
     fn insert_tree(&mut self, tree: Tree) {
+        self.mark(Product::Stems);
         self.selected_tree = Some(tree.tree_id);
         self.trees.push(tree);
         self.overlay_stale = true;
@@ -701,6 +842,7 @@ impl Layer {
     fn take_tree(&mut self, tree_id: i64) -> Option<TakenTree> {
         let at = self.trees.iter().position(|t| t.tree_id == tree_id)?;
         let tree = self.trees.remove(at);
+        self.mark(Product::Stems);
         let crown = self.crowns.remove(&tree_id);
         let reviewed = self.reviewed.remove(&(tree_id as i32));
         if self.selected_tree == Some(tree_id) {
@@ -734,6 +876,7 @@ impl Layer {
             model.height = models.heights.iter().position(|(t, _)| *t == tree_id).map(|k| models.heights.remove(k).1);
             self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
             self.qsm_stale = true;
+            self.mark(Product::Models);
         }
         model
     }
@@ -764,6 +907,7 @@ impl Layer {
         }
         self.qsm = Some(Box::new(crate::analysis::QsmSet::new(models)));
         self.qsm_stale = true;
+        self.mark(Product::Models);
     }
 
     /// Delete the structure model of one tree; the tree and its points stay.
@@ -801,6 +945,7 @@ impl Layer {
         self.put_model(id, model);
         self.selected_tree = Some(id);
         self.trees.insert(at.min(self.trees.len()), tree);
+        self.mark(Product::Stems);
         self.overlay_stale = true;
     }
 
@@ -872,6 +1017,7 @@ impl Layer {
     /// and what was recorded no longer fits them. Products removed that do
     /// not rest on the trees can still be put back.
     pub fn forget_stem_edits(&mut self) {
+        self.stems_by_hand = self.stems_made_by_hand();
         let rests_on_trees = |e: &StemEdit| !matches!(e, StemEdit::Removed(t) if !matches!(t.product(), Product::Stems | Product::Models | Product::Leaves | Product::Change));
         self.stem_undo.retain(|e| !rests_on_trees(e));
         self.stem_redo.clear();

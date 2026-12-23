@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 
 use super::{row, App, Next, Tab};
 use crate::analysis::{self, Chart};
+use crate::layer::Product;
 use crate::ops::{self, Outcome};
 use crate::settings;
 use crate::survey;
@@ -78,7 +79,8 @@ impl App {
                 }
                 if ui.add_enabled(idle && leaves.is_some(), egui::Button::new("Export leaves…")).clicked() {
                     if let (Some(mesh), Some(path)) = (leaves, rfd::FileDialog::new().set_file_name("leaves.obj").add_filter("OBJ", &["obj"]).save_file()) {
-                        self.jobs.push("Exporting leaves", move || analysis::export_leaves(&mesh, &path));
+                        let mark = self.viewer.layer(id).and_then(|l| l.marked(Product::Leaves));
+                        self.jobs.push("Exporting leaves", move || ops::exported(analysis::export_leaves(&mesh, &path), id, Product::Leaves, mark));
                     }
                 }
             });
@@ -354,7 +356,7 @@ impl App {
         });
 
         if let Some(next) = step {
-            self.queue_step(id, next);
+            self.request_steps(id, vec![next]);
         }
     }
 
@@ -584,13 +586,17 @@ impl App {
         if save {
             if let Some(path) = rfd::FileDialog::new().set_file_name("image.png").add_filter("PNG", &["png"]).save_file() {
                 let p = picture.clone();
-                self.jobs.push("Saving image", move || ops::write_png(&path, [p.size[0] as u32, p.size[1] as u32], &p.rgba).map(|()| Outcome::Note(format!("Wrote '{}' to {}", p.title, path.display()))));
+                let mark = self.viewer.layer(id).filter(|l| l.pictures.len() == 1).and_then(|l| l.marked(Product::Picture(0)));
+                self.jobs.push("Saving image", move || {
+                    let written = ops::write_png(&path, [p.size[0] as u32, p.size[1] as u32], &p.rgba);
+                    ops::exported(written.map(|()| Outcome::Note(format!("Wrote '{}' to {}", p.title, path.display()))), id, Product::Picture(0), mark)
+                });
             }
         }
     }
 
     fn epochs_table(&mut self, ui: &mut egui::Ui) {
-        let Some(change) = self.selected_layer().and_then(|l| l.epochs.clone()) else { return };
+        let Some((id, change)) = self.selected_layer().and_then(|l| Some((l.id, l.epochs.clone()?))) else { return };
         let count = |s: &str| change.rows.iter().filter(|r| r.status == s).count();
         ui.horizontal(|ui| {
             ui.strong(format!("To {}", change.other));
@@ -603,7 +609,8 @@ impl App {
                 if ui.button("Export…").on_hover_text("The tree table, the plot summary and the model change, as CSV files into a folder").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         let change = change.clone();
-                        self.jobs.push("Exporting change", move || crate::epochs::export(&change, &dir));
+                        let mark = self.viewer.layer(id).and_then(|l| l.marked(Product::Change));
+                        self.jobs.push("Exporting change", move || ops::exported(crate::epochs::export(&change, &dir), id, Product::Change, mark));
                     }
                 }
             });
@@ -713,7 +720,8 @@ impl App {
                 if ui.add_enabled(idle, egui::Button::new("Export cylinders…")).on_hover_text("One cylinder table per tree, into a folder").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         let set = set.clone();
-                        self.jobs.push("Exporting cylinders", move || analysis::export_qsm_cylinders(&set, &dir));
+                        let mark = self.viewer.layer(id).and_then(|l| l.marked(Product::Models));
+                        self.jobs.push("Exporting cylinders", move || ops::exported(analysis::export_qsm_cylinders(&set, &dir), id, Product::Models, mark));
                     }
                 }
                 if ui.add_enabled(idle, egui::Button::new("Export table…")).on_hover_text(if filter.is_set() { "The rows shown: those that pass the thresholds set on the table. The cylinders and meshes are exported for every model" } else { "One row a model" }).clicked() {
@@ -775,6 +783,7 @@ impl App {
 
     fn charts(&mut self, ui: &mut egui::Ui) {
         let Some(layer) = self.selected_layer() else { return };
+        let id = layer.id;
         let charts = layer.charts.clone();
         self.chart = self.chart.min(charts.len().saturating_sub(1));
         let Some(chart) = charts.get(self.chart) else { return };
@@ -802,13 +811,15 @@ impl App {
         if export {
             if let Some(path) = rfd::FileDialog::new().set_file_name("chart.csv").add_filter("CSV", &["csv"]).save_file() {
                 let (text, title) = (chart.csv(), chart.title.clone());
-                self.jobs.push("Exporting chart", move || ops::write_text(&path, &text, &format!("the values of '{title}'")));
+                // The charts share a mark: a file of one holds them all only where there is one.
+                let mark = self.viewer.layer(id).filter(|l| l.charts.len() == 1).and_then(|l| l.marked(Product::Chart(0)));
+                self.jobs.push("Exporting chart", move || ops::exported(ops::write_text(&path, &text, &format!("the values of '{title}'")), id, Product::Chart(0), mark));
             }
         }
     }
 
     fn survey_table(&mut self, ui: &mut egui::Ui) {
-        let Some(survey) = self.selected_layer().and_then(|l| l.survey.clone()) else { return };
+        let Some((id, survey)) = self.selected_layer().and_then(|l| Some((l.id, l.survey.clone()?))) else { return };
         ui.horizontal(|ui| {
             ui.strong(format!("{} of {} scans registered", survey.n_registered(), survey.scans.len()));
             let accepted = survey.links.iter().filter(|l| l.accepted).count();
@@ -823,7 +834,8 @@ impl App {
                 if ui.button("Save transforms…").on_hover_text("transforms.json, report.txt and one matrix per scan, into a folder").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         let survey = survey.clone();
-                        self.jobs.push("Saving transforms", move || survey::save(&survey, &dir).map(Outcome::Note));
+                        let mark = self.viewer.layer(id).and_then(|l| l.marked(Product::Survey));
+                        self.jobs.push("Saving transforms", move || ops::exported(survey::save(&survey, &dir).map(Outcome::Note), id, Product::Survey, mark));
                     }
                 }
             });

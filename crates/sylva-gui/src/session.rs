@@ -79,6 +79,7 @@ impl App {
             path.set_file_name(name);
         }
         let (project, ids) = self.project();
+        self.viewer.layers.iter_mut().for_each(crate::layer::Layer::begin_save);
         self.jobs.push(format!("Saving the project {}", ops::file_name(&path)), move || project::save(&project, &ids, &path));
     }
 

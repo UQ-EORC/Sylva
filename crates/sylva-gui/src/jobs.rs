@@ -307,7 +307,7 @@ mod tests {
         // The labels the plot was made with would do the tools' work for them.
         cloud.attrs.remove("tree_id");
         cloud.attrs.remove("classification");
-        let raw = cloud.clone();
+        let raw = std::sync::Arc::new(cloud.clone());
         let dir = std::env::temp_dir().join(format!("sylva-cancel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("plot.laz");

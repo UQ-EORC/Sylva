@@ -19,6 +19,8 @@ pub enum Confirm {
     Quit,
     /// Open this project in the place of a session that holds unsaved work.
     OpenProject(std::path::PathBuf),
+    /// Run steps that make the trees of a layer anew, discarding what is listed.
+    ReplaceTrees { layer: u64, steps: Vec<super::Next>, lost: Vec<String> },
 }
 
 /// The longest round length (1, 2 or 5 times a power of ten) not above `max`.
@@ -163,6 +165,8 @@ impl App {
         self.workflow.retain(|(l, _)| *l != id);
         if self.selected == Some(id) {
             self.selected = self.viewer.layers.last().map(|l| l.id);
+            // Not a choice of the user's: what is running may still take the selection.
+            self.selected_before = self.selected;
         }
         if self.pick.as_ref().is_some_and(|p| p.layer == id) {
             self.pick = None;
@@ -171,7 +175,7 @@ impl App {
 
     /// Remove a layer, asking first if it holds work that was not saved.
     pub(super) fn ask_remove_layer(&mut self, id: u64) {
-        if self.viewer.layer(id).is_some_and(|l| l.unsaved) {
+        if self.viewer.layer(id).is_some_and(|l| l.holds_unsaved()) {
             self.confirm = Some(Confirm::RemoveLayer(id));
         } else {
             self.remove_layer(id);
@@ -180,7 +184,12 @@ impl App {
 
     /// The names of the layers that hold unsaved work.
     pub fn unsaved_layers(&self) -> Vec<String> {
-        self.viewer.layers.iter().filter(|l| l.unsaved).map(|l| l.name.clone()).collect()
+        self.viewer.layers.iter().filter(|l| l.holds_unsaved()).map(|l| l.name.clone()).collect()
+    }
+
+    /// Each layer that holds unsaved work with what it holds, for the questions.
+    fn unsaved_list(&self) -> String {
+        self.viewer.layers.iter().filter(|l| l.holds_unsaved()).map(|l| format!("  {}: {}", l.name, l.unsaved_work().join(", "))).collect::<Vec<_>>().join("\n")
     }
 
     /// Closing the window with unsaved work asks first.
@@ -200,15 +209,15 @@ impl App {
                     self.confirm = None;
                     return;
                 };
-                ("Remove the layer?", format!("{} holds results that were not saved. Removing it discards them.", layer.name), "Remove without saving")
+                ("Remove the layer?", format!("Removing {} discards what is in no file:\n{}", layer.name, layer.unsaved_work().iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")), "Remove without saving")
             }
             Confirm::Quit => {
-                let names = self.unsaved_layers();
-                ("Quit Sylva?", format!("These layers hold results that were not saved:\n{}", names.iter().map(|n| format!("  {n}")).collect::<Vec<_>>().join("\n")), "Quit without saving")
+                ("Quit Sylva?", format!("These layers hold results that are in no file. File > Save project keeps all of them.\n{}", self.unsaved_list()), "Quit without saving")
             }
-            Confirm::OpenProject(path) => {
-                let names = self.unsaved_layers();
-                ("Open the project?", format!("{} takes the place of what is open. These layers hold results that were not saved:\n{}", ops::file_name(path), names.iter().map(|n| format!("  {n}")).collect::<Vec<_>>().join("\n")), "Open without saving")
+            Confirm::OpenProject(path) => ("Open the project?", format!("{} takes the place of what is open. These layers hold results that are in no file:\n{}", ops::file_name(path), self.unsaved_list()), "Open without saving"),
+            Confirm::ReplaceTrees { layer, lost, .. } => {
+                let name = self.viewer.layer(*layer).map_or("the layer", |l| l.name.as_str());
+                ("Replace the trees?", format!("This makes the trees of {name} anew and discards:\n{}\nThis cannot be undone. To keep them, save the project under another name first.", lost.iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")), "Replace the trees")
             }
         };
         let mut answer = None;
@@ -240,6 +249,7 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     Confirm::OpenProject(path) => self.load_project(path),
+                    Confirm::ReplaceTrees { layer, steps, .. } => self.run_steps(layer, steps),
                 }
             }
             Some(false) => self.confirm = None,

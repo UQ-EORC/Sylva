@@ -165,8 +165,9 @@ impl Viewer {
     pub fn apply(&mut self, outcome: Outcome) -> (Option<u64>, String) {
         match outcome {
             Outcome::Layer { name, path, cloud, note } => (Some(self.add_layer(name, path, cloud)), note),
-            Outcome::Update { layer, attrs, colour_by, trees, dtm, note } => {
+            Outcome::Update { layer, attrs, colour_by, trees, dtm, mut note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
+                let labelled = attrs.iter().any(|(name, _)| name == "tree_id");
                 if !attrs.is_empty() {
                     l.unsaved = true;
                     // In place: the step that computed these has let go of the cloud, so nothing is copied.
@@ -184,30 +185,44 @@ impl Viewer {
                     l.set_source(crate::layer::Source::Attr(name));
                 }
                 if let Some(trees) = trees {
-                    // The stems were found or numbered anew: the edits by hand no longer fit them.
+                    // The stems were found or numbered anew: the edits by hand no longer fit them,
+                    // nor does what was computed for the trees as they were.
                     l.forget_stem_edits();
+                    let mut cleared = l.clear_tree_results();
+                    if !l.reviewed.is_empty() {
+                        l.reviewed.clear();
+                        cleared.push("review marks");
+                    }
+                    if !cleared.is_empty() {
+                        note.push_str(&format!(". Cleared, as they belonged to the trees before: {}", cleared.join(", ")));
+                    }
+                    if labelled {
+                        l.labels_by_hand = false;
+                    } else {
+                        l.stems_by_hand = false;
+                        if l.cloud.attr("tree_id").is_some() {
+                            note.push_str(". The labels of the points (tree_id) still name the trees before: segment the trees again");
+                        }
+                    }
                     l.trees = trees;
+                    l.mark(Product::Stems);
                     l.selected_tree = None;
                     l.overlay_stale = true;
                 }
                 if let Some(dtm) = dtm {
                     l.forget_removed(Product::Terrain);
                     l.dtm = Some(dtm);
+                    l.mark(Product::Terrain);
                     l.overlay_stale = true;
                 }
                 (Some(layer), note)
             }
             Outcome::Pruned { layer, tree_id, trees, note } => {
+                // Pruning keeps the labels of the trees it keeps, so work by hand is still in them.
+                let by_hand = self.layer(layer).is_some_and(|l| l.labels_by_hand);
                 let (id, stored) = self.apply(Outcome::Update { layer, attrs: vec![("tree_id".into(), tree_id)], colour_by: Some("tree_id".into()), trees: Some(trees), dtm: None, note });
                 if let Some(l) = id.and_then(|id| self.layer_mut(id)) {
-                    // Keyed by the old tree numbers.
-                    l.qsm = None;
-                    l.qsm_stale = true;
-                    l.leaves = None;
-                    l.leaves_stale = true;
-                    l.crowns.clear();
-                    l.epochs = None;
-                    l.reviewed.clear();
+                    l.labels_by_hand = by_hand;
                 }
                 (id, stored)
             }
@@ -216,6 +231,7 @@ impl Viewer {
                 l.forget_removed(Product::Models);
                 l.qsm = Some(set);
                 l.qsm_stale = true;
+                l.mark(Product::Models);
                 (Some(layer), note)
             }
             Outcome::Chart { layer, chart, note } => {
@@ -226,6 +242,8 @@ impl Viewer {
             Outcome::Crowns { layer, crowns, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 l.crowns = crowns.into_iter().collect();
+                // They are columns of the tree table.
+                l.mark(Product::Stems);
                 (Some(layer), note)
             }
             Outcome::Quality { layer, residual, chart, note } => {
@@ -244,6 +262,7 @@ impl Viewer {
                     l.set_source(crate::layer::Source::Attr("scan_id".into()));
                 }
                 l.survey = Some(survey);
+                l.mark(Product::Survey);
                 l.overlay_stale = true;
                 (Some(id), note)
             }
@@ -256,6 +275,7 @@ impl Viewer {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 l.pictures.retain(|p| p.title != picture.title);
                 l.pictures.push(picture);
+                l.mark(Product::Picture(0));
                 (Some(layer), note)
             }
             Outcome::Voxels { source, name, cloud, grid, chart, note } => {
@@ -265,6 +285,8 @@ impl Viewer {
                 let id = self.add_layer(name, None, cloud);
                 let l = self.layer_mut(id).expect("the layer was just added");
                 l.voxels = Some(grid);
+                // Traced from the pulses, which takes long to do again.
+                l.unsaved = true;
                 l.set_chart(chart);
                 l.set_source(crate::layer::Source::Attr("pad_fpl".into()));
                 (Some(id), note)
@@ -274,12 +296,14 @@ impl Viewer {
                 l.forget_removed(Product::Leaves);
                 l.leaves = Some(Arc::new(*mesh));
                 l.leaves_stale = true;
+                l.mark(Product::Leaves);
                 (Some(layer), note)
             }
             Outcome::Epochs { layer, change, note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 l.forget_removed(Product::Change);
                 l.epochs = Some(change);
+                l.mark(Product::Change);
                 (Some(layer), note)
             }
             Outcome::Many(outcomes) => {
@@ -297,16 +321,27 @@ impl Viewer {
             Outcome::ProjectSaved { path: _, layers, note } => {
                 for (id, written) in layers {
                     // A layer changed while the project was being written holds work that is not in it.
-                    if let Some(l) = self.layer_mut(id).filter(|l| Arc::ptr_eq(&l.cloud, &written)) {
+                    let Some(l) = self.layer_mut(id) else { continue };
+                    if Arc::ptr_eq(&l.cloud, &written) {
                         l.unsaved = false;
                     }
+                    l.end_save();
                 }
                 (None, note)
             }
             Outcome::Note(note) => (None, note),
-            Outcome::Saved { layer, path, note } => {
+            Outcome::Exported { layer, product, mark, note } => {
                 if let Some(l) = self.layer_mut(layer) {
-                    l.unsaved = false;
+                    l.written(product, mark);
+                }
+                (None, note)
+            }
+            Outcome::Saved { layer, path, cloud, note } => {
+                if let Some(l) = self.layer_mut(layer) {
+                    // Points changed while they were being written hold work that is not in the file.
+                    if Arc::ptr_eq(&l.cloud, &cloud) {
+                        l.unsaved = false;
+                    }
                     l.path = Some(path);
                 }
                 (None, note)

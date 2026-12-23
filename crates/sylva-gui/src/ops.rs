@@ -42,7 +42,7 @@ pub enum Outcome {
     /// Pulse data to add as a layer of its echoes.
     Pulses { name: String, shots: Box<sylva_rs::Shots>, note: String },
     /// A layer was written to a file: it holds no unsaved work until it changes again.
-    Saved { layer: u64, path: std::path::PathBuf, note: String },
+    Saved { layer: u64, path: std::path::PathBuf, cloud: std::sync::Arc<PointCloud>, note: String },
     /// A picture to show with a layer.
     Picture { layer: u64, picture: crate::pulses::Picture, note: String },
     /// A ray-traced voxel grid: its sampled voxels as a new layer, and a chart for the layer it came from.
@@ -61,6 +61,8 @@ pub enum Outcome {
     ProjectSaved { path: PathBuf, layers: Vec<(u64, std::sync::Arc<PointCloud>)>, note: String },
     /// Several results of one step, applied in order.
     Many(Vec<Outcome>),
+    /// A product of a layer was written to a file whole, as it stood under `mark`.
+    Exported { layer: u64, product: crate::layer::Product, mark: Option<u64>, note: String },
     /// Nothing but a line for the log (a file was written).
     Note(String),
 }
@@ -112,9 +114,17 @@ pub fn synthetic_plot() -> OpResult {
     Ok(Outcome::Layer { name: "synthetic plot".into(), path: None, cloud, note })
 }
 
-pub fn save(layer: u64, cloud: &PointCloud, path: &Path) -> OpResult {
+/// Say of an export that it holds all of a product, so that the product is no longer unsaved work.
+pub fn exported(result: OpResult, layer: u64, product: crate::layer::Product, mark: Option<u64>) -> OpResult {
+    result.map(|outcome| match outcome {
+        Outcome::Note(note) => Outcome::Exported { layer, product, mark, note },
+        other => other,
+    })
+}
+
+pub fn save(layer: u64, cloud: &std::sync::Arc<PointCloud>, path: &Path) -> OpResult {
     sylva_rs::io::write(cloud, path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Outcome::Saved { layer, path: path.to_path_buf(), note: format!("Wrote {} points to {}", count(cloud.len()), path.display()) })
+    Ok(Outcome::Saved { layer, path: path.to_path_buf(), cloud: cloud.clone(), note: format!("Wrote {} points to {}", count(cloud.len()), path.display()) })
 }
 
 fn derived(name: &str, suffix: &str, cloud: PointCloud, before: usize) -> OpResult {
