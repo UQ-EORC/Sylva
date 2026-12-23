@@ -21,21 +21,40 @@ pub struct Scanner {
 /// Most positions kept of the pulses of a moving scanner.
 pub const MOST: usize = 2000;
 
-/// The positions the pulses left from, in the order they come. Those within
-/// a millimetre are one. Of a moving scanner, which has about one a pulse,
-/// evenly chosen ones are kept.
+/// Origins nearer to one another than this (m) are one position: ray clouds
+/// carry them with rounding noise.
+const SAME: f64 = 0.02;
+
+/// The positions the pulses left from, in the order they come. A pulse of no
+/// length says nothing of the scanner and is passed over: ray clouds hold
+/// them for points whose ray was lost, with the point itself as the origin.
+/// Of a moving scanner, which has about one position a pulse, evenly chosen
+/// ones are kept.
 pub fn from_shots(shots: &Shots) -> Vec<Scanner> {
-    let key = |p: &Point| p.map(|v| (v * 1000.0).round() as i64);
-    let mut seen = std::collections::HashSet::new();
+    let cell = |p: &Point| p.map(|v| (v / SAME).floor() as i64);
+    let near = |a: &Point, b: &Point| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < SAME * SAME;
+    // The positions found, by cell: one within `SAME` lies in the same cell or one beside it.
+    let mut cells: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
     let mut found: Vec<Point> = Vec::new();
-    let mut last = None;
-    for p in shots.origin.iter().filter(|p| p.iter().all(|v| v.is_finite())) {
-        let k = key(p);
+    let mut last: Option<Point> = None;
+    for (i, p) in shots.origin.iter().enumerate() {
         // A scan is one position for millions of pulses on end.
-        if last != Some(k) && seen.insert(k) {
-            found.push(*p);
+        if last.is_some_and(|l| near(&l, p)) || !p.iter().all(|v| v.is_finite()) {
+            continue;
         }
-        last = Some(k);
+        let echoes = &shots.echo_range[shots.echo_start[i]..shots.echo_start[i] + shots.echo_count[i] as usize];
+        let aimed = shots.direction[i].iter().map(|v| v * v).sum::<f64>() > 0.5;
+        if !aimed || (!echoes.is_empty() && echoes.iter().all(|r| *r < 1e-3)) {
+            continue;
+        }
+        let c = cell(p);
+        let known = (0..27).filter_map(|k| cells.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1])).flatten().copied().find(|&j| near(&found[j], p));
+        let j = known.unwrap_or_else(|| {
+            cells.entry(c).or_default().push(found.len());
+            found.push(*p);
+            found.len() - 1
+        });
+        last = Some(found[j]);
     }
     let n = found.len();
     let kept: Vec<Point> = if n > MOST { (0..MOST).map(|i| found[i * n / MOST]).collect() } else { found };
@@ -210,6 +229,13 @@ mod tests {
         let (a, b) = ([1.0, 2.0, 3.0], [5.0, 2.0, 3.0]);
         let found = from_shots(&shots(vec![a, a, [1.0001, 2.0, 3.0], b, a]));
         assert_eq!(found.iter().map(|s| s.at).collect::<Vec<_>>(), [a, b]);
+        // Rounding noise across the edge of a cell, and points whose ray was lost, add none.
+        let mut rays = sylva_rs::PointCloud::new(vec![[4.0, 0.0, 0.0], [7.0, 1.0, 0.0], [9.0, 9.0, 9.0], [3.0, 8.0, 1.0]]);
+        for (name, v) in [("nx", [-4.0, -7.0001, 0.0, 0.0]), ("ny", [0.0, -1.0001, 0.0, 0.0]), ("nz", [0.0; 4])] {
+            rays.attrs.insert(name.into(), sylva_rs::Attr::F64(v.to_vec()));
+        }
+        let found = from_shots(&Shots::from_ray_cloud(&rays).unwrap());
+        assert_eq!(found.iter().map(|s| s.at).collect::<Vec<_>>(), [[0.0; 3]]);
         let moving = from_shots(&shots((0..10_000).map(|i| [i as f64, 0.0, 0.0]).collect()));
         assert!(moving.len() == MOST && moving[0].at[0] == 0.0 && moving[MOST - 1].at[0] > 9900.0);
     }
