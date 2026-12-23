@@ -80,8 +80,12 @@ sylva-gui --demo                                   # a small synthetic plot
   M3C2 between two epochs; change tree by tree (survivors, deaths and
   recruits, increments with their uncertainty, the plot summary) and of
   the structure models; a self-contained HTML report of a coregistration.
+- **Scanner positions**: those of a coregistration, of pulses, or read from
+  a project folder, matrices or a table, marked and named in the view, with
+  the view from each.
 - **Scan quality**: range noise and the offset of each scan, from the stems.
-- **Batch jobs**: the same steps on many files, one after another, each
+- **Batch jobs**: the same steps on many files, from cropping, filtering and
+  thinning to the structure models, one after another, each
   read, processed, written and closed before the next; a batch is saved
   with its settings as one file, run with `--batch`, or copied as a shell
   script of `sylva` commands.

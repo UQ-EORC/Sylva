@@ -20,8 +20,14 @@ use super::{commands, App, Next};
 use crate::ops::{self, Outcome};
 
 /// The steps a batch can run, in the order they run, with their names in a plan file.
-pub(super) const STEPS: [(Next, &str, &str); 8] = [
+pub(super) const STEPS: [(Next, &str, &str); 14] = [
+    (Next::Crop, "crop", "Crop"),
+    (Next::Filter, "filter", "Filter points"),
+    (Next::Outliers, "outliers", "Remove outliers"),
+    (Next::Voxel, "voxel", "Voxel downsample"),
+    (Next::Random, "random", "Random subsample"),
     (Next::Ground, "ground", "Ground and heights"),
+    (Next::FilterHeights, "filter_heights", "Filter after heights"),
     (Next::Stems, "stems", "Detect stems"),
     (Next::Segment, "segment", "Segment trees"),
     (Next::Prune, "prune", "Prune trees"),
@@ -31,12 +37,91 @@ pub(super) const STEPS: [(Next, &str, &str); 8] = [
     (Next::Qsm, "models", "Build structure models"),
 ];
 
+/// What the crop of a batch keeps of each file.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Cut {
+    /// A circle about `centre`, or about the middle of each file, from `zmin` to `zmax`.
+    Circle { centre: Option<[f64; 2]>, radius: f64, zmin: Option<f64>, zmax: Option<f64> },
+    Box { min: [f64; 3], max: [f64; 3], outside: bool },
+    /// A polygon drawn over a view of the scene, with that view.
+    Polygon { origin: [f64; 3], view_proj: crate::camera::Mat4, size: [f32; 2], corners: Vec<[f32; 2]>, outside: bool },
+}
+
+impl Default for Cut {
+    fn default() -> Self {
+        Cut::Circle { centre: None, radius: 20.0, zmin: None, zmax: None }
+    }
+}
+
+impl Cut {
+    /// The shape in the hand of the crop tool; None while it is not complete.
+    pub fn drawn(tool: &super::crop::Tool, origin: [f64; 3], outside: bool) -> Option<Cut> {
+        use super::crop::Shape;
+        match &tool.shape {
+            Shape::Box { min, max } => Some(Cut::Box { min: *min, max: *max, outside }),
+            Shape::Polygon(Some(d)) if d.points.len() >= 3 => Some(Cut::Polygon { origin, view_proj: d.camera.view(d.size[0] / d.size[1]).view_proj, size: d.size, corners: d.points.clone(), outside }),
+            Shape::Polygon(_) => None,
+        }
+    }
+
+    pub fn apply(&self, name: &str, cloud: &sylva_rs::PointCloud) -> ops::OpResult {
+        match self {
+            Cut::Circle { centre, radius, zmin, zmax } => {
+                let centre = match centre {
+                    Some(c) => *c,
+                    None => {
+                        let (lo, hi) = cloud.bounds().ok_or("the file holds no points")?;
+                        [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])]
+                    }
+                };
+                ops::crop_cylinder(name, cloud, centre, *radius, (*zmin, *zmax))
+            }
+            Cut::Box { min, max, outside } => ops::crop_box(name, cloud, *min, *max, *outside),
+            Cut::Polygon { origin, view_proj, size, corners, outside } => ops::crop_polygon(name, cloud, *origin, view_proj, *size, corners, *outside),
+        }
+    }
+
+    fn document(&self) -> Value {
+        match self {
+            Cut::Circle { centre, radius, zmin, zmax } => json!({ "circle": { "centre": centre, "radius": radius, "zmin": zmin, "zmax": zmax } }),
+            Cut::Box { min, max, outside } => json!({ "box": { "min": min, "max": max, "outside": outside } }),
+            Cut::Polygon { origin, view_proj, size, corners, outside } => json!({ "polygon": { "origin": origin, "view_proj": view_proj, "size": size, "corners": corners, "outside": outside } }),
+        }
+    }
+
+    fn from_document(doc: &Value) -> Result<Cut, String> {
+        fn take<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<T, String> {
+            serde_json::from_value(v.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("the crop of the batch: {key}: {e}"))
+        }
+        if let Some(c) = doc.get("circle") {
+            Ok(Cut::Circle { centre: take(c, "centre")?, radius: take(c, "radius")?, zmin: take(c, "zmin")?, zmax: take(c, "zmax")? })
+        } else if let Some(b) = doc.get("box") {
+            Ok(Cut::Box { min: take(b, "min")?, max: take(b, "max")?, outside: take(b, "outside")? })
+        } else if let Some(p) = doc.get("polygon") {
+            Ok(Cut::Polygon { origin: take(p, "origin")?, view_proj: take(p, "view_proj")?, size: take(p, "size")?, corners: take(p, "corners")?, outside: take(p, "outside")? })
+        } else {
+            Err("the crop of the batch is neither a circle, a box nor a polygon".into())
+        }
+    }
+
+    /// The crop in a line, for the window.
+    fn says(&self) -> String {
+        match self {
+            Cut::Circle { .. } => "a circle".into(),
+            Cut::Box { min, max, outside } => format!("{} the box x {:.2} to {:.2}, y {:.2} to {:.2}, z {:.2} to {:.2}", if *outside { "outside" } else { "inside" }, min[0], max[0], min[1], max[1], min[2], max[2]),
+            Cut::Polygon { corners, outside, .. } => format!("{} the polygon of {} corners, as drawn in the view", if *outside { "outside" } else { "inside" }, corners.len()),
+        }
+    }
+}
+
 /// What a batch does.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Plan {
     pub inputs: Vec<PathBuf>,
     /// The steps to run, of [`STEPS`] and in that order.
     pub steps: Vec<Next>,
+    /// What the crop keeps, where it is one of the steps.
+    pub crop: Cut,
     /// Where the results go; beside each input when not given.
     pub out_dir: Option<PathBuf>,
     /// Write the cloud with the attributes the steps gave it, in this format.
@@ -52,7 +137,7 @@ pub(super) struct Plan {
 
 impl Default for Plan {
     fn default() -> Self {
-        Plan { inputs: Vec::new(), steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune], out_dir: None, cloud: true, cloud_format: "laz".into(), trees: true, terrain: false, models: true, keep_layers: false }
+        Plan { inputs: Vec::new(), steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune], crop: Cut::default(), out_dir: None, cloud: true, cloud_format: "laz".into(), trees: true, terrain: false, models: true, keep_layers: false }
     }
 }
 
@@ -64,6 +149,7 @@ impl Plan {
             "sylva_gui_batch": 1,
             "inputs": self.inputs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             "steps": steps,
+            "crop": self.crop.document(),
             "output_folder": self.out_dir.as_ref().map(|p| p.display().to_string()),
             "write": { "cloud": self.cloud, "cloud_format": self.cloud_format, "trees": self.trees, "terrain": self.terrain, "models": self.models },
             "keep_layers": self.keep_layers,
@@ -93,6 +179,12 @@ impl Plan {
         let base = Plan::default();
         Ok(Plan {
             inputs: list("inputs").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
+            crop: match doc.get("crop") {
+                Some(c) => Cut::from_document(c)?,
+                // Without its crop a batch would run on the whole of each file.
+                None if steps.contains(&Next::Crop) => return Err("the batch crops, and does not say to what: it holds no 'crop'".into()),
+                None => Cut::default(),
+            },
             steps,
             out_dir: doc.get("output_folder").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from),
             cloud: flag("cloud", base.cloud),
@@ -128,10 +220,33 @@ impl Plan {
         None
     }
 
+    /// What is wrong with the plan under the settings it would run with.
+    pub fn problem_with(&self, params: &super::Params) -> Option<String> {
+        if let Some(problem) = self.problem() {
+            return Some(problem);
+        }
+        let has = |s: Next| self.steps.contains(&s);
+        if has(Next::FilterHeights) && !has(Next::Ground) {
+            return Some("Add the step before: filtering after heights needs Ground and heights. Files that carry heights already can use Filter points".into());
+        }
+        if has(Next::Filter) || has(Next::FilterHeights) {
+            if params.expression.trim().is_empty() {
+                return Some("Say which points the filter keeps".into());
+            }
+            if let Err(e) = sylva_rs::geo::masks::Expr::parse(&params.expression) {
+                return Some(format!("The filter cannot be read: {e}"));
+            }
+        }
+        None
+    }
+
     /// The `sylva` commands that do what the plan does, as a shell script.
     pub fn script(&self, params: &super::Params) -> String {
         let has = |s: Next| self.steps.contains(&s);
         let mut tools = Vec::new();
+        if has(Next::Voxel) {
+            tools.push(commands::Tool::Downsample);
+        }
         if has(Next::Ground) {
             tools.push(commands::Tool::Ground);
         }
@@ -145,8 +260,13 @@ impl Plan {
         let mut notes: Vec<String> = Vec::new();
         let mut lines = Vec::new();
         for input in &self.inputs {
+            let mut input = input.clone();
             for tool in &tools {
-                let command = commands::command(*tool, params, Some(input));
+                let command = commands::command(*tool, params, Some(&input));
+                if *tool == commands::Tool::Downsample {
+                    // The commands after it read the file it writes.
+                    input = commands::thinned(&input);
+                }
                 for note in command.notes {
                     if !notes.contains(&note) {
                         notes.push(note);
@@ -156,7 +276,7 @@ impl Plan {
             }
             lines.push(String::new());
         }
-        let missing: Vec<&str> = STEPS.iter().filter(|(s, ..)| has(*s) && matches!(s, Next::Crowns | Next::Understorey | Next::LeafWood)).map(|(.., label)| *label).collect();
+        let missing: Vec<&str> = STEPS.iter().filter(|(s, ..)| has(*s) && matches!(s, Next::Crop | Next::Filter | Next::Outliers | Next::Random | Next::FilterHeights | Next::Crowns | Next::Understorey | Next::LeafWood)).map(|(.., label)| *label).collect();
         if !missing.is_empty() {
             notes.push(format!("No sylva command runs these steps of the batch: {}", missing.join(", ")));
         }
@@ -243,7 +363,7 @@ const WRITING: &str = "Batch: writing results";
 
 impl App {
     pub(super) fn start_batch(&mut self, plan: Plan) {
-        if let Some(problem) = plan.problem() {
+        if let Some(problem) = plan.problem_with(&self.params) {
             self.note(true, problem);
             return;
         }
@@ -276,6 +396,30 @@ impl App {
         let steps: std::collections::VecDeque<Next> = STEPS.iter().map(|(s, ..)| *s).filter(|s| run.plan.steps.contains(s)).collect();
         self.workflow.push((id, steps));
         true
+    }
+
+    /// A step of the batch left the points of its layer as the new layer
+    /// `id`, which takes the place of the old one: its name, its file, its
+    /// terrain model and the steps still to run. The layer to go on with.
+    pub(super) fn batch_thinned(&mut self, id: u64) -> u64 {
+        let Some(run) = self.batch.as_mut() else { return id };
+        let Stage::Steps(old) = run.stage else { return id };
+        let Some((name, path, dtm)) = self.viewer.layer(old).map(|l| (l.name.clone(), l.path.clone(), l.dtm.clone())) else { return id };
+        run.stage = Stage::Steps(id);
+        for (layer, _) in self.workflow.iter_mut().filter(|(l, _)| *l == old) {
+            *layer = id;
+        }
+        if let Some(l) = self.viewer.layer_mut(id) {
+            (l.name, l.path, l.dtm) = (name, path, dtm);
+            l.unsaved = true;
+            l.overlay_stale = true;
+        }
+        let selected = self.selected == Some(old);
+        self.remove_layer(old);
+        if selected {
+            (self.selected, self.selected_before) = (Some(id), Some(id));
+        }
+        id
     }
 
     /// The steps of a layer have run: if it is the batch's, write its results.
@@ -412,7 +556,69 @@ impl App {
                         }
                     }
                 });
-                ui.weak("The steps run in this order, each with the settings of its tool in the panel on the right.");
+                ui.weak("The steps run in this order, each with the settings of its tool in the panel on the right; those of the first ones are here too.");
+                let has = |s: Next| plan.steps.contains(&s);
+                let (crop, filter) = (has(Next::Crop), has(Next::Filter) || has(Next::FilterHeights));
+                let p = &mut self.params;
+                if crop {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Crop to");
+                        let circle = matches!(plan.crop, Cut::Circle { .. });
+                        if ui.selectable_label(circle, "a circle").clicked() && !circle {
+                            plan.crop = Cut::default();
+                        }
+                        let drawn = self.crop.as_ref().and_then(|tool| Cut::drawn(tool, self.viewer.origin.unwrap_or([0.0; 3]), self.crop_outside));
+                        if ui.add_enabled(drawn.is_some(), egui::Button::selectable(!circle, "the shape drawn in the view")).on_hover_text("Take up the box or polygon of the crop tool as it stands; the same place is cut from every file").on_disabled_hover_text("Place a box or draw a polygon with the crop tool first").clicked() {
+                            plan.crop = drawn.unwrap_or_default();
+                        }
+                        if !circle {
+                            ui.label(plan.crop.says());
+                        }
+                    });
+                    if let Cut::Circle { centre, radius, zmin, zmax } = &mut plan.crop {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::DragValue::new(radius).range(0.1..=100_000.0).speed(0.1).prefix("radius ").suffix(" m"));
+                            let mut own = centre.is_none();
+                            if ui.checkbox(&mut own, "about the middle of each file").on_hover_text("The middle of the extent of its points. Off: about the same place for every file").changed() {
+                                *centre = (!own).then_some(p.crop_centre);
+                            }
+                            if let Some(c) = centre {
+                                ui.add(egui::DragValue::new(&mut c[0]).speed(0.1).prefix("x "));
+                                ui.add(egui::DragValue::new(&mut c[1]).speed(0.1).prefix("y "));
+                            }
+                            for (limit, what) in [(zmin, "from z"), (zmax, "to z")] {
+                                let mut on = limit.is_some();
+                                if ui.checkbox(&mut on, what).changed() {
+                                    *limit = on.then_some(0.0);
+                                }
+                                if let Some(z) = limit {
+                                    ui.add(egui::DragValue::new(z).speed(0.1).suffix(" m"));
+                                }
+                            }
+                        });
+                    }
+                }
+                if filter {
+                    ui.horizontal(|ui| {
+                        ui.label("Keep where");
+                        ui.add(egui::TextEdit::singleline(&mut p.expression).hint_text("height > 2 & classification != 2").desired_width(f32::INFINITY)).on_hover_text("Filter points runs before the ground is found, on what the file holds; Filter after heights can use height and the ground class of this batch");
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if plan.steps.contains(&Next::Outliers) {
+                        ui.label("Outliers:");
+                        ui.add(egui::DragValue::new(&mut p.outlier_k).range(2..=200).prefix("k "));
+                        ui.add(egui::DragValue::new(&mut p.outlier_ratio).range(0.1..=10.0).speed(0.05).prefix("σ "));
+                    }
+                    if plan.steps.contains(&Next::Voxel) {
+                        ui.label("Voxel:");
+                        ui.add(egui::DragValue::new(&mut p.voxel_size).range(0.001..=10.0).speed(0.005).suffix(" m"));
+                    }
+                    if plan.steps.contains(&Next::Random) {
+                        ui.label("Random:");
+                        ui.add(egui::DragValue::new(&mut p.random_points).range(1..=usize::MAX).speed(10_000.0).suffix(" points"));
+                    }
+                });
                 ui.separator();
                 ui.strong("Write");
                 ui.horizontal_wrapped(|ui| {
@@ -442,7 +648,7 @@ impl App {
                 ui.checkbox(&mut plan.keep_layers, "Keep every file open as a layer when it is done").on_hover_text("To look at the results afterwards. The clouds add up in memory, so leave it off for a long batch");
             });
             ui.separator();
-            let problem = plan.problem();
+            let problem = plan.problem_with(&self.params);
             ui.horizontal(|ui| {
                 if running {
                     stop = ui.button("Stop").on_hover_text("Stop after the step that is running").clicked();
@@ -521,11 +727,17 @@ mod tests {
 
     #[test]
     fn a_plan_is_written_and_read_back() {
-        let plan = Plan { inputs: vec!["/data/a.laz".into(), "/data/b.laz".into()], steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Qsm], out_dir: Some("/out".into()), cloud: false, cloud_format: "ply".into(), trees: true, terrain: true, models: false, keep_layers: true };
+        let plan = Plan { inputs: vec!["/data/a.laz".into(), "/data/b.laz".into()], steps: vec![Next::Ground, Next::Stems, Next::Segment, Next::Qsm], crop: Cut::Box { min: [1.0, 2.0, 3.0], max: [4.5, 5.0, 6.0], outside: true }, out_dir: Some("/out".into()), cloud: false, cloud_format: "ply".into(), trees: true, terrain: true, models: false, keep_layers: true };
         let doc = plan.document(&json!({ "tools": {} }));
         assert_eq!(doc["steps"], json!(["ground", "stems", "segment", "models"]));
         assert_eq!(doc["settings"], json!({ "tools": {} }));
         assert_eq!(Plan::from_document(&doc).unwrap(), plan);
+        for crop in [Cut::default(), Cut::Circle { centre: Some([1.5, -2.0]), radius: 7.0, zmin: Some(0.5), zmax: None }, Cut::Polygon { origin: [1.0, 2.0, 0.0], view_proj: [[0.1, 0.2, 0.3, 0.4]; 4], size: [800.0, 600.0], corners: vec![[1.0, 2.0], [3.0, 4.0], [5.0, 6.5]], outside: false }] {
+            let plan = Plan { crop, ..plan.clone() };
+            let text = plan.document(&json!({})).to_string();
+            assert_eq!(Plan::from_document(&serde_json::from_str(&text).unwrap()).unwrap(), plan);
+        }
+        assert!(Plan::from_document(&json!({ "sylva_gui_batch": 1, "steps": ["crop"] })).unwrap_err().contains("crop"), "a crop to nothing known");
         // The steps of a file run in the order of the pipeline, whatever order it gives them in.
         let shuffled = json!({ "sylva_gui_batch": 1, "inputs": ["x.laz"], "steps": ["prune", "ground", "stems", "segment", "ground"] });
         assert_eq!(Plan::from_document(&shuffled).unwrap().steps, vec![Next::Ground, Next::Stems, Next::Segment, Next::Prune]);
@@ -537,6 +749,24 @@ mod tests {
         assert!(Plan::default().problem().unwrap().contains("Add the files"));
         assert!(Plan { cloud: false, trees: false, models: false, ..plan.clone() }.problem().is_none(), "the terrain model is still written");
         assert!(Plan { steps: vec![Next::Ground, Next::Segment], ..plan.clone() }.problem().unwrap().contains("stems"));
+    }
+
+    #[test]
+    fn a_filter_is_checked_before_the_batch_runs() {
+        let mut params = super::super::Params::default();
+        let plan = |steps: &[Next]| Plan { inputs: vec!["/data/a.laz".into()], steps: steps.to_vec(), ..Default::default() };
+        params.expression = "height > > 2".into();
+        assert!(plan(&[Next::Ground]).problem_with(&params).is_none(), "the filter is not used");
+        assert!(plan(&[Next::Filter]).problem_with(&params).unwrap().contains("cannot be read"));
+        params.expression = " ".into();
+        assert!(plan(&[Next::Filter]).problem_with(&params).is_some());
+        params.expression = "height > 2".into();
+        assert!(plan(&[Next::Ground, Next::FilterHeights]).problem_with(&params).is_none());
+        assert!(plan(&[Next::FilterHeights]).problem_with(&params).unwrap().contains("Ground"));
+        // The commands after the thinning read what it wrote; the other steps are named as missing.
+        let script = plan(&[Next::Crop, Next::Voxel, Next::Ground]).script(&params);
+        assert!(script.contains("sylva convert /data/a.laz /data/a_thinned.laz") && script.contains("sylva ground /data/a_thinned.laz"), "{script}");
+        assert!(script.contains("No sylva command runs these steps of the batch: Crop"), "{script}");
     }
 
     #[test]

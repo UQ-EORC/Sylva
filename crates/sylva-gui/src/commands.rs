@@ -87,6 +87,11 @@ pub(super) fn beside(path: &str, suffix: &str, ext: Option<&str>) -> String {
     p.with_file_name(name).display().to_string()
 }
 
+/// The file the thinning command writes for `path`.
+pub(super) fn thinned(path: &Path) -> std::path::PathBuf {
+    beside(&path.display().to_string(), "_thinned", None).into()
+}
+
 /// The height-normalised file `sylva ground` writes for `path`, which the later commands read.
 fn normalised(path: &str) -> String {
     if Path::new(path).file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_norm")) {

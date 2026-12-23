@@ -61,6 +61,8 @@ pub enum Outcome {
     ProjectSaved { path: PathBuf, layers: Vec<(u64, std::sync::Arc<PointCloud>)>, note: String },
     /// Several results of one step, applied in order.
     Many(Vec<Outcome>),
+    /// The positions the scanner measured a layer from.
+    Scanners { layer: u64, scanners: Vec<crate::scanners::Scanner>, note: String },
     /// A product of a layer was written to a file whole, as it stood under `mark`.
     Exported { layer: u64, product: crate::layer::Product, mark: Option<u64>, note: String },
     /// Nothing but a line for the log (a file was written).

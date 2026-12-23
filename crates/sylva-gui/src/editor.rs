@@ -74,6 +74,11 @@ impl App {
     pub fn start_editing(&mut self, id: u64) {
         self.finish_editing();
         let Some(layer) = self.viewer.layer_mut(id) else { return };
+        if layer.labels_outdated {
+            // The records of the trees would be joined to the labels of others.
+            self.note(true, format!("The segmentation cannot be edited: {}", crate::layer::OUTDATED_LABELS));
+            return;
+        }
         // The editor changes the labels and the trees with its own undo.
         layer.forget_stem_edits();
         layer.labels_mut();

@@ -117,6 +117,8 @@ pub enum Product {
     Models,
     Leaves,
     Survey,
+    /// Where the scanner stood.
+    Scanners,
     Change,
     /// A chart, by its place among the layer's charts.
     Chart(usize),
@@ -127,7 +129,7 @@ pub enum Product {
 impl Product {
     /// Drawn in the view, and so able to be hidden.
     pub fn drawn(self) -> bool {
-        matches!(self, Product::Points | Product::Terrain | Product::Stems | Product::Models | Product::Leaves | Product::Survey)
+        matches!(self, Product::Points | Product::Terrain | Product::Stems | Product::Models | Product::Leaves | Product::Survey | Product::Scanners)
     }
 }
 
@@ -162,6 +164,7 @@ pub enum Taken {
     Models(Box<crate::analysis::QsmSet>),
     Leaves(Arc<sylva_rs::leaves::LeafMesh>),
     Survey(Box<crate::survey::Survey>),
+    Scanners(Vec<crate::scanners::Scanner>),
     Change(Box<crate::epochs::EpochChange>),
     /// A chart or an image, with its place among the others.
     Chart(usize, crate::analysis::Chart),
@@ -177,6 +180,7 @@ impl Taken {
             Taken::Models(_) => Product::Models,
             Taken::Leaves(_) => Product::Leaves,
             Taken::Survey(_) => Product::Survey,
+            Taken::Scanners(_) => Product::Scanners,
             Taken::Change(_) => Product::Change,
             Taken::Chart(k, _) => Product::Chart(*k),
             Taken::Picture(k, _) => Product::Picture(*k),
@@ -200,6 +204,9 @@ pub enum StemEdit {
     /// In the redo list: the product to remove again.
     Reremove(Product),
 }
+
+/// Why the steps that work tree by tree do not run on outdated labels.
+pub const OUTDATED_LABELS: &str = "the stems were detected again since the points were labelled, so that tree_id names other trees: segment the trees again first";
 
 impl StemEdit {
     /// A stem added or deleted, rather than a product removed.
@@ -279,10 +286,15 @@ pub struct Layer {
     next_mark: u64,
     /// The marks as they stood when the project being saved was gathered.
     saving: std::collections::BTreeMap<Product, u64>,
+    /// Where the scanner stood, as the pulses or a file say. A coregistration keeps its own.
+    pub scanners: Vec<crate::scanners::Scanner>,
     /// The tree labels were corrected by hand, in the segmentation editor.
     pub labels_by_hand: bool,
     /// Stems were added or deleted by hand, in edits that can no longer be undone singly.
     pub stems_by_hand: bool,
+    /// The stems were detected again after the points were labelled: `tree_id`
+    /// names the trees before, and says nothing of the trees in the list.
+    pub labels_outdated: bool,
     /// The spread of the values the layer is coloured by, with what it was
     /// taken from; dropped when the values change.
     histogram: Option<(Source, Option<Histogram>)>,
@@ -355,8 +367,10 @@ impl Layer {
             marks: Default::default(),
             next_mark: 0,
             saving: Default::default(),
+            scanners: Vec::new(),
             labels_by_hand: false,
             stems_by_hand: false,
+            labels_outdated: false,
             histogram: None,
         };
         layer.style.source = layer.default_source();
@@ -757,12 +771,22 @@ impl Layer {
         if self.survey.is_some() {
             out.push((Product::Survey, "Coregistration".to_string()));
         }
+        if !self.scanners.is_empty() {
+            out.push((Product::Scanners, format!("Scanner positions ({})", self.scanners.len())));
+        }
         if self.epochs.is_some() {
             out.push((Product::Change, "Tree change".to_string()));
         }
         out.extend(self.charts.iter().enumerate().map(|(k, c)| (Product::Chart(k), c.title.clone())));
         out.extend(self.pictures.iter().enumerate().map(|(k, p)| (Product::Picture(k), p.title.clone())));
         out
+    }
+
+    /// Every scanner position the layer knows of: those of its
+    /// coregistration, and those from its pulses or a file.
+    pub fn scanner_positions(&self) -> Vec<crate::scanners::Scanner> {
+        let placed = self.survey.iter().flat_map(|s| s.scans.iter().zip(&s.scanners)).filter_map(|(scan, at)| at.map(|at| crate::scanners::Scanner { name: scan.name.clone(), at }));
+        placed.chain(self.scanners.iter().cloned()).collect()
     }
 
     /// Whether a drawn product is switched on.
@@ -849,7 +873,8 @@ impl Layer {
             self.selected_tree = None;
         }
         let mut points = Vec::new();
-        if self.cloud.attr("tree_id").is_some() {
+        // Outdated labels of this number belong to another tree.
+        if !self.labels_outdated && self.cloud.attr("tree_id").is_some() {
             for (i, label) in self.labels_mut().iter_mut().enumerate().filter(|(_, l)| **l as i64 == tree_id) {
                 *label = crate::segedit::UNASSIGNED;
                 points.push(i as u32);
@@ -1056,6 +1081,10 @@ impl Layer {
                 (Taken::Leaves(mesh), what)
             }),
             Product::Survey => self.survey.take().map(|survey| (Taken::Survey(survey), "the coregistration".to_string())),
+            Product::Scanners => (!self.scanners.is_empty()).then(|| {
+                let what = format!("{} scanner positions", self.scanners.len());
+                (Taken::Scanners(std::mem::take(&mut self.scanners)), what)
+            }),
             Product::Change => self.epochs.take().map(|change| (Taken::Change(change), "the tree change".to_string())),
             Product::Chart(k) => (k < self.charts.len()).then(|| {
                 let chart = self.charts.remove(k);
@@ -1102,6 +1131,11 @@ impl Layer {
             Taken::Survey(survey) => {
                 self.survey = Some(survey);
                 "the coregistration".into()
+            }
+            Taken::Scanners(scanners) => {
+                let what = format!("{} scanner positions", scanners.len());
+                self.scanners = scanners;
+                what
             }
             Taken::Change(change) => {
                 self.epochs = Some(change);

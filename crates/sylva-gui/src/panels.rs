@@ -35,9 +35,10 @@ impl App {
     }
 
     pub(super) fn analysis_tools(&mut self, ui: &mut egui::Ui, id: u64) {
-        let Some((name, cloud, has_height, has_trees, segmented)) = self.viewer.layer(id).map(|l| (l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.cloud.attr("tree_id").is_some())) else { return };
+        let Some((name, cloud, has_height, has_trees, segmented, outdated)) = self.viewer.layer(id).map(|l| (l.name.clone(), l.cloud.clone(), l.cloud.attr("height").is_some(), !l.trees.is_empty(), l.cloud.attr("tree_id").is_some(), l.labels_outdated)) else { return };
         let idle = !self.jobs.busy();
         let mut step = None;
+        const AGAIN: &str = "The stems were detected again: run Segment trees again first";
 
         super::tool_rule(ui, "Structure models (QSM)");
 
@@ -56,7 +57,7 @@ impl App {
                 p.plot = Default::default();
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(idle, egui::Button::new("Build structure models")).clicked() {
+                if ui.add_enabled(idle && !outdated, egui::Button::new("Build structure models")).on_disabled_hover_text(if outdated { AGAIN } else { "Wait for the running step to finish" }).clicked() {
                     step = Some(Next::Qsm);
                 }
                 super::command_button(ui, &mut self.copy_command, super::commands::Tool::Qsm);
@@ -74,7 +75,7 @@ impl App {
                 *p = Default::default();
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(idle && has_models && has_wood, egui::Button::new("Place leaves on the models")).on_disabled_hover_text("Needs structure models and the 'wood' attribute of Separate leaves and wood").clicked() {
+                if ui.add_enabled(idle && has_models && has_wood && !outdated, egui::Button::new("Place leaves on the models")).on_disabled_hover_text("Needs structure models and the 'wood' attribute of Separate leaves and wood").clicked() {
                     step = Some(Next::Leaves);
                 }
                 if ui.add_enabled(idle && leaves.is_some(), egui::Button::new("Export leaves…")).clicked() {
@@ -186,7 +187,7 @@ impl App {
         super::tool_section("Leaves and wood").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.params.wood.voxel_size).range(0.0..=0.2).speed(0.001).suffix(" m")).on_hover_text("Each tree is thinned to this spacing before leaves and wood are separated; 0 uses every point");
-                if ui.add_enabled(idle, egui::Button::new("Separate leaves and wood")).on_hover_text("Graph-based separation, tree by tree; writes the attribute 'wood'").clicked() {
+                if ui.add_enabled(idle && !outdated, egui::Button::new("Separate leaves and wood")).on_disabled_hover_text(if outdated { AGAIN } else { "Wait for the running step to finish" }).on_hover_text("Graph-based separation, tree by tree; writes the attribute 'wood'").clicked() {
                     step = Some(Next::LeafWood);
                 }
             });
@@ -214,7 +215,7 @@ impl App {
                 }
                 super::command_button(ui, &mut self.copy_command, super::commands::Tool::Pad);
             });
-            if ui.add_enabled(idle && has_height && segmented, egui::Button::new("Crown metrics")).on_disabled_hover_text("Needs segmented trees").on_hover_text("Crown area, width and base height, added to the tree table").clicked() {
+            if ui.add_enabled(idle && has_height && segmented && !outdated, egui::Button::new("Crown metrics")).on_disabled_hover_text(if outdated { AGAIN } else { "Needs segmented trees" }).on_hover_text("Crown area, width and base height, added to the tree table").clicked() {
                 step = Some(Next::Crowns);
             }
             if settings::section(ui, "canopy", |ui| settings::canopy_settings(ui, &mut self.params.canopy)) {
@@ -284,6 +285,58 @@ impl App {
             });
         });
 
+        super::tool_rule(ui, "Scanner positions");
+
+        super::tool_section("Scanner positions").show(ui, |ui| {
+            let positions = self.viewer.layer(id).map(crate::layer::Layer::scanner_positions).unwrap_or_default();
+            ui.label("Where the scanner stood. A coregistered layer and a layer of pulses know their own; for another, read them:");
+            ui.horizontal_wrapped(|ui| {
+                let mut from = None;
+                if ui.add_enabled(idle, egui::Button::new("From a folder…")).on_hover_text("A RiSCAN PRO project or a scanner .PROJ folder with registered scans, or the folder a coregistration was saved to").clicked() {
+                    from = rfd::FileDialog::new().pick_folder();
+                }
+                if ui.add_enabled(idle, egui::Button::new("From a file…")).on_hover_text("A table of x, y and z with or without names, a transforms.json, or a 4x4 matrix (.dat)").clicked() {
+                    from = rfd::FileDialog::new().add_filter("Positions", &["csv", "txt", "xyz", "json", "dat"]).pick_file();
+                }
+                if let Some(path) = from {
+                    self.jobs.push("Reading scanner positions", move || crate::scanners::load(id, &path));
+                }
+                if ui.add_enabled(idle && !positions.is_empty(), egui::Button::new("Export…")).on_hover_text("Name, x, y and z as a CSV file").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("scanner_positions.csv").add_filter("CSV", &["csv"]).save_file() {
+                        let text = crate::scanners::csv(&positions);
+                        self.jobs.push("Exporting scanner positions", move || ops::write_text(&path, &text, "the scanner positions"));
+                    }
+                }
+            });
+            if positions.is_empty() {
+                return;
+            }
+            let (mut fly, mut stand) = (None, None);
+            egui::ScrollArea::vertical().id_salt("scanner positions").max_height(180.0).show_rows(ui, 20.0, positions.len(), |ui, rows| {
+                for s in &positions[rows] {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Go to").on_hover_text("Bring the view to this position").clicked() {
+                            fly = Some(s.at);
+                        }
+                        if ui.small_button("Look from").on_hover_text("Stand where the scanner stood and look towards the middle of the layer").clicked() {
+                            stand = Some(s.at);
+                        }
+                        ui.label(&s.name).on_hover_text(format!("{:.3}, {:.3}, {:.3}", s.at[0], s.at[1], s.at[2]));
+                        ui.weak(format!("{:.2}, {:.2}, {:.2}", s.at[0], s.at[1], s.at[2]));
+                    });
+                }
+            });
+            if let Some(at) = fly {
+                self.viewer.camera.target = self.viewer.local(at);
+                self.viewer.camera.distance = 12.0;
+            }
+            if let Some(at) = stand {
+                let middle = self.viewer.layer(id).and_then(|l| l.bounds).map_or(at, |(lo, hi)| [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), at[2]]);
+                let (at, middle) = (self.viewer.local(at), self.viewer.local(middle));
+                self.viewer.camera.stand_at(at, middle);
+            }
+        });
+
         super::tool_rule(ui, "Change");
 
         super::tool_section("Change").show(ui, |ui| {
@@ -317,7 +370,8 @@ impl App {
             if settings::section(ui, "epochs", |ui| settings::epoch_settings(ui, &mut self.params.epochs)) {
                 self.params.epochs = Default::default();
             }
-            if ui.add_enabled(idle && other.is_some() && has_trees && segmented, egui::Button::new("Tree change")).on_disabled_hover_text("Both layers need heights, stems and segmented trees").on_hover_text("Survivors, deaths and recruits, increments with their uncertainty, the plot summary and, where both layers have structure models, their change").clicked() {
+            let other_outdated = other.as_ref().and_then(|(id, ..)| self.viewer.layer(*id)).is_some_and(|l| l.labels_outdated);
+            if ui.add_enabled(idle && other.is_some() && has_trees && segmented && !outdated && !other_outdated, egui::Button::new("Tree change")).on_disabled_hover_text(if outdated || other_outdated { "The stems of a layer were detected again: run Segment trees again on it first" } else { "Both layers need heights, stems and segmented trees" }).on_hover_text("Survivors, deaths and recruits, increments with their uncertainty, the plot summary and, where both layers have structure models, their change").clicked() {
                 if let (Some((other_id, _, _)), Some(a)) = (other.clone(), self.viewer.layer(id)) {
                     if let Some(b) = self.viewer.layer(other_id) {
                         let (ca, ta, qa, na) = (a.cloud.clone(), a.trees.clone(), a.qsm.clone(), a.name.clone());

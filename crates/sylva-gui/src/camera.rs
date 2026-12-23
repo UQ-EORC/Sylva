@@ -184,6 +184,19 @@ impl Camera {
         self.distance = (radius / (self.fov * 0.5).tan()).max(0.5) * 1.1;
     }
 
+    /// Stand at `at` and look level, towards `towards` where that is another place.
+    pub fn stand_at(&mut self, at: Vec3, towards: Vec3) {
+        let d = sub(towards, at);
+        if d[0].hypot(d[1]) > 1e-3 {
+            self.yaw = (-d[1]).atan2(-d[0]);
+        }
+        self.pitch = 0.0;
+        self.ortho = false;
+        // The pivot is held just before the eye, so that turning the view turns the head.
+        self.distance = 0.5;
+        self.target = sub(at, scale(self.back(), self.distance));
+    }
+
     /// Look straight down, north up.
     pub fn top(&mut self) {
         self.yaw = -std::f32::consts::FRAC_PI_2;
