@@ -108,6 +108,11 @@ exported without sensor positions put every ray's start at the origin; they
 can still be voxelised, but the occlusion they give is that of pulses from
 below, not of the scan. `Shots.from_ray_cloud` warns about this case.
 
+Some ray clouds hold rays of no length for points whose ray was lost, with
+the point itself as the start. They give neither the position of the scanner
+nor the direction of the pulse, so `Shots.from_ray_cloud` leaves them out and
+warns with their number.
+
 ## Block tracing
 
 A whole-grid trace holds about 0.25 kB of accumulators per voxel, so the

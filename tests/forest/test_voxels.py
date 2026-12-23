@@ -125,6 +125,19 @@ def test_ray_cloud_pulses_are_regrouped():
     np.testing.assert_allclose(shots.echo_xyz(), end[[0, 2, 1, 3]], atol=1e-9)
 
 
+def test_ray_cloud_rays_of_no_length_are_left_out():
+    end = np.array([[0.0, 0.0, 6.0], [7.0, 7.0, 7.0], [3.0, 0.0, 10.0]])
+    offset = np.array([[0.0, 0.0, 4.0], [0.0, 0.0, 0.0], [-3.0, 0.0, 0.0]])
+    pc = PointCloud(end, {"nx": offset[:, 0], "ny": offset[:, 1], "nz": offset[:, 2], "intensity": np.arange(3.0)})
+    with pytest.warns(UserWarning, match="1 of the 3 rays"):
+        shots = Shots.from_ray_cloud(pc)
+    np.testing.assert_allclose(shots.origin, [[0, 0, 10]] * 2)
+    np.testing.assert_allclose(shots.echo_xyz(), end[[0, 2]])
+    assert list(shots.echo_attrs["intensity"]) == [0.0, 2.0]
+    with pytest.raises(ValueError, match="no length"):
+        Shots.from_ray_cloud(PointCloud(end, {k: np.zeros(3) for k in ("nx", "ny", "nz")}))
+
+
 def test_leaf_projection():
     theta = np.radians([0, 30, 57.5, 80])
     np.testing.assert_allclose(voxels.leaf_projection(theta), 0.5)

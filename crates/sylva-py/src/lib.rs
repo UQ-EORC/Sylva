@@ -686,9 +686,10 @@ fn shots_from_pointcloud<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, attrs
 
 #[pyfunction]
 #[pyo3(signature = (xyz, attrs=None))]
-fn shots_from_ray_cloud<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<Bound<'py, PyDict>> {
+fn shots_from_ray_cloud<'py>(py: Python<'py>, xyz: PyReadonlyArray2<f64>, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<(Bound<'py, PyDict>, usize)> {
     let c = cloud_from_py(xyz, attrs)?;
-    shots_into_py(py, py.detach(|| Shots::from_ray_cloud(&c)).map_err(err)?)
+    let (shots, lost) = py.detach(|| Shots::from_ray_cloud_counted(&c)).map_err(err)?;
+    Ok((shots_into_py(py, shots)?, lost))
 }
 
 #[pyfunction]

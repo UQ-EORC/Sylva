@@ -185,11 +185,29 @@ impl Shots {
     /// and traversals run them to the edge of the grid. A point whose end or
     /// start is not finite is left out, and a pulse of only such points with it.
     ///
+    /// So is a ray of no length (under [`Shots::LOST_RAY`]): some ray clouds
+    /// hold them for points whose ray was lost, with the point itself as the
+    /// start, and they say neither where the scanner stood nor where the
+    /// pulse went. [`Shots::from_ray_cloud_counted`] says how many there were.
+    ///
     /// When `number_of_returns` and a pulse key (`beam_id`, else `gps_time`)
     /// are present, the returns of a pulse are joined into one multi-echo
     /// shot wherever they sit in the file; otherwise every
     /// point is its own shot.
+    ///
+    /// # Errors
+    /// A cloud without the vectors to the sensor, or whose rays all have no length.
     pub fn from_ray_cloud(cloud: &PointCloud) -> Result<Shots> {
+        Self::from_ray_cloud_counted(cloud).map(|(shots, _)| shots)
+    }
+
+    /// Length (m) under which a ray of a ray cloud is one that was lost: no
+    /// scanner measures a range this short.
+    pub const LOST_RAY: f64 = 1e-3;
+
+    /// [`Shots::from_ray_cloud`], with the number of points left out because
+    /// their ray has no length.
+    pub fn from_ray_cloud_counted(cloud: &PointCloud) -> Result<(Shots, usize)> {
         let triple = |a: &str, b: &str, c: &str| Some((cloud.attr_f64(a)?, cloud.attr_f64(b)?, cloud.attr_f64(c)?));
         let n = cloud.len();
         let offsets = triple("sx", "sy", "sz").or_else(|| triple("nx", "ny", "nz")).or_else(|| triple("rayx", "rayy", "rayz"));
@@ -227,10 +245,16 @@ impl Shots {
             _ => pulses.extend((0..n).map(|i| vec![i])),
         }
 
+        let is_lost = |i: usize| crate::transform::norm(&sub(&cloud.xyz[i], &starts[i])) < Self::LOST_RAY;
+        let mut lost = 0;
         let mut shots = Shots::default();
         let mut echo_idx = Vec::with_capacity(n);
-        for members in &pulses {
-            let origin = starts[members[0]];
+        for members in &mut pulses {
+            let before = members.len();
+            members.retain(|&i| !is_lost(i));
+            lost += before - members.len();
+            let Some(&first) = members.first() else { continue };
+            let origin = starts[first];
             let mut by_range: Vec<(f64, usize)> = members.iter().map(|&i| (crate::transform::norm(&sub(&cloud.xyz[i], &origin)), i)).filter(|m| m.0.is_finite()).collect();
             by_range.sort_by(|a, b| a.0.total_cmp(&b.0));
             let Some(&(_, far)) = by_range.last() else { continue };
@@ -252,7 +276,10 @@ impl Shots {
             .filter(|(k, _)| !matches!(k.as_str(), "nx" | "ny" | "nz" | "rayx" | "rayy" | "rayz" | "sx" | "sy" | "sz"))
             .map(|(k, v)| (k.clone(), v.take(&echo_idx)))
             .collect();
-        Ok(shots)
+        if n > 0 && lost == n {
+            return Err(Error::invalid("every ray of this cloud has no length: it does not say where the scanner stood"));
+        }
+        Ok((shots, lost))
     }
 }
 
@@ -277,5 +304,28 @@ mod tests {
         }
         let s = Shots::from_ray_cloud(&rays).unwrap();
         assert_eq!((s.n_shots(), s.echo_range.clone()), (1, vec![5.0]));
+    }
+
+    #[test]
+    fn rays_of_no_length_are_left_out() {
+        // A pulse of two echoes whose first point lost its ray, a lone lost
+        // point, a lost miss, and a whole pulse.
+        let mut rays = PointCloud::new(vec![[0.0, 0.0, 6.0], [0.0, 0.0, 4.0], [7.0, 7.0, 7.0], [1.0, 1.0, 1.0], [3.0, 0.0, 10.0]]);
+        for (k, v) in [("sx", [0.0, 0.0, 0.0, 0.0, -3.0]), ("sy", [0.0; 5]), ("sz", [0.0, 6.0, 1e-5, 0.0, 0.0])] {
+            rays.attrs.insert(k.into(), Attr::F64(v.to_vec()));
+        }
+        rays.attrs.insert("gps_time".into(), Attr::F64(vec![1.0, 1.0, 2.0, 3.0, 4.0]));
+        rays.attrs.insert("number_of_returns".into(), Attr::U8(vec![2, 2, 1, 1, 1]));
+        rays.attrs.insert("bound".into(), Attr::U8(vec![1, 1, 1, 0, 1]));
+        let (s, lost) = Shots::from_ray_cloud_counted(&rays).unwrap();
+        assert_eq!((lost, s.echo_count.clone(), s.echo_range.clone()), (3, vec![1, 1], vec![6.0, 3.0]));
+        assert_eq!((s.origin.clone(), s.direction.clone()), (vec![[0.0, 0.0, 10.0]; 2], vec![[0.0, 0.0, -1.0], [1.0, 0.0, 0.0]]));
+        assert_eq!(s.echo_attrs["gps_time"], Attr::F64(vec![1.0, 4.0]));
+
+        for k in ["sx", "sy", "sz"] {
+            rays.attrs.insert(k.into(), Attr::F64(vec![0.0; 5]));
+        }
+        assert!(Shots::from_ray_cloud(&rays).unwrap_err().to_string().contains("no length"));
+        assert_eq!(Shots::from_ray_cloud(&PointCloud { xyz: Vec::new(), attrs: rays.attrs.iter().map(|(k, v)| (k.clone(), v.take(&[]))).collect() }).unwrap().n_shots(), 0);
     }
 }
