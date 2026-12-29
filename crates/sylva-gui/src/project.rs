@@ -194,7 +194,7 @@ macro_rules! elements {
         }
     )*};
 }
-elements!(f64 => "f64", f32 => "f32", i64 => "i64", i32 => "i32", u64 => "u64", u32 => "u32", u16 => "u16", u8 => "u8", i8 => "i8", [f64; 2] => "f64x2", [f64; 3] => "f64x3", [f64; 12] => "f64x12", [u32; 3] => "u32x3");
+elements!(f64 => "f64", f32 => "f32", i64 => "i64", i32 => "i32", u64 => "u64", u32 => "u32", u16 => "u16", u8 => "u8", i8 => "i8", [f64; 2] => "f64x2", [f64; 3] => "f64x3", [f64; 12] => "f64x12", [f32; 3] => "f32x3", [u32; 3] => "u32x3");
 
 impl<T: Item> Pack for Vec<T> {
     fn pack(&self, w: &mut Writer) -> Value {
@@ -635,6 +635,13 @@ pack_fields!(sylva_rs::voxel::TreeIad { bin_centres, liad, wiad, piad, liad_bail
 pack_fields!(sylva_rs::coreg::survey::SurveyResult { pairs, poses, reference, optimisation, registered, seconds, edge_to_pair });
 pack_fields!(sylva_rs::coreg::survey::ScanSummary { name, n_points, n_stems, error, source, levelling });
 pack_fields!(sylva_rs::coreg::pipeline::PairResult { i, j, name_i, name_j, transform, coarse_transform, stem_match, reflector_match, icp, success, reason, seconds, matched_source, matched_target, coarse_stem_rmse, fine_stem_rmse, fitness_above, rival, used_icp, ground_offset, trusted });
+pack_fields!(sylva_rs::coreg::pipeline::ScanFeatures { name, n_points, ground, stems, stem_map_name, icp_points, reflectors, icp_heights, levelling, origin, source, seconds, error });
+pack_fields!(sylva_rs::coreg::ground::GroundModel { nx, ny, elevation, origin, cell_size, observed });
+pack_fields!(sylva_rs::coreg::stemmap::StemRecord { x, y, z, dbh, axis, reference_height, n_slices, n_points, rmse, coverage, lean_deg });
+pack_fields!(sylva_rs::coreg::reflectors::Reflector { x, y, z, reflectance, diameter, n_points, name });
+pack_fields!(crate::align::Shown { positions, strength });
+pack_fields!(crate::align::Prepared { shown, features, icp });
+pack_fields!(crate::align::Target { kind, at, n_points, about, used });
 pack_fields!(sylva_rs::coreg::matching::StemMatch { transform, n_inliers, inlier_rmse, score, correspondences, n_source, n_target, success, ambiguity, rival });
 pack_fields!(sylva_rs::coreg::reflectors::ReflectorMatch { transform, n_inliers, rmse, correspondences, success });
 pack_fields!(sylva_rs::coreg::icp::IcpResult { transform, fitness, inlier_rmse, n_correspondences, iterations, converged, history, information });
@@ -660,6 +667,17 @@ pack_fields!(Style { source, ramp, min, max, auto_range, labels, solid } new { s
 pack_fields!(crate::shapes::Outline { exterior, holes });
 pack_fields!(crate::shapes::ShapeLayer { id, name, visible, colour, polygons, path });
 pack_fields!(crate::shapes::Section { a, b, thickness });
+
+impl Pack for crate::align::Kind {
+    fn pack(&self, _: &mut Writer) -> Value {
+        json!(self.name())
+    }
+
+    fn unpack(v: &Value, _: &mut Reader) -> Result<Self, String> {
+        use crate::align::Kind;
+        [Kind::Listed, Kind::Reflector, Kind::Sphere].into_iter().find(|k| v.as_str() == Some(k.name())).ok_or_else(|| format!("{v} is not a kind of target"))
+    }
+}
 
 impl Pack for Ramp {
     fn pack(&self, _: &mut Writer) -> Value {
@@ -923,14 +941,22 @@ fn part(path: &Path) -> PathBuf {
 
 /// Write `project` to the file `out`, with `saved_unix` as the time of saving.
 fn write(project: &Project, out: &Path, saved_unix: u64) -> Result<(), String> {
+    write_file(out, |w| {
+        let mut document = json!({ "sylva_project": FORMAT, "program": "sylva-gui", "version": env!("CARGO_PKG_VERSION"), "saved_unix": saved_unix });
+        document["session"] = project.pack(w);
+        document
+    })
+}
+
+/// Write a file of arrays and the document that `make` builds of them.
+fn write_file(out: &Path, make: impl FnOnce(&mut Writer) -> Value) -> Result<(), String> {
     if cfg!(target_endian = "big") {
         return Err("projects are written on little-endian machines only".into());
     }
     let file = File::create(out).map_err(|e| e.to_string())?;
     let mut w = Writer { out: BufWriter::with_capacity(1 << 20, file), at: 0, failed: None };
     w.bytes(MAGIC);
-    let mut document = json!({ "sylva_project": FORMAT, "program": "sylva-gui", "version": env!("CARGO_PKG_VERSION"), "saved_unix": saved_unix });
-    document["session"] = project.pack(&mut w);
+    let document = make(&mut w);
     let text = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
     let at = w.at;
     w.bytes(&text);
@@ -947,6 +973,11 @@ fn write(project: &Project, out: &Path, saved_unix: u64) -> Result<(), String> {
 /// Write `project` to `path`. The file is written beside `path` and renamed
 /// over it once complete, so a save that fails leaves what was there.
 pub fn write_project(project: &Project, path: &Path) -> Result<(), String> {
+    in_place(path, part(path), |out| write(project, out, crate::bundle::now())).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Have `write` write the file `part`, and rename it to `path` once complete.
+fn in_place(path: &Path, part: PathBuf, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     /// The file being written, removed unless it took its place: when the
     /// save fails, and when it is cancelled and unwinds through here.
     struct Unfinished(PathBuf);
@@ -955,12 +986,35 @@ pub fn write_project(project: &Project, path: &Path) -> Result<(), String> {
             let _ = std::fs::remove_file(&self.0);
         }
     }
-    let part = Unfinished(part(path));
-    write(project, &part.0, crate::bundle::now()).and_then(|()| std::fs::rename(&part.0, path).map_err(|e| e.to_string())).map_err(|e| format!("{}: {e}", path.display()))
+    let part = Unfinished(part);
+    write(&part.0).and_then(|()| std::fs::rename(&part.0, path).map_err(|e| e.to_string()))
 }
 
-/// The document of a project file and a reader of its arrays.
-fn open(path: &Path) -> Result<(Value, Reader), String> {
+/// Write one value to a file of its own, laid out as a project is, with the
+/// `key` it is asked for by. Two that write it at once do not get in each
+/// other's way.
+pub fn pack_file<T: Pack>(what: &T, key: &str, path: &Path) -> Result<(), String> {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    in_place(path, path.with_extension(format!("{}-{count}.part", std::process::id())), |out| {
+        write_file(out, |w| {
+            let what = what.pack(w);
+            json!({ "key": key, "what": what })
+        })
+    })
+}
+
+/// Read what [`pack_file`] wrote, if it was written with this `key`.
+pub fn unpack_file<T: Pack>(path: &Path, key: &str) -> Result<T, String> {
+    let (document, mut reader) = open_file(path)?;
+    if document.get("key").and_then(Value::as_str) != Some(key) {
+        return Err("it was written for something else".into());
+    }
+    T::unpack(field(&document, "what")?, &mut reader)
+}
+
+/// The document of a file laid out as a project is, and a reader of its arrays.
+fn open_file(path: &Path) -> Result<(Value, Reader), String> {
     if cfg!(target_endian = "big") {
         return Err("projects are read on little-endian machines only".into());
     }
@@ -980,8 +1034,14 @@ fn open(path: &Path) -> Result<(Value, Reader), String> {
     let mut text = vec![0u8; size as usize];
     file.seek(SeekFrom::Start(at)).and_then(|_| file.read_exact(&mut text)).map_err(|e| e.to_string())?;
     let document: Value = serde_json::from_slice(&text).map_err(|e| format!("the project's description cannot be read: {e}"))?;
+    Ok((document, Reader { file, end: at }))
+}
+
+/// The document of a project file and a reader of its arrays.
+fn open(path: &Path) -> Result<(Value, Reader), String> {
+    let (document, reader) = open_file(path)?;
     match document.get("sylva_project").and_then(Value::as_u64) {
-        Some(format) if format <= FORMAT => Ok((document, Reader { file, end: at })),
+        Some(format) if format <= FORMAT => Ok((document, reader)),
         Some(format) => Err(format!("the project was written by a later version of Sylva ({}), in a layout ({format}) this version ({}) does not read", document.get("version").and_then(Value::as_str).unwrap_or("unknown"), env!("CARGO_PKG_VERSION"))),
         None => Err("this is not a Sylva project".into()),
     }

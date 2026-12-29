@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use nalgebra::Matrix4;
+use rayon::prelude::*;
 
 use crate::coreg::matching::{match_stem_maps, MatchParams, StemMap, StemMatch};
 use crate::coreg::geometry::{planar_filter, voxel_centroids};
@@ -771,17 +772,19 @@ const REFIT_MIN_RETURNS: usize = 100;
 pub fn refit_visible_ground(points: &[Point], scanner: Point, cfg: &CoregConfig) -> Result<Option<GroundModel>> {
     let Some(min_coverage) = cfg.ground_min_coverage else { return Ok(None) };
     let n = points.len();
-    let mut azimuth = vec![0usize; n];
-    let mut elevation = vec![0.0f64; n];
+    // Where each return lies as the scanner saw it: azimuth (whole degrees) and elevation.
+    let seen: Vec<(u16, f64)> = points
+        .par_iter()
+        .map(|p| {
+            let rel = [p[0] - scanner[0], p[1] - scanner[1], p[2] - scanner[2]];
+            let a = (degrees(rel[1].atan2(rel[0])) + 180.0).floor() as i64;
+            (a.rem_euclid(360) as u16, degrees(rel[2].atan2(rel[0].hypot(rel[1]))))
+        })
+        .collect();
     let mut sampled = vec![[false; 35]; 360];
-    for (k, p) in points.iter().enumerate() {
-        let rel = [p[0] - scanner[0], p[1] - scanner[1], p[2] - scanner[2]];
-        let horizontal = rel[0].hypot(rel[1]);
-        let a = (degrees(rel[1].atan2(rel[0])) + 180.0).floor() as i64;
-        azimuth[k] = a.rem_euclid(360) as usize;
-        elevation[k] = degrees(rel[2].atan2(horizontal));
-        if elevation[k] >= -30.0 && elevation[k] < 5.0 {
-            sampled[azimuth[k]][(elevation[k] + 30.0).floor() as usize] = true;
+    for &(azimuth, elevation) in &seen {
+        if (-30.0..5.0).contains(&elevation) {
+            sampled[azimuth as usize][(elevation + 30.0).floor() as usize] = true;
         }
     }
     let blind: Vec<bool> = sampled.iter().map(|row| (row.iter().filter(|&&s| s).count() as f64 / 35.0) < min_coverage).collect();
@@ -790,7 +793,7 @@ pub fn refit_visible_ground(points: &[Point], scanner: Point, cfg: &CoregConfig)
     }
     let widen = 3i64;
     let widened: Vec<bool> = (0..360i64).map(|a| (-widen..=widen).any(|d| blind[(a + d).rem_euclid(360) as usize])).collect();
-    let kept: Vec<Point> = (0..n).filter(|&k| !widened[azimuth[k]] || elevation[k] < -45.0).map(|k| points[k]).collect();
+    let kept: Vec<Point> = (0..n).into_par_iter().filter(|&k| !widened[seen[k].0 as usize] || seen[k].1 < -45.0).map(|k| points[k]).collect();
     // Scattered blind azimuths, once widened, can cover the whole circle and
     // leave nothing (an upright scanner sees nothing 45 degrees down): a
     // terrain cannot be fitted to that, so the fit from every return stands.

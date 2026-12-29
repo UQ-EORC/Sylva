@@ -579,6 +579,14 @@ the view, is the one that is moved. The *reference* stays where it is, as does
 any scan marked *hold*, and the others are aligned to them. A right click on
 a scan makes it the reference, or takes it as not placed.
 
+**Opening a survey again.** A scan that was prepared is kept in the cache
+folder of the user (`~/.cache/sylva/scans` on Linux, about 100 MB a scan), and
+the targets found in it with it, so that a survey opened again is there at
+once. A scan is prepared anew when its file, what the project says of it, or a
+setting that bears on its preparation has changed. Under *1. Survey* the
+keeping can be switched off, the room it may take up set (the scans that were
+not opened for longest go first), and all that was kept deleted.
+
 **Registering automatically.** *Register* matches the stems, the terrain and
 the targets of the scans pair by pair, as [`sylva coreg`](cli.md) does, and
 the scans move as pairs are accepted. With *Start from where the scans stand

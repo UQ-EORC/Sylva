@@ -11,6 +11,7 @@
 //! registration runs. Every change of the poses can be undone.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nalgebra::{Matrix4, Rotation3, Vector3};
@@ -27,6 +28,7 @@ use sylva_rs::coreg::transforms::{invert, transform_difference};
 use sylva_rs::util::relay::ordered_map;
 use sylva_rs::{Point, PointCloud};
 
+use crate::kept::Kept;
 use crate::ops::{OpResult, Outcome};
 use crate::survey::{Link, Source};
 
@@ -103,6 +105,24 @@ pub struct Shown {
     /// Strength of the return of each, empty where the scan carries none.
     pub strength: Vec<f32>,
 }
+
+/// A scan as it is kept on disk once prepared ([`Kept`]).
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    /// Points to draw, as many as a survey of few scans shows ([`MOST_SHOWN`]).
+    pub shown: Shown,
+    /// Without its ICP points,
+    pub features: ScanFeatures,
+    /// which are held as the f32 they are made in.
+    pub icp: Vec<[f32; 3]>,
+}
+
+/// Most points drawn of one scan.
+const MOST_SHOWN: usize = 4_000_000;
+
+/// Goes up when a scan is prepared, or its targets are found, in another way
+/// than before: what an older version kept is then made again.
+const PREPARED_AS: u32 = 1;
 
 /// One scan on the bench.
 #[derive(Debug, Clone)]
@@ -247,6 +267,8 @@ pub struct Bench {
     /// The state to go back to if the running step is cancelled.
     before_step: Option<(State, Vec<Link>)>,
     gauge: Option<Gauge>,
+    /// Where prepared scans are kept for the next time.
+    pub kept: Option<Kept>,
     /// Work that is in no layer and no file.
     pub unsaved: bool,
     /// Goes up with every change of what is drawn.
@@ -354,6 +376,7 @@ impl Bench {
             future: Vec::new(),
             before_step: None,
             gauge: None,
+            kept: None,
             unsaved: false,
             version: 1,
         }
@@ -535,17 +558,22 @@ impl Bench {
         let (cfg, targets) = (cfg.clone(), targets.clone());
         let work: Vec<Scan> = self.scans.clone();
         // What is drawn is shared out among the scans.
-        let share = (budget / work.len().max(1)).clamp(100_000, 4_000_000);
+        let share = (budget / work.len().max(1)).clamp(100_000, MOST_SHOWN);
+        let kept = self.kept.clone();
         move || {
             let workers = resolve_workers(cfg.workers, cfg.memory_per_worker_gb, work.len());
             let task = sylva_rs::util::progress::start("Reading and preparing scans", work.len() as u64);
+            let (known, not_kept) = (AtomicUsize::new(0), Mutex::new(None));
             let failed = ordered_map(
                 work.len(),
                 workers,
                 |k| {
-                    let ok = load_scan(k, &work[k], &cfg, &targets, share, &feed);
-                    if let Err(why) = &ok {
-                        tell(&feed, Live::Failed { scan: k, why: why.clone() });
+                    let ok = load_scan(k, &work[k], &cfg, &targets, share, kept.as_ref(), &feed);
+                    match &ok {
+                        Ok(Loaded::Known) => _ = known.fetch_add(1, Ordering::Relaxed),
+                        Ok(Loaded::Made(Err(why))) => *not_kept.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone()),
+                        Ok(Loaded::Made(Ok(()))) => {}
+                        Err(why) => tell(&feed, Live::Failed { scan: k, why: why.clone() }),
                     }
                     task.inc(1);
                     ok.is_err()
@@ -555,7 +583,15 @@ impl Bench {
             .into_iter()
             .filter(|f| *f)
             .count();
-            let note = format!("Read {} scans{}", work.len() - failed, if failed > 0 { format!("; {failed} could not be used, see the list of scans") } else { String::new() });
+            let mut note = format!("Read {} scans{}", work.len() - failed, if failed > 0 { format!("; {failed} could not be used, see the list of scans") } else { String::new() });
+            match known.into_inner() {
+                0 => {}
+                n if n == work.len() => note.push_str(", as they were prepared before"),
+                n => note.push_str(&format!(", {n} of them as they were prepared before")),
+            }
+            if let Some(why) = not_kept.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                note.push_str(&format!("; prepared scans could not be kept for the next time ({why})"));
+            }
             Ok(done(session, What::Said, note))
         }
     }
@@ -563,7 +599,7 @@ impl Bench {
     /// The step that looks for targets in every scan.
     pub fn detect(&mut self, cfg: &CoregConfig, settings: &TargetSettings) -> impl FnOnce() -> OpResult + Send + 'static {
         let (feed, session) = (self.begin_step(), self.session);
-        let (cfg, settings) = (cfg.clone(), settings.clone());
+        let (cfg, settings, kept) = (cfg.clone(), settings.clone(), self.kept.clone());
         let work: Vec<Scan> = self.scans.iter().map(|s| Scan { points: Shown::default(), features: None, ..s.clone() }).collect();
         move || {
             let workers = resolve_workers(cfg.workers, cfg.memory_per_worker_gb, work.len());
@@ -572,7 +608,7 @@ impl Bench {
                 work.len(),
                 workers,
                 |k| {
-                    let r = read(&work[k], &cfg).and_then(|cloud| find_targets(&cloud, &work[k], &settings));
+                    let r = look_for_targets(&work[k], &cfg, &settings, kept.as_ref());
                     if let Ok(targets) = &r {
                         tell(&feed, Live::Targets { scan: k, targets: targets.clone() });
                     }
@@ -1137,27 +1173,93 @@ fn read(scan: &Scan, cfg: &CoregConfig) -> Result<Arc<PointCloud>, String> {
     }
 }
 
-/// Read one scan, hand over what is drawn of it, then prepare it.
-fn load_scan(k: usize, scan: &Scan, cfg: &CoregConfig, targets: &TargetSettings, share: usize, feed: &Feed) -> Result<(), String> {
+/// All that the preparation of a scan depends on, spelled out: the file as
+/// it is now, what the project says of the scan, and the settings that bear
+/// on it. None for a scan that is not a file.
+fn key_of(scan: &Scan, cfg: &CoregConfig) -> Option<String> {
+    let Data::File(path) = &scan.data else { return None };
+    let path = std::fs::canonicalize(path).ok()?;
+    let about = std::fs::metadata(&path).ok()?;
+    let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    // The settings read by `prepare_scan` and the reading of a scan; the others only bear on pairs.
+    let settings = (cfg.ground_cell_size, cfg.ground_min_coverage, &cfg.stems, cfg.icp_voxel, cfg.icp_min_planarity, cfg.icp_max_height, &cfg.riscan_filter, &cfg.reading, cfg.min_points_per_scan, cfg.max_points_per_scan);
+    Some(format!("{} {PREPARED_AS} {path:?} {} {changed:?} {:?} {:?} {:?} {} {settings:?}", env!("CARGO_PKG_VERSION"), about.len(), scan.name, scan.levelling, scan.listed, scan.from_scanner))
+}
+
+/// Under what the targets of a scan are kept.
+fn targets_key(scan: &Scan, cfg: &CoregConfig, settings: &TargetSettings) -> Option<String> {
+    Some(format!("targets {:?} {}", TargetSettings { on_load: false, ..settings.clone() }, key_of(scan, cfg)?))
+}
+
+/// The targets of a scan: those found before with the same settings, or else found in its points.
+fn look_for_targets(scan: &Scan, cfg: &CoregConfig, settings: &TargetSettings, kept: Option<&Kept>) -> Result<Vec<Target>, String> {
+    if let Some(found) = kept.and_then(|c| c.recall(&targets_key(scan, cfg, settings)?)) {
+        return Ok(found);
+    }
+    find_and_keep(&*read(scan, cfg)?, scan, cfg, settings, kept)
+}
+
+fn find_and_keep(cloud: &PointCloud, scan: &Scan, cfg: &CoregConfig, settings: &TargetSettings, kept: Option<&Kept>) -> Result<Vec<Target>, String> {
+    let found = find_targets(cloud, scan, settings)?;
+    if let Some((c, key)) = kept.and_then(|c| Some((c, targets_key(scan, cfg, settings)?))) {
+        // Not kept, they are looked for again.
+        let _ = c.keep(&key, &found);
+    }
+    Ok(found)
+}
+
+/// How a scan came to be prepared.
+enum Loaded {
+    /// It was prepared before.
+    Known,
+    /// Prepared now, and whether it could be kept.
+    Made(Result<(), String>),
+}
+
+impl Prepared {
+    /// What was kept, if it hangs together.
+    fn sound(self) -> Option<Prepared> {
+        let f = &self.features;
+        let ground = f.ground.as_ref().is_none_or(|g| g.nx.checked_mul(g.ny) == Some(g.elevation.len()) && g.elevation.len() == g.observed.len());
+        let drawn = self.shown.strength.is_empty() || self.shown.strength.len() == self.shown.positions.len();
+        (ground && drawn && f.icp_heights.len() == self.icp.len()).then_some(self)
+    }
+}
+
+/// Read one scan, hand over what is drawn of it, then prepare it; or take it as it was prepared before.
+fn load_scan(k: usize, scan: &Scan, cfg: &CoregConfig, targets: &TargetSettings, share: usize, kept: Option<&Kept>, feed: &Feed) -> Result<Loaded, String> {
     if !scan.error.is_empty() {
         return Err(scan.error.clone());
+    }
+    let none = PointCloud::new(Vec::new());
+    let place = kept.and_then(|c| Some((c, key_of(scan, cfg)?)));
+    if let Some(Prepared { mut shown, mut features, icp }) = place.as_ref().and_then(|(c, key)| c.recall::<Prepared>(key)).and_then(Prepared::sound) {
+        shown.positions.truncate(share);
+        shown.strength.truncate(share);
+        features.icp_points = icp.par_iter().map(|p| p.map(f64::from)).collect();
+        tell(feed, Live::Points { scan: k, points: shown });
+        let found = if targets.on_load { look_for_targets(scan, cfg, targets, kept)? } else { find_targets(&none, scan, targets)? };
+        tell(feed, Live::Targets { scan: k, targets: found });
+        tell(feed, Live::Prepared { scan: k, features: Box::new(features) });
+        return Ok(Loaded::Known);
     }
     let cloud = read(scan, cfg)?;
     if cloud.is_empty() {
         return Err("the scan holds no points".into());
     }
     let level = scan.levelling.unwrap_or_else(Matrix4::identity);
-    let order = crate::layer::display_order(cloud.len(), share, k as u64 + 1);
+    let order = crate::layer::display_order(cloud.len(), if place.is_some() { MOST_SHOWN } else { share }, k as u64 + 1);
     let picked: Vec<Point> = order.iter().map(|&i| cloud.xyz[i as usize]).collect();
-    let positions = transform_points(&level, &picked).iter().map(|p| p.map(|v| v as f32)).collect();
-    let strength = match STRENGTHS.iter().find_map(|n| cloud.attr(n)) {
+    let positions: Vec<[f32; 3]> = transform_points(&level, &picked).iter().map(|p| p.map(|v| v as f32)).collect();
+    let strength: Vec<f32> = match STRENGTHS.iter().find_map(|n| cloud.attr(n)) {
         Some(a) => order.iter().map(|&i| a.get_f64(i as usize) as f32).collect(),
         None => Vec::new(),
     };
-    tell(feed, Live::Points { scan: k, points: Shown { positions, strength } });
+    let first = |n: usize| Shown { positions: positions[..n].to_vec(), strength: strength[..n.min(strength.len())].to_vec() };
+    tell(feed, Live::Points { scan: k, points: first(share.min(positions.len())) });
     sylva_rs::util::progress::check();
     // Those the project lists, and with `on_load` those that are found.
-    let found = if targets.on_load { find_targets(&cloud, scan, targets)? } else { find_targets(&PointCloud::new(Vec::new()), scan, targets)? };
+    let found = if targets.on_load { find_and_keep(&cloud, scan, cfg, targets, kept)? } else { find_targets(&none, scan, targets)? };
     tell(feed, Live::Targets { scan: k, targets: found });
     sylva_rs::util::progress::check();
     let input = ScanInput::Points(match Arc::try_unwrap(cloud) {
@@ -1169,8 +1271,14 @@ fn load_scan(k: usize, scan: &Scan, cfg: &CoregConfig, targets: &TargetSettings,
         features.source = Some(p.to_string_lossy().into_owned());
     }
     let error = features.error.clone();
-    tell(feed, Live::Prepared { scan: k, features: Box::new(features) });
-    if error.is_empty() { Ok(()) } else { Err(error) }
+    tell(feed, Live::Prepared { scan: k, features: Box::new(features.clone()) });
+    if !error.is_empty() {
+        return Err(error);
+    }
+    let Some((c, key)) = place else { return Ok(Loaded::Made(Ok(()))) };
+    let icp = features.icp_points.par_iter().map(|p| p.map(|v| v as f32)).collect();
+    features.icp_points = Vec::new();
+    Ok(Loaded::Made(c.keep(&key, &Prepared { shown: Shown { positions, strength }, features, icp })))
 }
 
 /// The targets of a scan, in its levelled frame: those the project lists,
@@ -1345,6 +1453,50 @@ mod tests {
         let poses = spread(4, &pairs, &[(0, Matrix4::identity())]);
         assert!((poses[1].unwrap() - invert(&a)).norm() < 1e-12);
         assert!((poses[2].unwrap() - invert(&a) * invert(&c)).norm() < 1e-12 && poses[3].is_none());
+    }
+
+    #[test]
+    fn a_scan_that_was_kept_is_the_scan_that_was_prepared() {
+        let dir = crate::kept::tests::Scratch::new("scans");
+        let made = synthetic_with_targets(2, 3);
+        let paths: Vec<PathBuf> = (0..2).map(|k| dir.0.join(format!("scan{k}.ply"))).collect();
+        for (k, path) in paths.iter().enumerate() {
+            let cloud = made.clouds[k].as_ref().unwrap();
+            sylva_rs::io::write(cloud, path).unwrap();
+        }
+        let source = crate::survey::from_files(&paths);
+        let kept = Kept::new(dir.0.join("kept"), 1 << 40);
+        let open = |cfg: &CoregConfig, targets: &TargetSettings, budget: usize, kept: Option<Kept>| {
+            let mut b = Bench::new(&source, 1);
+            b.kept = kept;
+            let work = b.load(cfg, targets, budget);
+            let note = run(&mut b, work);
+            assert!(b.scans.iter().all(|s| s.error.is_empty() && s.features.is_some()), "{note}");
+            (b, note)
+        };
+        // Everything but the time it took.
+        let whole = |b: &Bench| -> Vec<String> { b.scans.iter().map(|s| format!("{:?} {:?} {:?} {:?}", ScanFeatures { seconds: 0.0, ..ScanFeatures::clone(s.features.as_ref().unwrap()) }, s.points.positions, s.points.strength, s.targets)).collect() };
+        let (cfg, targets) = (CoregConfig::default(), TargetSettings { on_load: true, ..Default::default() });
+        let (plain, _) = open(&cfg, &targets, 400_000, None);
+        let (first, note) = open(&cfg, &targets, 400_000, Some(kept.clone()));
+        assert!(!note.contains("before") && !note.contains("could not"), "{note}");
+        let (again, note) = open(&cfg, &targets, 400_000, Some(kept.clone()));
+        assert!(note.ends_with("as they were prepared before"), "{note}");
+        assert_eq!(whole(&first), whole(&plain));
+        assert_eq!(whole(&again), whole(&plain));
+        assert!(again.scans[0].targets.iter().any(|t| t.kind == Kind::Sphere));
+        // More is drawn when there is room for more.
+        let (more, _) = open(&cfg, &targets, 800_000, Some(kept.clone()));
+        assert!(more.scans[0].points.positions.len() > again.scans[0].points.positions.len());
+        // A setting of the pairs does not bear on the scans; one of the stems does, and so does a change of the file.
+        let (_, note) = open(&CoregConfig { max_pair_distance: 12.0, ..cfg.clone() }, &targets, 400_000, Some(kept.clone()));
+        assert!(note.ends_with("as they were prepared before"), "{note}");
+        let mut other = cfg.clone();
+        other.stems.min_slices += 1;
+        assert!(!open(&other, &targets, 400_000, Some(kept.clone())).1.contains("before"));
+        std::fs::File::options().append(true).open(&paths[1]).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        let (_, note) = open(&cfg, &targets, 400_000, Some(kept.clone()));
+        assert!(note.ends_with("1 of them as they were prepared before"), "{note}");
     }
 
     #[test]

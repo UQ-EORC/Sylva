@@ -104,7 +104,8 @@ pub struct StemParams {
     pub cluster_grid_at_slice_min: bool,
     /// Include points at exactly `slice_max + thickness / 2` in the band (coregistration mode).
     pub band_top_inclusive: bool,
-    /// One random stream shared by all layers in order (coregistration mode, sequential);
+    /// One random stream shared by all layers in order (coregistration mode: the
+    /// layers are clustered in parallel and fitted one after the other);
     /// otherwise each layer gets `seed + layer` and layers run in parallel.
     pub shared_rng: bool,
     /// The DBH taper is a least-squares line whose squared residuals are
@@ -445,6 +446,48 @@ fn sampled_arc(xy: &[[f64; 2]], cx: f64, cy: f64) -> (f64, f64) {
     (bin_coverage(xy, cx, cy), longest_arc(&gaps, reach))
 }
 
+/// The points within a tolerance of a circle.
+///
+/// Most points of a cluster are far from most of the circles tried, and the
+/// square of their distance from the centre shows it. Only those it leaves
+/// have their distance taken with `hypot`, which decides: the squares are
+/// compared with a margin far wider than their rounding, so that the points
+/// found and their residuals are those of `hypot` alone, to the last bit.
+struct Ring {
+    cx: f64,
+    cy: f64,
+    r: f64,
+    tolerance: f64,
+    /// Squares of the distances between which a point may be on the circle.
+    from: f64,
+    to: f64,
+}
+
+impl Ring {
+    fn new(cx: f64, cy: f64, r: f64, tolerance: f64) -> Ring {
+        const MARGIN: f64 = 1e-9;
+        let (inner, outer) = (r - tolerance, r + tolerance);
+        let from = if inner > 0.0 { inner * inner * (1.0 - MARGIN) } else { f64::NEG_INFINITY };
+        Ring { cx, cy, r, tolerance, from, to: outer * outer * (1.0 + MARGIN) }
+    }
+
+    /// How far a point is from the circle, if that is less than the tolerance.
+    #[inline]
+    fn residual(&self, q: &[f64; 2]) -> Option<f64> {
+        let (dx, dy) = (q[0] - self.cx, q[1] - self.cy);
+        let square = dx * dx + dy * dy;
+        if !(square >= self.from && square <= self.to) {
+            return None;
+        }
+        let res = (dx.hypot(dy) - self.r).abs();
+        (res < self.tolerance).then_some(res)
+    }
+}
+
+/// Point-to-circle distances from which it pays to share a block of circles
+/// among the threads.
+const SIDE_BY_SIDE: usize = 1 << 15;
+
 /// RANSAC circle scored by (`inliers * (1 - mean_residual / tol)`)
 /// and adaptive stopping. Returns `(cx, cy, r, inlier mask)`.
 pub(crate) fn ransac_circle(xy: &[[f64; 2]], p: &StemParams, rng: &mut Rng) -> Option<(f64, f64, f64, Vec<bool>)> {
@@ -465,16 +508,20 @@ pub(crate) fn ransac_circle(xy: &[[f64; 2]], p: &StemParams, rng: &mut Rng) -> O
         let ratio = best_count as f64 / n as f64;
         ratio > 0.99 || tried as f64 >= (1e-3f64).ln() / (1.0 - ratio.powi(3)).max(1e-12).ln()
     };
-    let consider = |cx: f64, cy: f64, r: f64, best_score: &mut f64, best_count: &mut usize, best: &mut (f64, f64, f64)| {
+    // The points near a circle, and the sum of their distances from it.
+    let near = |&(cx, cy, r): &(f64, f64, f64)| {
+        let ring = Ring::new(cx, cy, r, p.ransac_tolerance);
         let mut count = 0usize;
         let mut total = 0.0;
         for q in xy {
-            let res = ((q[0] - cx).hypot(q[1] - cy) - r).abs();
-            if res < p.ransac_tolerance {
+            if let Some(res) = ring.residual(q) {
                 count += 1;
                 total += res;
             }
         }
+        (count, total)
+    };
+    let consider = |(cx, cy, r): (f64, f64, f64), (count, total): (usize, f64), best_score: &mut f64, best_count: &mut usize, best: &mut (f64, f64, f64)| {
         if count < 3 {
             return;
         }
@@ -500,8 +547,11 @@ pub(crate) fn ransac_circle(xy: &[[f64; 2]], p: &StemParams, rng: &mut Rng) -> O
                 break;
             }
             tried += chunk.len();
-            for &(cx, cy, r) in chunk {
-                consider(cx, cy, r, &mut best_score, &mut best_count, &mut best);
+            // The circles of a block are weighed side by side where the
+            // cluster is large, and compared in their order either way.
+            let weighed: Vec<(usize, f64)> = if chunk.len() * n >= SIDE_BY_SIDE { chunk.par_iter().map(near).collect() } else { chunk.iter().map(near).collect() };
+            for (&circle, found) in chunk.iter().zip(weighed) {
+                consider(circle, found, &mut best_score, &mut best_count, &mut best);
             }
         }
     } else {
@@ -518,14 +568,18 @@ pub(crate) fn ransac_circle(xy: &[[f64; 2]], p: &StemParams, rng: &mut Rng) -> O
             if r < p.min_radius || r > p.max_radius {
                 continue;
             }
-            consider(cx, cy, r, &mut best_score, &mut best_count, &mut best);
+            consider((cx, cy, r), near(&(cx, cy, r)), &mut best_score, &mut best_count, &mut best);
         }
     }
     if best_score <= 0.0 {
         return None;
     }
     let (mut cx, mut cy, mut r) = best;
-    let mut mask: Vec<bool> = xy.iter().map(|q| ((q[0] - cx).hypot(q[1] - cy) - r).abs() < p.ransac_tolerance).collect();
+    let on = |cx: f64, cy: f64, r: f64| -> Vec<bool> {
+        let ring = Ring::new(cx, cy, r, p.ransac_tolerance);
+        xy.iter().map(|q| ring.residual(q).is_some()).collect()
+    };
+    let mut mask = on(cx, cy, r);
     for _ in 0..3 {
         let pts: Vec<[f64; 2]> = xy.iter().zip(&mask).filter(|(_, &m)| m).map(|(q, _)| *q).collect();
         if pts.len() < 3 {
@@ -538,7 +592,7 @@ pub(crate) fn ransac_circle(xy: &[[f64; 2]], p: &StemParams, rng: &mut Rng) -> O
         cx = ncx;
         cy = ncy;
         r = nr;
-        let new_mask: Vec<bool> = xy.iter().map(|q| ((q[0] - cx).hypot(q[1] - cy) - r).abs() < p.ransac_tolerance).collect();
+        let new_mask = on(cx, cy, r);
         let cnt = new_mask.iter().filter(|&&m| m).count();
         if cnt < 3 || new_mask == mask {
             if cnt >= 3 {
@@ -639,8 +693,13 @@ fn cluster_2d_raster(xy: &[[f64; 2]], cell: f64, min_points: usize) -> Vec<Vec<u
 /// the layer (before the prefilter) when the interior of each circle is to be
 /// counted.
 fn fit_layer(xy: &[[f64; 2]], all: Option<&LayerGrid>, height: f64, p: &StemParams, rng: &mut Rng) -> Vec<CircleFit> {
+    fit_clusters(layer_clusters(xy, height, p), all, height, p, rng)
+}
+
+/// The clusters of one layer that may be a stem each, with the seed of the
+/// random stream of each (0 without `cluster_seeds`).
+fn layer_clusters(xy: &[[f64; 2]], height: f64, p: &StemParams) -> Vec<(Vec<[f64; 2]>, u64)> {
     let cluster = |xy: &[[f64; 2]], cell: f64| if p.cluster_grid_at_slice_min { cluster_2d_raster(xy, cell, p.min_cluster_points) } else { cluster_2d(xy, cell, p.min_cluster_points) };
-    let mut circles = Vec::new();
     let extent = |c: &[[f64; 2]]| {
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for q in c {
@@ -696,6 +755,13 @@ fn fit_layer(xy: &[[f64; 2]], all: Option<&LayerGrid>, height: f64, p: &StemPara
             }
         }
     }
+    clusters
+}
+
+/// Fit the circles of the clusters of one layer, in their order: the random
+/// stream runs from each cluster into the next.
+fn fit_clusters(clusters: Vec<(Vec<[f64; 2]>, u64)>, all: Option<&LayerGrid>, height: f64, p: &StemParams, rng: &mut Rng) -> Vec<CircleFit> {
+    let mut circles = Vec::new();
     for (cluster, seed) in clusters {
         // A layer of a large plot holds thousands of clusters: one look at the flag for each.
         crate::util::progress::check();
@@ -917,10 +983,11 @@ pub fn detect_stems_full(points: &[Point], heights: &[f64], p: &StemParams) -> V
     let (lo, hi) = (p.slice_min - half, p.slice_max + half);
     // Restrict to the band once; the prefilter runs on the band only.
     let band_idx: Vec<usize> = (0..points.len())
+        .into_par_iter()
         .filter(|&i| heights[i] >= lo && (heights[i] < hi || (p.band_top_inclusive && heights[i] == hi)))
         .collect();
-    let mut band: Vec<Point> = band_idx.iter().map(|&i| points[i]).collect();
-    let mut band_h: Vec<f64> = band_idx.iter().map(|&i| heights[i]).collect();
+    let mut band: Vec<Point> = band_idx.par_iter().map(|&i| points[i]).collect();
+    let mut band_h: Vec<f64> = band_idx.par_iter().map(|&i| heights[i]).collect();
     // The interior of a circle is counted on every point of the band, the
     // foliage the prefilter drops included: (x, y, height above ground).
     let every: Option<Vec<[f64; 3]>> = (p.max_interior < 1.0).then(|| band.iter().zip(&band_h).map(|(q, &h)| [q[0], q[1], h]).collect());
@@ -956,7 +1023,11 @@ pub fn detect_stems_full(points: &[Point], heights: &[f64], p: &StemParams) -> V
     };
     let layers: Vec<Vec<CircleFit>> = if p.shared_rng {
         let mut rng = Rng::new(p.seed);
-        centres.iter().map(|&c| fit_layer(&layer_xy(c), layer_all(c).as_ref(), c, p, &mut rng)).collect()
+        // The random stream runs through the layers in order, but what is
+        // drawn from it does not bear on how they are clustered: that, most
+        // of the work, is done side by side, and the fits follow in order.
+        let clustered: Vec<_> = centres.par_iter().map(|&c| (layer_clusters(&layer_xy(c), c, p), layer_all(c))).collect();
+        centres.iter().zip(clustered).map(|(&c, (clusters, all))| fit_clusters(clusters, all.as_ref(), c, p, &mut rng)).collect()
     } else {
         centres
             .par_iter()
@@ -1345,6 +1416,27 @@ mod tests {
         assert_eq!(plain.len(), tested.len());
         assert!(plain.iter().zip(&tested).all(|(a, b)| a.tree.x == b.tree.x && a.tree.dbh == b.tree.dbh));
         assert!(tested.iter().all(|s| s.interior < 0.05));
+    }
+
+    #[test]
+    fn the_ring_of_a_circle_holds_what_the_distances_say() {
+        // Points all over the circle, and at either edge of the tolerance to a few units in the last place.
+        let mut rng = Rng::new(5);
+        let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        for (cx, cy) in [(0.0, 0.0), (-31.7, 12.4), (412_345.25, 7_100_200.5)] {
+            for (r, tolerance) in [(0.3, 0.02), (0.015, 0.02), (0.02, 0.02), (2.0, 0.05)] {
+                let ring = Ring::new(cx, cy, r, tolerance);
+                for k in 0..4000 {
+                    let turn = unit() * std::f64::consts::TAU;
+                    let edge = [r - tolerance, r + tolerance, r][k % 3];
+                    let d = if k % 2 == 0 { edge * (1.0 + (unit() - 0.5) * 1e-15) } else { unit() * 2.0 * (r + tolerance) };
+                    let q = [cx + d * turn.cos(), cy + d * turn.sin()];
+                    let plain = ((q[0] - cx).hypot(q[1] - cy) - r).abs();
+                    assert_eq!(ring.residual(&q), (plain < tolerance).then_some(plain), "{q:?} about {cx} {cy}, {r}");
+                }
+                assert_eq!(ring.residual(&[f64::NAN, cy]), None);
+            }
+        }
     }
 
     #[test]

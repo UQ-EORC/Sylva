@@ -252,11 +252,15 @@ pub struct Settings {
     pub use_priors: bool,
     /// Spacing (m) the merged cloud is thinned to; 0 keeps every point.
     pub merged_voxel: f64,
+    /// Keep scans as they were prepared, for the next time they are opened,
+    pub keep_prepared: bool,
+    /// in at most this many GB.
+    pub kept_gb: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { config: CoregConfig { workers: 0, ..Default::default() }, use_priors: false, merged_voxel: 0.05 }
+        Settings { config: CoregConfig { workers: 0, ..Default::default() }, use_priors: false, merged_voxel: 0.05, keep_prepared: true, kept_gb: 40.0 }
     }
 }
 

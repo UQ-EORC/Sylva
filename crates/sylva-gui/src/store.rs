@@ -327,7 +327,7 @@ store_fields!(crate::analysis::CanopySettings { pad, crown_base_fraction });
 store_fields!(crate::analysis::QualitySettings { noise, iterations });
 store_fields!(crate::analysis::UnderstoreySettings { params, las_classes });
 store_fields!(crate::epochs::Settings { matching, increments, summary, models, registration_sigma, range_sigma });
-store_fields!(crate::survey::Settings { config, use_priors, merged_voxel });
+store_fields!(crate::survey::Settings { config, use_priors, merged_voxel, keep_prepared, kept_gb });
 // The matrix places one scan: it is not a setting to carry to the next.
 store_fields!(crate::pulses::RxpSettings { options } skip { matrix });
 store_fields!(crate::pulses::ScanSettings { resolution_deg, max_zenith_deg, max_echoes, echo_separation });

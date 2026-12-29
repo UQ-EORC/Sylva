@@ -24,6 +24,7 @@ use super::{row, tools::HINT, App, REST};
 use crate::align::{shift, turn_about, Bench, Done, Fit, Gauge, Kind, Target, TargetSettings};
 use crate::camera::{self, Camera};
 use crate::colour::{self, Ramp};
+use crate::kept::Kept;
 use crate::render::{Clip, GpuCloud, Renderer, Scene};
 use crate::{settings, survey};
 
@@ -185,6 +186,8 @@ pub struct Workspace {
     show_targets: bool,
     show_names: bool,
     sheet: Sheet,
+    /// Bytes the kept scans take up, and when they were counted.
+    kept_size: Option<(std::time::Instant, u64)>,
 }
 
 impl Default for Workspace {
@@ -223,6 +226,7 @@ impl Default for Workspace {
             show_targets: true,
             show_names: true,
             sheet: Sheet::Ties,
+            kept_size: None,
         }
     }
 }
@@ -669,9 +673,19 @@ impl App {
         self.read_scans();
     }
 
+    /// Where scans are kept as they were prepared, if they are to be.
+    fn kept(&self) -> Option<Kept> {
+        let s = &self.params.survey;
+        // The tests of the window leave the user's folder alone.
+        (s.keep_prepared && !cfg!(test)).then(|| Kept::of_user((s.kept_gb.max(0.0) * 1e9) as u64))?
+    }
+
     fn read_scans(&mut self) {
+        self.coreg.kept_size = None;
         let budget = self.viewer.settings.budget;
+        let kept = self.kept();
         let Some(b) = &mut self.coreg.bench else { return };
+        b.kept = kept;
         let work = b.load(&self.params.survey.config, &self.coreg.targets, budget);
         let name = format!("Reading {}", b.label);
         if self.coreg.then_register {
@@ -705,9 +719,11 @@ impl App {
     pub(super) fn coreg_step(&mut self, step: Step) {
         let log = self.coreg_log();
         let (cfg, from_here, targets) = (self.params.survey.config.clone(), self.coreg.from_here, self.coreg.targets.clone());
+        let kept = self.kept();
         let Some(b) = &mut self.coreg.bench else { return };
         match step {
             Step::Detect => {
+                b.kept = kept;
                 let work = b.detect(&cfg, &targets);
                 self.coreg.sheet = Sheet::Targets;
                 self.coreg_push("Looking for targets".into(), work);
@@ -915,6 +931,32 @@ impl App {
         }
     }
 
+    /// Whether prepared scans are kept, how much room they may take up, and how much they do.
+    fn kept_settings(&mut self, ui: &mut egui::Ui, idle: bool) {
+        let s = &mut self.params.survey;
+        ui.checkbox(&mut s.keep_prepared, "Keep the scans as they were prepared").on_hover_text("What is drawn of a scan, its terrain, stems and ICP points, and the targets found in it are kept in the cache folder of the user (about 100 MB a scan), and opened from there the next time. A scan is prepared again if its file changed, or a setting that bears on it");
+        if !s.keep_prepared {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("At most");
+            ui.add(egui::DragValue::new(&mut self.params.survey.kept_gb).range(1.0..=10_000.0).speed(1.0).max_decimals(0).suffix(" GB")).on_hover_text("When there is more, the scans that were not opened for longest go first");
+            let Some(kept) = self.kept() else { return };
+            let size = match self.coreg.kept_size {
+                Some((at, size)) if at.elapsed().as_secs() < 3 => size,
+                _ => kept.size(),
+            };
+            if !self.coreg.kept_size.is_some_and(|(at, _)| at.elapsed().as_secs() < 3) {
+                self.coreg.kept_size = Some((std::time::Instant::now(), size));
+            }
+            ui.weak(format!("{:.1} GB now", size as f64 / 1e9));
+            if ui.add_enabled(idle && size > 0, egui::Button::new("Clear").small()).on_hover_text("Delete all that was kept. The scans themselves are not touched").clicked() {
+                kept.clear();
+                self.coreg.kept_size = None;
+            }
+        });
+    }
+
     /// The buttons that choose a survey.
     fn coreg_sources(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
         let idle = self.coreg_idle();
@@ -1059,6 +1101,7 @@ impl App {
         part("1. Survey", !open).show(ui, |ui| {
             ui.checkbox(&mut self.coreg.targets.on_load, "Look for targets as the scans are read").on_hover_text("With the settings under Targets. Spares reading the scans a second time");
             ui.checkbox(&mut self.coreg.then_register, "Register as soon as they are read");
+            self.kept_settings(ui, idle);
             if open {
                 self.coreg_sources(ui, egui::vec2(ui.available_width(), 24.0));
                 if ui.add_enabled(idle, egui::Button::new("Read the scans again")).on_hover_text("After the settings of the reading or of the stems were changed").clicked() {
