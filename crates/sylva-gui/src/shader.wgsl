@@ -29,6 +29,10 @@ struct Uniforms {
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
+// Where the cloud being drawn lies in the scene. The points alone take it,
+// in pipelines of their own, so the group is free for the lighting pass.
+@group(1) @binding(0) var<uniform> model: mat4x4<f32>;
+
 struct PointOut {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -71,7 +75,8 @@ fn pack_depth(t: f32) -> vec4<f32> {
 }
 
 @vertex
-fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> PointOut {
+fn vs_point(@builtin(vertex_index) vi: u32, @location(0) place: vec3<f32>, @location(1) color: vec4<f32>) -> PointOut {
+    let pos = (model * vec4<f32>(place, 1.0)).xyz;
     let corner = vec2<f32>(f32(vi & 1u) * 2.0 - 1.0, f32((vi >> 1u) & 1u) * 2.0 - 1.0);
     var out: PointOut;
     let clip = u.view_proj * vec4<f32>(pos, 1.0);
@@ -88,7 +93,8 @@ fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @locati
 
 // A point as a single pixel: one vertex a point, where the square takes four.
 @vertex
-fn vs_dot(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> PointOut {
+fn vs_dot(@location(0) place: vec3<f32>, @location(1) color: vec4<f32>) -> PointOut {
+    let pos = (model * vec4<f32>(place, 1.0)).xyz;
     var out: PointOut;
     let clip = u.view_proj * vec4<f32>(pos, 1.0);
     out.position = clip;

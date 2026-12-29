@@ -4,6 +4,7 @@
 // see the LICENSE file. There is no warranty, to the extent permitted by law.
 //! `sylva-gui`: a desktop viewer and processing interface over `sylva-rs`.
 
+mod align;
 mod analysis;
 mod app;
 mod bundle;
@@ -117,7 +118,7 @@ struct Args {
     /// Open the segmentation editor on the first layer in the snapshot.
     #[arg(long, hide = true)]
     edit: bool,
-    /// Show a tool in the snapshot: "batch", "crop-box", "polygon", "section" or "tiles".
+    /// Show a tool in the snapshot: "batch", "crop-box", "polygon", "section", "tiles", "coreg-start", "coreg", "coreg-ties", "coreg-slice" or "coreg-targets".
     #[arg(long, hide = true)]
     show: Option<String>,
     /// Results tab to show in the snapshot: trees, models, charts or survey.
@@ -423,6 +424,8 @@ fn snapshot(args: &Args, out: &std::path::Path) -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         } else {
             settled += 1;
+            // Long enough at rest for every point to be drawn.
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if settled == 2 && !edited {
             edited = true;

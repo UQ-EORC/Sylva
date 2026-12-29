@@ -52,11 +52,14 @@ sylva-gui --demo                                   # a small synthetic plot
   morphological filter) and heights above a terrain model; stem detection
   with diameters, and stems added or deleted by hand; tree segmentation
   with tree heights; pruning of what is not a tree; crown metrics.
-- **Coregistration**: the scan positions of a RiSCAN PRO project, a scanner
-  `.PROJ` folder or a set of scan files registered to one another from their
-  stems and terrain, with reflective targets where the project lists them,
-  and merged; the scanner positions and the accepted pairs are drawn, and
-  the transforms saved as `sylva coreg` writes them.
+- **Coregistration**: a workspace in which the scan positions of a RiSCAN PRO
+  project, a scanner `.PROJ` folder, a set of scan files or the layers shown
+  are brought together: automatically from their stems and terrain, by
+  reflectors and spheres found in the scans, by tie points picked in two
+  views, or by hand with handles and keys, the scans moving in the view as
+  they are registered. Every change can be undone. The placed scans are
+  merged, the scanner positions and the accepted pairs drawn, and the
+  transforms saved as `sylva coreg` writes them.
 - **Structure models**: a cylinder model (QSM) of every segmented tree, or
   of a single-tree cloud, drawn as shaded meshes, with volumes in a table
   and cylinders and meshes exported.

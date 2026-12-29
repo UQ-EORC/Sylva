@@ -76,6 +76,23 @@ pub struct SurveyOptions {
     pub priors: Option<Vec<Option<Mat4>>>,
 }
 
+/// What a running coregistration has just done, for a display that follows it.
+#[derive(Debug, Clone, Copy)]
+pub enum Progress<'a> {
+    /// A pair of scans was registered, or refused.
+    Pair(&'a PairResult),
+    /// Every pose was solved or refined afresh.
+    Poses {
+        /// `world_from_levelled_scan` per scan.
+        poses: &'a [Mat4],
+        /// Per scan, connected to an anchor by accepted pairs so far.
+        registered: &'a [bool],
+    },
+}
+
+/// Where [`Progress`] goes. Pairs are reported in the order they are tried.
+pub type Watch<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
+
 // ------------------------------------------------------------------ workers
 
 /// Available memory (GB) from `/proc/meminfo`.
@@ -493,7 +510,7 @@ impl Survey<'_> {
 
     /// Retry failed scans against the combined registered survey
     /// (`_recover_unregistered`); the number recovered.
-    fn recover(&mut self, registered: &mut [bool], priors: Option<&[Option<Mat4>]>, log: Log) -> Result<usize> {
+    fn recover(&mut self, registered: &mut [bool], priors: Option<&[Option<Mat4>]>, log: Log, watch: Watch) -> Result<usize> {
         let (scans, cfg) = (self.scans, self.cfg);
         let mut recovered = 0;
         for _ in 0..cfg.recovery_rounds.max(1) {
@@ -539,6 +556,7 @@ impl Survey<'_> {
                 self.tie_in(k, &world_from_scan, &neighbours, &refined, how)?;
                 registered[k] = true;
                 gained += 1;
+                watch(Progress::Poses { poses: &self.graph.poses, registered });
                 log(&format!("  {name} {how} against {} registered scan(s)", neighbours.len()));
             }
             recovered += gained;
@@ -550,7 +568,7 @@ impl Survey<'_> {
     }
 
     /// Joint multi-view refinement of the registered poses (`_refine_multiview`).
-    fn refine_multiview(&mut self, registered: &[bool], reference: usize, log: Log) -> Result<()> {
+    fn refine_multiview(&mut self, registered: &[bool], reference: usize, log: Log, watch: Watch) -> Result<()> {
         let (scans, cfg) = (self.scans, self.cfg);
         let edges: Vec<(usize, usize)> = self.graph.edges.iter().filter(|e| registered[e.i] && registered[e.j]).map(|e| (e.i, e.j)).collect();
         if edges.is_empty() {
@@ -576,7 +594,7 @@ impl Survey<'_> {
         if !held.contains(&reference) {
             held.push(reference);
         }
-        let outcome = crate::coreg::refine::refine_joint_held(&points, &self.graph.poses, &edges, &stems, &held, &params, &mut |m: &str| log(m))?;
+        let outcome = crate::coreg::refine::refine_joint_watched(&points, &self.graph.poses, &edges, &stems, &held, &params, &mut |m: &str| log(m), &mut |poses| watch(Progress::Poses { poses, registered }))?;
         let moved: Vec<f64> = (0..scans.len()).filter(|&k| registered[k]).map(|k| outcome.shifts[k]).collect();
         let worst = argmax(&outcome.shifts);
         let max_shift = outcome.shifts[worst];
@@ -635,6 +653,16 @@ fn argmax(v: &[f64]) -> usize {
 /// register; refine them all together; and report. A stage can be switched
 /// off in the configuration, in which case its poses simply pass through.
 pub fn coregister_prepared(scans: &[ScanFeatures], cfg: &CoregConfig, opts: &SurveyOptions, log: Log, already: f64) -> Result<SurveyResult> {
+    coregister_watched(scans, cfg, opts, log, &|_| {}, already)
+}
+
+/// [`coregister_prepared`], reporting every pair and every set of poses to
+/// `watch` as they come. What is reported on the way may still be refused
+/// or moved; only the result counts.
+///
+/// # Errors
+/// As [`coregister_prepared`].
+pub fn coregister_watched(scans: &[ScanFeatures], cfg: &CoregConfig, opts: &SurveyOptions, log: Log, watch: Watch, already: f64) -> Result<SurveyResult> {
     let start = Instant::now();
     let n = scans.len();
     let fixed_nodes: Vec<usize> = opts.fixed.iter().map(|(k, _)| *k).collect();
@@ -717,6 +745,7 @@ pub fn coregister_prepared(scans: &[ScanFeatures], cfg: &CoregConfig, opts: &Sur
     }, |_, p| {
         if let Ok(p) = p {
             log(&format!("  {}", p.summary()));
+            watch(Progress::Pair(p));
         }
     });
     let mut refined: Vec<PairResult> = refined.into_iter().collect::<Result<_>>()?;
@@ -778,8 +807,9 @@ pub fn coregister_prepared(scans: &[ScanFeatures], cfg: &CoregConfig, opts: &Sur
         optimisation = Some(o);
     }
     let mut registered = survey.graph.registered();
+    watch(Progress::Poses { poses: &survey.graph.poses, registered: &registered });
     if cfg.recover_unregistered && !registered.iter().all(|&r| r) {
-        let recovered = survey.recover(&mut registered, priors, log)?;
+        let recovered = survey.recover(&mut registered, priors, log, watch)?;
         if recovered > 0 {
             // Without the global solve a recovered scan keeps the pose it was
             // placed at, as every other scan keeps its spanning-tree pose.
@@ -792,10 +822,11 @@ pub fn coregister_prepared(scans: &[ScanFeatures], cfg: &CoregConfig, opts: &Sur
                 log(&format!("Recovered {recovered} scan(s)"));
             }
             registered = survey.graph.registered();
+            watch(Progress::Poses { poses: &survey.graph.poses, registered: &registered });
         }
     }
     if cfg.refine_multiview && registered.iter().filter(|&&r| r).count() > 1 {
-        survey.refine_multiview(&registered, reference, log)?;
+        survey.refine_multiview(&registered, reference, log, watch)?;
     }
     let poses = survey.graph.poses.clone();
     if let Some(o) = optimisation.as_mut() {
@@ -1216,6 +1247,15 @@ mod tests {
         let messages = seen.lock().unwrap();
         assert!(messages.iter().any(|m| m == "Recovered 1 scan(s)"), "{messages:?}");
         assert!(!messages.iter().any(|m| m.contains("ptimis")), "{messages:?}");
+        drop(messages);
+        // Watched, the same run says each pair and pose as it comes and ends the same.
+        let (pairs, last) = (std::sync::Mutex::new(0), std::sync::Mutex::new((Vec::new(), Vec::new())));
+        let watched = coregister_watched(&scans, &cfg, &opts, &|_| {}, &|p| match p {
+            Progress::Pair(_) => *pairs.lock().unwrap() += 1,
+            Progress::Poses { poses, registered } => *last.lock().unwrap() = (poses.to_vec(), registered.to_vec()),
+        }, 0.0).unwrap();
+        assert_eq!(watched.poses, r.poses);
+        assert_eq!((*pairs.lock().unwrap(), last.into_inner().unwrap()), (1, (r.poses.clone(), r.registered.clone())));
         // The recovered scan sits where the stand puts it.
         let truth = crate::coreg::transforms::yaw_transform(-0.7, -1.5, 2.5, 0.2);
         let (_, off) = crate::coreg::transforms::transform_difference(&r.poses[2], &truth);

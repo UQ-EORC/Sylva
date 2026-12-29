@@ -334,6 +334,8 @@ impl Viewer {
                 (None, note)
             }
             Outcome::Note(note) => (None, note),
+            // Taken up by the coregistration workspace, if it is still open.
+            Outcome::Align(done) => (None, done.note),
             Outcome::Scanners { layer, scanners, mut note } => {
                 let Some(l) = self.layer_mut(layer) else { return (None, gone(&note)) };
                 // A position far from every point is likely in other coordinates than the cloud.
@@ -694,7 +696,7 @@ impl Viewer {
             edl_strength: if s.edl { s.edl_strength } else { 0.0 },
             edl_radius: (s.point_size * 0.5).max(1.0),
             background: [s.background[0] as f32 / 255.0, s.background[1] as f32 / 255.0, s.background[2] as f32 / 255.0],
-            clouds: self.layers.iter().filter(|l| l.visible && l.show_points).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction)).collect(),
+            clouds: self.layers.iter().filter(|l| l.visible && l.show_points).filter_map(|l| l.gpu.as_ref()).map(|g| (g, fraction, crate::camera::IDENTITY)).collect(),
             lines,
             section,
             meshes: if s.show_qsm { self.layers.iter().filter(|l| l.visible).flat_map(|l| l.qsm_gpu.iter().filter(|_| l.shown(Product::Models)).chain(l.leaves_gpu.iter().filter(|_| l.shown(Product::Leaves)))).collect() } else { Vec::new() },

@@ -245,8 +245,8 @@ impl App {
         super::tool_rule(ui, "Register and merge");
 
         super::tool_section("Register and merge").show(ui, |ui| {
-            if ui.button("Coregister scan positions…").on_hover_text("Marker-free coregistration of the scans of a survey").clicked() {
-                self.show_coreg = true;
+            if ui.button("Coregister scan positions…").on_hover_text("Bring the scans of a survey together: automatically, by targets, by tie points or by hand").clicked() {
+                self.open_coreg();
             }
             ui.separator();
             let target = self.other_layer(ui, id, "Target");
@@ -430,66 +430,6 @@ impl App {
             let note = format!("{} of {} scans registered; {} points merged", survey.n_registered(), survey.scans.len(), merged.len());
             Ok(Outcome::Survey { survey: Box::new(survey), merged, note })
         });
-    }
-
-    pub(super) fn coreg_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_coreg;
-        egui::Window::new("Coregister scan positions").open(&mut open).default_width(430.0).resizable(false).show(ctx, |ui| {
-            ui.label("Registers the scans of a survey to one another from their stems and terrain, with reflective targets where the project lists them, and merges them.");
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Project folder…").on_hover_text("A RiSCAN PRO project or a scanner .PROJ folder").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        match survey::from_project(&dir) {
-                            Ok(source) => self.survey_source = Some(Arc::new(source)),
-                            Err(e) => self.note(true, e),
-                        }
-                    }
-                }
-                if ui.button("Scan files…").on_hover_text("One file per scan position, each in its scanner's own frame").clicked() {
-                    if let Some(paths) = rfd::FileDialog::new().add_filter("Scans", &super::CLOUD_EXTENSIONS).pick_files() {
-                        self.survey_source = Some(Arc::new(survey::from_files(&paths)));
-                    }
-                }
-                if ui.button("Synthetic survey").on_hover_text("Five simulated scans of a synthetic plot, to try the tool").clicked() {
-                    self.survey_source = Some(Arc::new(survey::synthetic(5, 3)));
-                }
-            });
-            let source = self.survey_source.clone();
-            match &source {
-                Some(s) => {
-                    ui.label(format!("{}: {} scans{}{}", s.label, s.len(), if s.n_reflectors() > 0 { format!(", {} reflective targets", s.n_reflectors()) } else { String::new() }, if s.has_priors() { ", with scanner poses" } else { "" }));
-                }
-                None => {
-                    ui.weak("No scans chosen.");
-                }
-            }
-            ui.separator();
-            let p = &mut self.params.survey;
-            egui::Grid::new("coreg").num_columns(2).show(ui, |ui| {
-                row(ui, "Farthest pair of positions (m)", egui::DragValue::new(&mut p.config.max_pair_distance).range(1.0..=1000.0).speed(0.5));
-                row(ui, "Merged cloud spacing (m, 0 = every point)", egui::DragValue::new(&mut p.merged_voxel).range(0.0..=1.0).speed(0.005));
-                row(ui, "Threads (0 = automatic)", egui::DragValue::new(&mut p.config.workers).range(0..=256));
-            });
-            ui.checkbox(&mut p.config.use_reflectors, "Use reflective targets where scans share them");
-            ui.checkbox(&mut p.config.refine_multiview, "Refine all scans jointly afterwards");
-            ui.add_enabled(source.as_ref().is_some_and(|s| s.has_priors()), egui::Checkbox::new(&mut p.use_priors, "Start from the project's scanner poses"));
-            if settings::section(ui, "coreg", |ui| {
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| settings::coreg_config(ui, &mut p.config));
-            }) {
-                p.config = survey::Settings::default().config;
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(source.as_ref().is_some_and(|s| s.len() >= 2) && !self.jobs.busy(), egui::Button::new("Coregister")).clicked() {
-                    self.run_survey();
-                }
-                if ui.small_button("Command").on_hover_text("Copy the sylva command that coregisters these scans with these settings. Settings the command line cannot carry are listed with it").clicked() {
-                    self.copy_coreg = true;
-                }
-            });
-        });
-        self.show_coreg = open && self.show_coreg;
     }
 
     pub(super) fn rxp_window(&mut self, ctx: &egui::Context) {

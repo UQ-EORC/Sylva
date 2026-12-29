@@ -562,18 +562,89 @@ and teaching rather than measurement.
 
 ## Coregistration
 
-*File > Coregister scans* registers the scan positions of a survey to one
-another, as [`sylva coreg`](cli.md) does. The scans are chosen as a RiSCAN
-PRO project or scanner `.PROJ` folder (which also supplies the levelling,
-the reflective targets and rough positions it records), as one file per
-scan position, or as a simulated survey for trying the tool. Progress is
-written to the messages. The registered scans are merged into a new layer
+*Coregister scans* in the menu bar opens a workspace that takes the place of
+the layers and the tools, with a view of its own in which the scans are seen
+to move. The scans can be brought together automatically, by targets, by tie
+points or by hand, and these can be combined: a scan the automatic
+registration could not place is put roughly in position and fitted from
+there. *Back to layers* leaves the workspace, which keeps the survey to come
+back to.
+
+**The survey.** The scans are chosen as a RiSCAN PRO project or scanner
+`.PROJ` folder (which also supplies the levelling, the reflective targets
+and the scanner poses it records), as one file per scan position, as the
+layers that are shown, or as a simulated survey for trying the tool. They are
+listed on the left. The scan *in hand*, chosen there or by a double click in
+the view, is the one that is moved. The *reference* stays where it is, as does
+any scan marked *hold*, and the others are aligned to them. A right click on
+a scan makes it the reference, or takes it as not placed.
+
+**Registering automatically.** *Register* matches the stems, the terrain and
+the targets of the scans pair by pair, as [`sylva coreg`](cli.md) does, and
+the scans move as pairs are accepted. With *Start from where the scans stand
+now* a placed scan may not end far from its position. *Refine* fits all
+placed scans to their neighbours together. A step that is cancelled puts the
+scans back. The pairs are listed under the view, those refused with the
+reason.
+
+**Targets.** *Find targets* searches every point of every scan for
+
+- *reflectors*: small patches that return at least the reflectance given.
+  A scan that carries amplitude or intensity but no reflectance is searched
+  among its brightest returns instead;
+- *spheres* of the diameter given, found by their shape. A sphere partly
+  hidden from the scanner may be missed: at least 75 % of the side that faces
+  the scanner must be seen.
+
+Flat printed targets, such as checkerboards, are not recognised; they can be
+picked as tie points. Returns within half a metre of the scanner are taken to
+come from the scanner itself. The targets found are listed under the view,
+where a false one can be switched off. *Place by targets* finds which targets
+are the same from the distances between them, wherever the scans stand, and
+places the scans on them. *Tie those that coincide* makes tie points of the
+targets that lie together already.
+
+**Moving a scan by hand.** The scan in hand carries handles: an arrow moves
+it along an axis, the middle over the ground, and a ring turns it. The keys
+move it by steps, and its position and angles can be typed. The bar beneath
+gives the share of its points above the ground that lie on the other scans,
+and rises as the scan falls into place. *Fit from here* lets it settle onto
+the scans round it by ICP. A *level slice* seen from above is the best view
+for this: the stems of aligned scans make one circle each.
+
+**Tie points.** With the *Tie points* tool the view is split, the placed
+scans on the left and the scan in hand on the right. A click on the same
+place in each makes a tie point. A click takes the point itself, the centre
+of the sphere, or the middle of the reflector under it, and a target that was
+found where there is one near. *Align the scan in hand* places it on two tie
+points or more if the scans are level, and otherwise on three or more that do
+not stand along one line. *Adjust all* solves all the scans that are not held
+together. The distance of every observation from the mean of its tie point is
+listed under the view, where a poor one can be switched off or picked again.
+
+| Key | What it does |
+|-----|--------------|
+| Drag a handle | Move or turn the scan in hand; with `Shift` ten times finer |
+| Arrows, `Page up`, `Page down` | Move it one step; with `Shift` a tenth of one |
+| `Q` / `E` | Turn it one step about the vertical |
+| `I` | Fit it to the scans round it |
+| `Space`, held | Take it out of sight, to see what moves |
+| `N` / `B` | Take the next scan in hand / the one before |
+| `P` / `G` | Pick tie points / move |
+| `Enter` | Align it by its tie points |
+| `V` | One view or two |
+| `F` / `T` | See everything / look straight down |
+| `Esc` | Forget the pick under way; again, the tool |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+
+**Finishing.** *Merge into a layer* merges the placed scans into a new layer
 coloured by scan, with the scanner positions marked and the pairs drawn
 between them (green where accepted, red where rejected). The
-*Coregistration* tab lists the scans and the report, and *Save transforms*
-writes `transforms.json`, `report.txt` and one matrix per scan. *Save HTML
-report* writes a single HTML file with a map of the survey, the scans, and
-the pairs from worst to best, which needs no other file to read.
+*Coregistration* tab lists the scans and the report, and *Save transforms*,
+there or in the workspace, writes `transforms.json`, `report.txt` and one
+matrix per scan. *Save HTML report* writes a single HTML file with a map of
+the survey, the scans, and the pairs from worst to best, which needs no other
+file to read. Layers that were aligned are made into new layers instead.
 
 ## Scanner positions
 

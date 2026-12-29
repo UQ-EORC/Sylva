@@ -67,6 +67,13 @@ impl Default for Jobs {
 pub const CANCELLED: &str = "cancelled";
 
 impl Jobs {
+    /// A queue that cancels without the library's flag, which would stop the
+    /// computations of the tests running beside this one: a cancelled step runs on, unheard.
+    #[cfg(test)]
+    pub fn unheard() -> Jobs {
+        Jobs { raise: || {}, lower: || {}, ..Default::default() }
+    }
+
     /// Queue a step.
     pub fn push(&mut self, name: impl Into<String>, work: impl FnOnce() -> OpResult + Send + 'static) {
         self.queue.push_back((name.into(), Box::new(work)));

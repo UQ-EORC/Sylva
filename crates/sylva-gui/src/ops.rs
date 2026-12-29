@@ -65,6 +65,8 @@ pub enum Outcome {
     Scanners { layer: u64, scanners: Vec<crate::scanners::Scanner>, note: String },
     /// A product of a layer was written to a file whole, as it stood under `mark`.
     Exported { layer: u64, product: crate::layer::Product, mark: Option<u64>, note: String },
+    /// A step of the coregistration workspace.
+    Align(Box<crate::align::Done>),
     /// Nothing but a line for the log (a file was written).
     Note(String),
 }

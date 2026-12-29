@@ -5,6 +5,7 @@
 //! Coregistration of the scan positions of a survey, as the interface runs it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sylva_rs::coreg::icp::{transform_points, Mat4};
 use sylva_rs::coreg::pipeline::{CoregConfig, ScanInput};
@@ -12,7 +13,7 @@ use sylva_rs::coreg::reflectors::read_tiepoint_list;
 use sylva_rs::coreg::simulate;
 use sylva_rs::coreg::survey::{self, ScanSpec, ScanSummary, SurveyOptions, SurveyResult};
 use sylva_rs::coreg::transforms::{invert, yaw_transform};
-use sylva_rs::{Point, PointCloud};
+use sylva_rs::{Attr, Point, PointCloud};
 
 /// The scans of a survey and what is known about them beforehand.
 #[derive(Debug, Clone)]
@@ -26,6 +27,11 @@ pub struct Source {
     pub options: SurveyOptions,
     /// Scanner poses of the project (SOP), offered as priors; empty when there are none.
     priors: Vec<Option<Mat4>>,
+    /// The clouds of the scans that are in memory with their attributes; empty where there are none.
+    pub clouds: Vec<Option<Arc<PointCloud>>>,
+    /// The scans are layers of the window: what was taken from their
+    /// coordinates by their `levelling`, to work near zero.
+    pub layers: Option<Point>,
 }
 
 impl Source {
@@ -38,8 +44,9 @@ impl Source {
         self.priors.iter().any(Option::is_some)
     }
 
-    pub fn n_reflectors(&self) -> usize {
-        self.specs.iter().map(|s| s.reflectors.len()).sum()
+    /// The scanner pose the project gives a scan (`world_from_levelled`).
+    pub fn prior(&self, k: usize) -> Option<Mat4> {
+        self.priors.get(k).copied().flatten()
     }
 }
 
@@ -96,6 +103,8 @@ pub fn from_project(dir: &Path) -> Result<Source, String> {
         inputs: vec![dir.to_path_buf()],
         options: SurveyOptions { approximate_positions, ..Default::default() },
         priors,
+        clouds: Vec::new(),
+        layers: None,
     })
 }
 
@@ -108,12 +117,24 @@ pub fn from_files(paths: &[PathBuf]) -> Source {
         inputs: paths.to_vec(),
         options: SurveyOptions::default(),
         priors: Vec::new(),
+        clouds: Vec::new(),
+        layers: None,
     }
 }
 
 /// A simulated survey: `n_scans` scans of a synthetic plot, each in its own
 /// scanner frame with an unknown heading, for trying the tool without data.
 pub fn synthetic(n_scans: usize, seed: u64) -> Source {
+    simulated(n_scans, seed).0
+}
+
+/// Where the scans of [`synthetic`] stand (`world_from_scan`).
+pub fn synthetic_poses(n_scans: usize, seed: u64) -> Vec<Mat4> {
+    simulated(n_scans, seed).1
+}
+
+fn simulated(n_scans: usize, seed: u64) -> (Source, Vec<Mat4>) {
+    let mut poses = Vec::new();
     let mut rng = sylva_rs::util::nprandom::Generator::new(seed.wrapping_add(11));
     let mut uniform = |lo: f64, hi: f64| rng.uniform(lo, hi);
     let size = 40.0;
@@ -141,9 +162,80 @@ pub fn synthetic(n_scans: usize, seed: u64) -> Source {
         let scan = simulate::scan_plot(&trees, size, &coeffs, xy, seed * 100 + k as u64, &params);
         let world_from_scan = yaw_transform(uniform(-std::f64::consts::PI, std::f64::consts::PI), scan.scanner[0], scan.scanner[1], scan.scanner[2]);
         names.push(format!("ScanPos{:03}", k + 1));
+        poses.push(world_from_scan);
         specs.push(ScanSpec { input: ScanInput::Points(transform_points(&invert(&world_from_scan), &scan.xyz)), reflectors: Vec::new(), levelling: None });
     }
-    Source { label: format!("synthetic survey of {n_scans} scans"), names, specs, inputs: Vec::new(), options: SurveyOptions::default(), priors: Vec::new() }
+    (Source { label: format!("synthetic survey of {n_scans} scans"), names, specs, inputs: Vec::new(), options: SurveyOptions::default(), priors: Vec::new(), clouds: Vec::new(), layers: None }, poses)
+}
+
+/// The simulated survey with targets set out in it: spheres on poles and
+/// reflectors, seen from every scan, and a reflectance for every point. The
+/// targets are not listed, but left to be found.
+pub fn synthetic_with_targets(n_scans: usize, seed: u64) -> Source {
+    /// Radius of the spheres and half the width of the reflectors (m).
+    const SPHERE: f64 = 0.0725;
+    const PATCH: f64 = 0.05;
+    let mut source = synthetic(n_scans, seed);
+    let mut rng = sylva_rs::util::nprandom::Generator::new(seed.wrapping_add(77));
+    let truth = synthetic_poses(n_scans, seed);
+    let ring = |k: usize, of: usize, r: f64, z: f64| {
+        let a = (k as f64 + 0.37 * ((k * k) % 3) as f64) / of as f64 * std::f64::consts::TAU;
+        [r * a.cos(), r * a.sin(), z]
+    };
+    let spheres: Vec<Point> = (0..6).map(|k| ring(k, 6, 5.0 + 0.6 * k as f64, 1.9 + 0.13 * k as f64)).collect();
+    let patches: Vec<Point> = (0..6).map(|k| ring(k, 6, 8.5 - 0.5 * k as f64, 2.3 + 0.11 * k as f64)).map(|p| [-p[0], p[1], p[2]]).collect();
+    for (spec, pose) in source.specs.iter_mut().zip(&truth) {
+        let ScanInput::Points(points) = &mut spec.input else { continue };
+        let into = invert(pose);
+        let mut strength: Vec<f32> = points.iter().map(|_| rng.uniform(-16.0, -4.0) as f32).collect();
+        for c in &spheres {
+            let c = transform_points(&into, &[*c])[0];
+            let far = c.iter().map(|v| v * v).sum::<f64>().sqrt();
+            for _ in 0..(14_000.0 / far) as usize {
+                let u = [rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0)];
+                let n = u.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if !(0.1..=1.0).contains(&n) {
+                    continue;
+                }
+                let u = u.map(|v| v / n);
+                // The side that faces the scanner, with some noise along the beam.
+                if u.iter().zip(&c).map(|(a, b)| a * b).sum::<f64>() < 0.0 {
+                    let along = rng.uniform(-0.003, 0.003) / far;
+                    points.push([0, 1, 2].map(|k| c[k] * (1.0 + along) + SPHERE * u[k]));
+                    strength.push(rng.uniform(-3.0, 1.0) as f32);
+                }
+            }
+        }
+        for c in &patches {
+            let c = transform_points(&into, &[*c])[0];
+            for _ in 0..60 {
+                points.push([c[0] + rng.uniform(-PATCH, PATCH), c[1] + rng.uniform(-PATCH, PATCH), c[2] + rng.uniform(-PATCH, PATCH)]);
+                strength.push(rng.uniform(12.0, 20.0) as f32);
+            }
+        }
+        let mut cloud = PointCloud::new(points.clone());
+        cloud.set_attr("reflectance", Attr::F32(strength)).expect("one value a point");
+        source.clouds.push(Some(Arc::new(cloud)));
+    }
+    source.label.push_str(" with targets");
+    source
+}
+
+/// Layers of the window as the scans of a survey, each standing where its
+/// coordinates put it. The first is the one the others are aligned to.
+pub fn from_layers(layers: Vec<(String, Arc<PointCloud>)>) -> Source {
+    let centre = layers.first().and_then(|(_, c)| c.bounds()).map_or([0.0; 3], |(lo, hi)| [0, 1, 2].map(|k| (0.5 * (lo[k] + hi[k])).round()));
+    let back = crate::align::shift(centre.map(|v| -v));
+    Source {
+        label: format!("{} layers", layers.len()),
+        names: layers.iter().map(|(name, _)| name.clone()).collect(),
+        specs: layers.iter().map(|_| ScanSpec { input: ScanInput::Points(Vec::new()), reflectors: Vec::new(), levelling: Some(back) }).collect(),
+        inputs: Vec::new(),
+        options: SurveyOptions::default(),
+        priors: Vec::new(),
+        clouds: layers.into_iter().map(|(_, c)| Some(c)).collect(),
+        layers: Some(centre),
+    }
 }
 
 /// The settings of a coregistration.
@@ -212,25 +304,35 @@ pub fn run(source: &Source, settings: &Settings, log: &(dyn Fn(&str) + Sync)) ->
     }
     let (features, result) = survey::coregister(&source.specs, &cfg, Some(&source.names), &options, log).map_err(err)?;
     let scans: Vec<ScanSummary> = features.iter().map(ScanSummary::from).collect();
+    let scanners = features.iter().enumerate().map(|(k, f)| (result.registered[k] && f.usable()).then(|| f.location(&result.poses[k]))).collect();
+    let survey = describe(source.label.clone(), scans, result, scanners)?;
+    if survey.n_registered() == 0 {
+        return Err(format!("no scan could be registered\n{}", survey.report));
+    }
+    let inputs: Vec<ScanInput> = source.specs.iter().map(|s| s.input.clone()).collect();
+    let merged = merge(&survey, &inputs, settings, log)?;
+    Ok((survey, merged))
+}
+
+/// A coregistration with its report, its file of transforms and its links.
+pub fn describe(label: String, scans: Vec<ScanSummary>, result: SurveyResult, scanners: Vec<Option<Point>>) -> Result<Survey, String> {
     let report = survey::report(&scans, &result.pairs, &result.poses, result.reference as i64, result.optimisation.as_ref(), &result.registered, result.seconds, &result.edge_to_pair).map_err(err)?;
     let json = survey::survey_json(&scans, &result.pairs, &result.poses, result.reference as i64, &result.registered, result.seconds).map_err(err)?;
-    let scanners = features.iter().enumerate().map(|(k, f)| (result.registered[k] && f.usable()).then(|| f.location(&result.poses[k]))).collect();
     let links = result
         .pairs
         .iter()
         .filter(|p| p.i >= 0 && p.j >= 0 && (p.i as usize) < scans.len() && (p.j as usize) < scans.len())
         .map(|p| Link { i: p.i as usize, j: p.j as usize, accepted: p.success, fitness: p.fitness(), rmse: p.rmse(), reason: p.reason.clone() })
         .collect();
-    let survey = Survey { label: source.label.clone(), scans, result, report, json, scanners, links };
-    if survey.n_registered() == 0 {
-        return Err(format!("no scan could be registered\n{}", survey.report));
-    }
+    Ok(Survey { label, scans, result, report, json, scanners, links })
+}
+
+/// Merge the registered scans into one cloud with a `scan_id` attribute.
+pub fn merge(survey: &Survey, inputs: &[ScanInput], settings: &Settings, log: &(dyn Fn(&str) + Sync)) -> Result<PointCloud, String> {
     log("Merging the registered scans ...");
-    let inputs: Vec<ScanInput> = source.specs.iter().map(|s| s.input.clone()).collect();
     let levellings: Vec<Mat4> = survey.scans.iter().map(|s| s.levelling).collect();
     let voxel = (settings.merged_voxel > 0.0).then_some(settings.merged_voxel);
-    let merged = survey::merge_clouds(&inputs, &survey.result.poses, &levellings, &survey.result.registered, true, voxel, &cfg).map_err(|e| e.describe())?;
-    Ok((survey, merged))
+    survey::merge_clouds(inputs, &survey.result.poses, &levellings, &survey.result.registered, true, voxel, &settings.config).map_err(|e| e.describe())
 }
 
 /// Write `transforms.json`, `report.txt` and one `<scan>.dat` matrix per

@@ -13,7 +13,7 @@
 use eframe::wgpu;
 use eframe::wgpu::util::DeviceExt;
 
-use crate::camera::View;
+use crate::camera::{Mat4, View};
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -118,14 +118,25 @@ pub struct Scene<'a> {
     /// Eye-dome lighting neighbourhood radius in pixels.
     pub edl_radius: f32,
     pub background: [f32; 3],
-    /// Each cloud with the fraction of its points to draw. The display order
-    /// is random, so a leading fraction is an even thinning of the cloud.
-    pub clouds: Vec<(&'a GpuCloud, f32)>,
+    /// Each cloud with the fraction of its points to draw and the matrix that
+    /// places it in the scene. The display order is random, so a leading
+    /// fraction is an even thinning of the cloud.
+    pub clouds: Vec<(&'a GpuCloud, f32, Mat4)>,
     pub lines: Vec<&'a GpuLines>,
     /// Triangle lists, three vertices a triangle, in the vertex layout of the lines.
     pub meshes: Vec<&'a GpuLines>,
     /// Draw only what lies in this slab.
     pub section: Option<Clip>,
+}
+
+/// Bytes from the matrix of one cloud to the next: the alignment every device allows.
+const MODEL_STRIDE: u64 = 256;
+
+/// The matrices that place the clouds of a frame, and how many there is room for.
+struct Models {
+    buf: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    room: usize,
 }
 
 pub struct Renderer {
@@ -138,6 +149,8 @@ pub struct Renderer {
     edl_pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     uniform_bind: wgpu::BindGroup,
+    model_layout: wgpu::BindGroupLayout,
+    models: std::sync::Mutex<Models>,
     edl_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
 }
@@ -183,6 +196,20 @@ impl Renderer {
             bind_group_layouts: &[Some(&uniform_layout)],
             immediate_size: 0,
         });
+        let model_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sylva model"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: std::num::NonZeroU64::new(64) },
+                count: None,
+            }],
+        });
+        let cloud_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sylva clouds"),
+            bind_group_layouts: &[Some(&uniform_layout), Some(&model_layout)],
+            immediate_size: 0,
+        });
         let screen_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sylva edl"),
             bind_group_layouts: &[Some(&uniform_layout), Some(&edl_layout)],
@@ -219,7 +246,7 @@ impl Renderer {
         ];
         let point_pipeline = pipeline(
             "sylva points",
-            &scene_layout,
+            &cloud_layout,
             "vs_point",
             "fs_point",
             &[
@@ -231,7 +258,7 @@ impl Renderer {
         );
         let dot_pipeline = pipeline(
             "sylva dots",
-            &scene_layout,
+            &cloud_layout,
             "vs_dot",
             "fs_point",
             &[
@@ -260,7 +287,18 @@ impl Renderer {
             true,
         );
         let edl_pipeline = pipeline("sylva edl", &screen_layout, "vs_screen", "fs_edl", &[], wgpu::PrimitiveTopology::TriangleList, false);
-        Renderer { device, queue, point_pipeline, dot_pipeline, line_pipeline, mesh_pipeline, edl_pipeline, uniform_buf, uniform_bind, edl_layout, targets: None }
+        let models = std::sync::Mutex::new(Self::models(&device, &model_layout, 16));
+        Renderer { device, queue, point_pipeline, dot_pipeline, line_pipeline, mesh_pipeline, edl_pipeline, uniform_buf, uniform_bind, model_layout, models, edl_layout, targets: None }
+    }
+
+    fn models(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, room: usize) -> Models {
+        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sylva models"), size: room as u64 * MODEL_STRIDE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sylva models"),
+            layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buf, offset: 0, size: std::num::NonZeroU64::new(64) }) }],
+        });
+        Models { buf, bind, room }
     }
 
     /// A renderer with no window, on whichever adapter the system offers.
@@ -383,6 +421,17 @@ impl Renderer {
             section_half: scene.section.map_or([0.0; 4], |c| [c.half_thickness, c.half_length, 1.0, 0.0]),
         };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+        let mut models = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        if scene.clouds.len() > models.room {
+            *models = Self::models(&self.device, &self.model_layout, scene.clouds.len().next_power_of_two());
+        }
+        if !scene.clouds.is_empty() {
+            let mut bytes = vec![0u8; scene.clouds.len() * MODEL_STRIDE as usize];
+            for ((_, _, m), slot) in scene.clouds.iter().zip(bytes.chunks_mut(MODEL_STRIDE as usize)) {
+                slot[..64].copy_from_slice(bytemuck::bytes_of(m));
+            }
+            self.queue.write_buffer(&models.buf, 0, &bytes);
+        }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sylva frame") });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -412,7 +461,8 @@ impl Renderer {
             // Points of one pixel are drawn as such, at a vertex each where a square takes four.
             let dots = scene.point_size < 1.5;
             pass.set_pipeline(if dots { &self.dot_pipeline } else { &self.point_pipeline });
-            for (cloud, fraction) in &scene.clouds {
+            for (k, (cloud, fraction, _)) in scene.clouds.iter().enumerate() {
+                pass.set_bind_group(1, &models.bind, &[(k as u64 * MODEL_STRIDE) as u32]);
                 for chunk in &cloud.chunks {
                     let n = ((chunk.n as f64 * fraction.clamp(0.0, 1.0) as f64).ceil() as u32).min(chunk.n);
                     if n == 0 {
@@ -523,7 +573,7 @@ mod bench {
                 let mut t = Vec::new();
                 for _ in 0..4 {
                     let t0 = std::time::Instant::now();
-                    r.render(&Scene { view: cam.view(1400.0 / 900.0), span: cam.span(), point_size: size, edl_strength: 1.0, edl_radius: 1.0, background: [0.1; 3], clouds: vec![(&cloud, m as f32 / n as f32)], lines: vec![], meshes: vec![], section: None });
+                    r.render(&Scene { view: cam.view(1400.0 / 900.0), span: cam.span(), point_size: size, edl_strength: 1.0, edl_radius: 1.0, background: [0.1; 3], clouds: vec![(&cloud, m as f32 / n as f32, crate::camera::IDENTITY)], lines: vec![], meshes: vec![], section: None });
                     assert!(r.finish(std::time::Duration::from_secs(10)));
                     t.push(t0.elapsed().as_secs_f64() * 1e3);
                 }

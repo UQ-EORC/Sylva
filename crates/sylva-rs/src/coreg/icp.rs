@@ -574,6 +574,16 @@ pub fn icp(source: &[Point], target: &[Point], initial: Option<Matrix4<f64>>, cf
 /// # Errors
 /// If `cfg` is invalid, or `target` was built with other pyramid settings.
 pub fn icp_prepared(source: &[Point], target: &IcpTarget, initial: Option<Matrix4<f64>>, cfg: &IcpConfig) -> Result<IcpResult> {
+    icp_watched(source, target, initial, cfg, &mut |_, _| {})
+}
+
+/// [`icp_prepared`], handing the transform and the RMSE (m) of its
+/// correspondences to `moved` after every iteration, for a display that
+/// follows the alignment.
+///
+/// # Errors
+/// As [`icp_prepared`].
+pub fn icp_watched(source: &[Point], target: &IcpTarget, initial: Option<Matrix4<f64>>, cfg: &IcpConfig, moved: &mut dyn FnMut(&Matrix4<f64>, f64)) -> Result<IcpResult> {
     cfg.validate()?;
     if !target.matches(cfg) {
         return Err(Error::invalid("the prepared ICP target was built with other pyramid settings"));
@@ -613,13 +623,13 @@ pub fn icp_prepared(source: &[Point], target: &IcpTarget, initial: Option<Matrix
         for level_iteration in 0..cfg.max_iterations {
             crate::util::progress::check();
             total_iterations += 1;
-            let moved = transform_points(&t, &src);
-            let (dist, idx) = level.tree.query(&moved, max_distance);
-            let valid: Vec<usize> = (0..moved.len()).filter(|&i| dist[i].is_finite()).collect();
+            let here = transform_points(&t, &src);
+            let (dist, idx) = level.tree.query(&here, max_distance);
+            let valid: Vec<usize> = (0..here.len()).filter(|&i| dist[i].is_finite()).collect();
             if valid.len() < 10 {
                 break;
             }
-            let p: Vec<Point> = valid.iter().map(|&i| moved[i]).collect();
+            let p: Vec<Point> = valid.iter().map(|&i| here[i]).collect();
             let q: Vec<Point> = valid.iter().map(|&i| level.points[idx[i]]).collect();
             let d: Vec<f64> = valid.iter().map(|&i| dist[i]).collect();
 
@@ -653,6 +663,7 @@ pub fn icp_prepared(source: &[Point], target: &IcpTarget, initial: Option<Matrix
             last_pairs = residual.len();
             let last_rmse = (residual.iter().map(|r| r * r).sum::<f64>() / residual.len() as f64).sqrt();
             history.push(last_rmse);
+            moved(&t, last_rmse);
 
             let rot: Matrix3<f64> = delta.fixed_view::<3, 3>(0, 0).into_owned();
             let step_rotation = so3_log(&rot).norm();

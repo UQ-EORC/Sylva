@@ -83,7 +83,7 @@ impl Default for State {
     }
 }
 
-const HINT: Color32 = Color32::from_rgb(160, 164, 172);
+pub(super) const HINT: Color32 = Color32::from_rgb(160, 164, 172);
 
 impl App {
     /// Take a tool in hand, putting away what the one before had under way.

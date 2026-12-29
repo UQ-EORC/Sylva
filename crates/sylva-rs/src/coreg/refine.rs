@@ -374,6 +374,16 @@ pub fn refine_joint(points: &[Vec<Point>], poses: &[Mat4], edges: &[(usize, usiz
 /// As [`refine_joint`]; also if there are no poses, or `held` names a scan
 /// that does not exist.
 pub fn refine_joint_held(points: &[Vec<Point>], poses: &[Mat4], edges: &[(usize, usize)], stems: &[Vec<Point>], held: &[usize], p: &RefineParams, log: &mut dyn FnMut(&str)) -> Result<JointRefinement> {
+    refine_joint_watched(points, poses, edges, stems, held, p, log, &mut |_| {})
+}
+
+/// [`refine_joint_held`], handing the poses of all scans to `moved` as they
+/// stand after every association, for a display that follows the refinement.
+///
+/// # Errors
+/// As [`refine_joint_held`].
+#[allow(clippy::too_many_arguments)]
+pub fn refine_joint_watched(points: &[Vec<Point>], poses: &[Mat4], edges: &[(usize, usize)], stems: &[Vec<Point>], held: &[usize], p: &RefineParams, log: &mut dyn FnMut(&str), moved: &mut dyn FnMut(&[Mat4])) -> Result<JointRefinement> {
     let n = poses.len();
     let is_held = |k: usize| held.contains(&k);
     if points.len() < n {
@@ -594,6 +604,7 @@ pub fn refine_joint_held(points: &[Vec<Point>], poses: &[Mat4], edges: &[(usize,
                 }
             }
             log(&format!("  level {} m, association {}/{}: {} correspondences, median |residual| {} cm", fixed2(voxel), round_no + 1, p.rounds, thousands(n_corr), fixed2(last_residual * 100.0)));
+            moved(&poses);
         }
     }
 

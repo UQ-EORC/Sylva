@@ -29,6 +29,9 @@ use crate::ViewOptions;
 #[path = "panels.rs"]
 mod panels;
 
+#[path = "bench.rs"]
+mod bench;
+
 #[path = "editor.rs"]
 mod editor;
 
@@ -362,7 +365,9 @@ pub struct App {
     chart: usize,
     /// The other layer of a two-layer tool (the target of a registration, the second epoch).
     other: Option<u64>,
+    /// The coregistration workspace is open in the place of the layers, and what it holds.
     show_coreg: bool,
+    coreg: bench::Workspace,
     /// Files opened, the latest first; remembered between runs.
     recent: Vec<PathBuf>,
     /// Processor and memory use, for the status bar.
@@ -484,6 +489,7 @@ impl App {
             chart: 0,
             other: None,
             show_coreg: false,
+            coreg: Default::default(),
             recent: Vec::new(),
             usage: Default::default(),
             show_rxp: false,
@@ -944,6 +950,7 @@ impl App {
             if done.cancelled {
                 self.workflow.clear();
                 self.batch_cancelled();
+                self.coreg_stopped(Some(&done.name));
                 self.note(false, format!("{} cancelled after {secs:.1} s", done.name));
                 self.record_step(&done.name, secs, false, true, "cancelled".into());
                 continue;
@@ -954,7 +961,14 @@ impl App {
                     self.note(false, format!("{note} ({secs:.1} s)"));
                     self.record_step(&done.name, secs, true, false, note);
                 }
+                Ok(Outcome::Align(step)) => {
+                    let note = step.note.clone();
+                    self.coreg_done(*step);
+                    self.note(false, format!("{note} ({secs:.1} s)"));
+                    self.record_step(&done.name, secs, true, false, note);
+                }
                 Ok(outcome) => {
+                    self.coreg_merged(&done.name);
                     let new_layer = matches!(outcome, Outcome::Layer { .. } | Outcome::Pulses { .. });
                     let from_file = matches!(outcome, Outcome::Layer { .. });
                     let pulses = matches!(outcome, Outcome::Pulses { .. });
@@ -1034,6 +1048,7 @@ impl App {
                 }
                 Err(e) => {
                     self.note(true, format!("{}: {e}", done.name));
+                    self.coreg_stopped(Some(&done.name));
                     // A failed step ends the workflows that were waiting on it.
                     self.workflow.clear();
                     self.batch_job_done(&done.name, Err(&e));
@@ -1041,6 +1056,7 @@ impl App {
                 }
             }
         }
+        self.coreg_live(ctx);
         if !self.jobs.busy() && self.batch.is_none() {
             self.process_new.clear();
             self.workflow.clear();
@@ -1096,7 +1112,7 @@ impl App {
                 }
                 if ui.button("Coregister scans…").clicked() {
                     ui.close();
-                    self.show_coreg = true;
+                    self.open_coreg();
                 }
                 ui.separator();
                 if ui.button("Open project…").on_hover_text("A session saved with Save project: its layers with everything measured on them, the view, the settings of the tools and the steps that ran. It takes the place of what is open").clicked() {
@@ -1210,6 +1226,13 @@ impl App {
                 match (editing, self.selected) {
                     (true, Some(id)) => self.start_editing(id),
                     _ => self.finish_editing(),
+                }
+            }
+            if ui.selectable_label(self.show_coreg, "Coregister scans").on_hover_text("Bring the scans of a survey together: automatically, by targets, by tie points or by hand").clicked() {
+                if self.show_coreg {
+                    self.show_coreg = false;
+                } else {
+                    self.open_coreg();
                 }
             }
         });
@@ -2178,17 +2201,8 @@ impl App {
 
     // ------------------------------------------------------------- the frame
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        self.poll_jobs(&ctx);
-        self.shortcuts(&ctx);
-        self.guard_close(&ctx);
-        self.title_window(&ctx);
-        for path in ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()) {
-            self.open(path);
-        }
-
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+    /// The layers, the tools, the results and the view of them.
+    fn main_panels(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("view tools").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.selected_layer().is_some_and(|l| !l.trees.is_empty() || l.qsm.is_some() || !l.charts.is_empty() || l.survey.is_some() || !l.pictures.is_empty() || l.epochs.is_some()) {
@@ -2208,6 +2222,40 @@ impl App {
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view(ui));
+    }
+
+    /// The coregistration workspace, in the place of all that.
+    fn coreg_panels(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("coreg tools").show(ui, |ui| self.coreg_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("coreg scans").resizable(true).default_size(270.0).min_size(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.coreg_scans(ui));
+        });
+        egui::Panel::right("coreg steps").resizable(true).default_size(330.0).min_size(290.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.coreg_tools(ui));
+        });
+        if self.coreg.bench.is_some() {
+            egui::Panel::bottom("coreg tables").resizable(true).default_size(170.0).min_size(80.0).show(ui, |ui| self.coreg_sheet(ui));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.coreg_view(ui));
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll_jobs(&ctx);
+        self.shortcuts(&ctx);
+        self.guard_close(&ctx);
+        self.title_window(&ctx);
+        for path in ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()) {
+            self.open(path);
+        }
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        if self.show_coreg {
+            self.coreg_panels(ui);
+        } else {
+            self.main_panels(ui);
+        }
 
         let mut show_log = self.show_log;
         egui::Window::new("Messages").open(&mut show_log).default_size([560.0, 260.0]).show(&ctx, |ui| {
@@ -2227,7 +2275,6 @@ impl App {
         self.show_log = show_log;
         self.copy_commands(&ctx);
         self.batch_window(&ctx);
-        self.coreg_window(&ctx);
         self.rxp_window(&ctx);
         self.bundle_window(&ctx);
         self.controls_window(&ctx);

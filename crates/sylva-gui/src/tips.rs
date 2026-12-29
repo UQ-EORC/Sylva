@@ -67,6 +67,15 @@ pub const TIPS: &[(&str, &str)] = &[
     // Coregistration.
     ("Farthest pair of positions (m)", "Two scan positions farther apart than this are not registered to one another directly. Raise it where positions are widely spaced; lower it to save time in a dense survey."),
     ("Merged cloud spacing (m, 0 = every point)", "The merged cloud is thinned to this spacing. Every point of a large survey may not fit in memory."),
+    ("Least reflectance (dB)", "Returns at least this strong are looked through for reflectors. Retro-reflective targets are well above 0 dB, vegetation below it. Raise it if leaves or signs are found; lower it if far targets are missed."),
+    ("Else the brightest (%)", "For a scan that carries amplitude or intensity but no reflectance: the share of its strongest returns that is looked through for reflectors."),
+    ("Widest target (m)", "Bright patches wider than this are not targets. Set it a little above the size of the targets used."),
+    ("Fewest returns", "Bright patches with fewer returns than this are not targets. Lower it to find far ones; raise it to reject single bright returns."),
+    ("Sphere diameter (mm)", "The true diameter of the spheres set out. Only spheres of this size are found, so it must be right to a few millimetres."),
+    ("Farthest sphere (m)", "Spheres are looked for up to this distance from the scanner. Farther off they are hit by too few returns to be fitted well."),
+    ("Fewest returns of a sphere", "Spheres with fewer returns than this are left out. Lower it to find farther ones, at the cost of false ones."),
+    ("Targets agree within (m)", "How far the targets of two scans may lie from each other, once aligned, to be the same. Raise it if targets were moved by wind or found poorly; lower it where they stand close together."),
+    ("Fewest shared targets", "Targets two scans must share for one to be placed on the other. Three is the least; with four, a match by chance is rare."),
     ("Threads (0 = automatic)", "Scans prepared at once. Each takes memory; automatic chooses from the cores and the free memory."),
 ];
 

@@ -33,6 +33,7 @@ use crate::coreg::icp::{evaluate_registration, icp_prepared, plane_information, 
 use crate::coreg::reflectors::{match_reflectors, Reflector, ReflectorMatch};
 use crate::coreg::stemmap::StemRecord;
 use crate::coreg::transforms::{invert, transform_difference, transform_points, transform_vectors, Mat4};
+use crate::pointcloud::PointCloud;
 use crate::error::Error;
 use crate::util::numeric::median;
 use crate::util::pyformat::{fixed, percent, signed, thousands};
@@ -541,6 +542,30 @@ pub fn path_stem(path: &Path) -> String {
 /// and amplitude, then the cap on the number of points
 /// (`max_points_per_scan`, an even stride through the file: [`stride_subsample`]).
 pub fn read_scan(path: &Path, cfg: &CoregConfig) -> std::result::Result<Vec<Point>, PrepareError> {
+    let (cloud, keep) = read_filtered(path, cfg)?;
+    let mut out: Vec<Point> = cloud.xyz.into_iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| p).collect();
+    if cfg.max_points_per_scan > 0 && out.len() > cfg.max_points_per_scan {
+        out = stride_subsample(&out, cfg.max_points_per_scan);
+    }
+    Ok(out)
+}
+
+/// The points [`read_scan`] gives, with the attributes the file carries.
+///
+/// # Errors
+/// As [`read_scan`].
+pub fn read_scan_cloud(path: &Path, cfg: &CoregConfig) -> std::result::Result<PointCloud, PrepareError> {
+    let (cloud, keep) = read_filtered(path, cfg)?;
+    let mut kept: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
+    let (n, most) = (kept.len(), cfg.max_points_per_scan);
+    if most > 0 && n > most {
+        kept = (0..most).map(|i| kept[(i as u128 * n as u128 / most as u128) as usize]).collect();
+    }
+    Ok(if kept.len() == cloud.len() { cloud } else { cloud.take(&kept) })
+}
+
+/// A scan file as it was read, and which of its points pass the filters.
+fn read_filtered(path: &Path, cfg: &CoregConfig) -> std::result::Result<(PointCloud, Vec<bool>), PrepareError> {
     let is_rxp = path.extension().map(|e| e.to_string_lossy().to_lowercase() == "rxp").unwrap_or(false);
     let cloud = if is_rxp {
         let o = &cfg.reading;
@@ -549,7 +574,7 @@ pub fn read_scan(path: &Path, cfg: &CoregConfig) -> std::result::Result<Vec<Poin
     } else {
         crate::io::read(path)?
     };
-    let xyz = cloud.xyz;
+    let xyz = &cloud.xyz;
     let mut keep = vec![true; xyz.len()];
     if cfg.riscan_filter != "none" {
         let Some(amplitude) = cloud.attrs.get("amplitude") else {
@@ -591,11 +616,7 @@ pub fn read_scan(path: &Path, cfg: &CoregConfig) -> std::result::Result<Vec<Poin
             }
         }
     }
-    let mut out: Vec<Point> = xyz.into_iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| p).collect();
-    if cfg.max_points_per_scan > 0 && out.len() > cfg.max_points_per_scan {
-        out = stride_subsample(&out, cfg.max_points_per_scan);
-    }
-    Ok(out)
+    Ok((cloud, keep))
 }
 
 /// `count` of `points` spread evenly through their order (point

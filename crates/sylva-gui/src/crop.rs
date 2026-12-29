@@ -116,6 +116,7 @@ impl App {
     pub fn show_tool(&mut self, what: &str) {
         let bounds = self.selected_layer().and_then(|l| l.bounds);
         match (what, bounds) {
+            (what, _) if what.starts_with("coreg") => self.show_bench(what),
             ("batch", _) => {
                 self.batch_plan.inputs = ["plot_a.laz", "plot_b.laz", "plot_c.laz"].iter().map(|n| std::path::PathBuf::from("/data/survey").join(n)).collect();
                 self.show_batch = true;

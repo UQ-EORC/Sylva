@@ -15,6 +15,8 @@ use crate::ops;
 /// Something that would throw unsaved work away, waiting for a yes or no.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Confirm {
+    /// Another survey in the coregistration workspace, in the place of one that was worked on.
+    ReplaceSurvey,
     RemoveLayer(u64),
     Quit,
     /// Open this project in the place of a session that holds unsaved work.
@@ -46,7 +48,7 @@ pub fn length_label(metres: f64) -> String {
     }
 }
 
-const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
+const CONTROLS: [(&str, &[(&str, &str)]); 5] = [
     (
         "The view",
         &[
@@ -74,6 +76,23 @@ const CONTROLS: [(&str, &[(&str, &str)]); 4] = [
             ("Delete", "delete what is selected: the tree, its structure model, or the product chosen in the layer list"),
             ("Ctrl+Z", "undo the last tree, structure model or product added or removed by hand"),
             ("Ctrl+Shift+Z, Ctrl+Y", "redo it"),
+        ],
+    ),
+    (
+        "Coregistering scans",
+        &[
+            ("Drag a handle", "move the scan in hand along an arrow, over the ground by the middle, or turn it by a ring (Shift: ten times finer)"),
+            ("Arrows, Page up, Page down", "move it one step (Shift: a tenth of one)"),
+            ("Q / E", "turn it one step about the vertical"),
+            ("I", "fit it to the scans round it from where it stands"),
+            ("Space, held", "take it out of sight"),
+            ("N / B, double-click a scan", "take the next scan in hand, the one before, or that one"),
+            ("P, then a click in each of two scans", "tie them together there"),
+            ("Enter", "align the scan in hand by its tie points"),
+            ("G", "back from tie points to moving"),
+            ("V", "one view or two"),
+            ("Esc", "forget the pick under way; again, the tool"),
+            ("Ctrl+Z, Ctrl+Shift+Z", "undo, redo"),
         ],
     ),
     (
@@ -142,7 +161,7 @@ impl App {
             self.save_dialog();
         }
         // Stems added and deleted by hand; the segmentation editor has its own undo on the same keys.
-        if self.editing.is_none() && !ctx.egui_wants_keyboard_input() {
+        if self.editing.is_none() && !self.show_coreg && !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
                 self.delete_selected();
             }
@@ -194,7 +213,7 @@ impl App {
 
     /// Closing the window with unsaved work asks first.
     pub(super) fn guard_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && !self.unsaved_layers().is_empty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && (!self.unsaved_layers().is_empty() || self.coreg.bench.as_ref().is_some_and(|b| b.unsaved)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Quit);
         }
@@ -212,8 +231,16 @@ impl App {
                 ("Remove the layer?", format!("Removing {} discards what is in no file:\n{}", layer.name, layer.unsaved_work().iter().map(|w| format!("  {w}")).collect::<Vec<_>>().join("\n")), "Remove without saving")
             }
             Confirm::Quit => {
-                ("Quit Sylva?", format!("These layers hold results that are in no file. File > Save project keeps all of them.\n{}", self.unsaved_list()), "Quit without saving")
+                let mut text = String::new();
+                if !self.unsaved_layers().is_empty() {
+                    text = format!("These layers hold results that are in no file. File > Save project keeps all of them.\n{}", self.unsaved_list());
+                }
+                if let Some(b) = self.coreg.bench.as_ref().filter(|b| b.unsaved) {
+                    text.push_str(&format!("{}The scans of {} were moved, and neither merged nor their transforms saved.", if text.is_empty() { "" } else { "\n" }, b.label));
+                }
+                ("Quit Sylva?", text, "Quit without saving")
             }
+            Confirm::ReplaceSurvey => ("Open another survey?", "The scans of the survey that is open were moved, and neither merged nor their transforms saved.".to_string(), "Open without saving"),
             Confirm::OpenProject(path) => ("Open the project?", format!("{} takes the place of what is open. These layers hold results that are in no file:\n{}", ops::file_name(path), self.unsaved_list()), "Open without saving"),
             Confirm::ReplaceTrees { layer, lost, .. } => {
                 let name = self.viewer.layer(*layer).map_or("the layer", |l| l.name.as_str());
@@ -249,6 +276,11 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     Confirm::OpenProject(path) => self.load_project(path),
+                    Confirm::ReplaceSurvey => {
+                        if let Some(source) = self.coreg.waiting.take() {
+                            self.take_survey(source);
+                        }
+                    }
                     Confirm::ReplaceTrees { layer, steps, .. } => self.run_steps(layer, steps),
                 }
             }
@@ -273,7 +305,7 @@ impl App {
                 self.open_project_dialog();
             }
             if ui.add_sized(size, egui::Button::new("Coregister the scans of a survey…")).on_hover_text("Register scan positions to one another and merge them").clicked() {
-                self.show_coreg = true;
+                self.open_coreg();
             }
             if ui.add_sized(size, egui::Button::new("Read RIEGL scans as pulses…")).on_hover_text("For gap probability, hemispherical images and ray-traced voxels").clicked() {
                 self.show_rxp = true;
