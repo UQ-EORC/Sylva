@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.md"]
 authors = [
-    { name = "Tim Devereux", email = "devereux.tj@gmail.com" },
+    { name = "Tim Devereux" },
     { name = "Josh Rivory" },
     { name = "Will Woodgate" },
     { name = "Raja Ram Aryal" },
